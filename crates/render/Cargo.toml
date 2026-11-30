@@ -1,0 +1,12 @@
+[package]
+name = "forge-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+forge-geometry = { path = "../geometry" }
+glam.workspace = true
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
