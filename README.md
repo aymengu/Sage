@@ -1,10 +1,17 @@
-# forge: workspace skeleton (step 1)
+# Sage
 
 ```
 crates/
   geometry/  attributes, Mesh, Curves, GeometrySet        (no UI, no GPU, no document)
   core/      Document, Ops, Project (undo/redo), eval     (headless, tested)
-  app/       gpui UI; today = your original main.rs, unchanged
+  app/       gpui UI (still the original prototype logic, now split into modules)
+```
+
+`crates/app/src` layout (mechanical split of the old 3,200-line main.rs, no logic changed):
+```
+main.rs  prelude.rs  consts.rs  theme.rs  math.rs  clip.rs  actions.rs  display_list.rs  view.rs
+app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   camera.rs   tools.rs
+       draw.rs   chrome.rs   viewport_panel.rs   properties.rs   timeline.rs   editors.rs   input.rs   render.rs
 ```
 
 `cargo test`                      -> builds/tests geometry + core only (fast, headless)
@@ -38,6 +45,13 @@ crates/
 | `kf` keyframes                                   | later: animation data in `Document` |
 | `sculpt_at`                                      | later: `tools` crate, edits `Mesh::positions_mut` via `SetMesh` |
 
-Suggested order: (1) mechanical file split, no behavior change -> (2) glam -> (3) add
-`project: Project` to `Blender`, move transforms/selection/visibility + undo onto it ->
-(4) cube becomes a real `Mesh` -> (5) wgpu viewport.
+## Progress
+- [x] 1. Workspace: `geometry` + `core` (headless, tested) + `app`
+- [x] 2. `main.rs` split into modules (verified: every line of the old file is accounted for)
+- [ ] 3. Put a `Project` in `Blender`: transforms / selection / visibility / undo move onto it, delete `Snap`
+- [ ] 4. The cube becomes a real `Mesh`
+- [ ] 5. wgpu viewport (spike first: render a triangle inside a gpui panel)
+- [ ] `glam` replaces `[f32; 3]` math, done together with 5 (the CPU renderer it lives in gets deleted)
+
+Note: on Linux, `gpui 0.2.2` pulls `xattr 0.2.3`, which fails against the newest `libc`
+(`ENOATTR`). Windows/macOS are unaffected.

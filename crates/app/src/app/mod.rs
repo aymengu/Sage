@@ -1,0 +1,193 @@
+mod scene;
+mod commands;
+mod camera;
+mod tools;
+mod draw;
+mod chrome;
+mod viewport_panel;
+mod properties;
+mod timeline;
+mod editors;
+mod input;
+mod render;
+
+pub(crate) use chrome::menu_items;
+pub(crate) use draw::tool_icon;
+
+use crate::prelude::*;
+
+// ───────────────────────── app state ─────────────────────────
+#[derive(Clone)]
+pub(crate) struct Snap {
+    pub(crate) pos: [V3; 3],
+    pub(crate) rot: V3,
+    pub(crate) scl: V3,
+    pub(crate) hidden: [bool; 3],
+    pub(crate) deleted: [bool; 3],
+    pub(crate) sel: Option<usize>,
+    pub(crate) cv: [V3; 8],
+    pub(crate) kf: [BTreeMap<i32, V3>; 3],
+}
+#[derive(Clone)]
+pub(crate) struct Modal {
+    pub(crate) obj: bool,
+    pub(crate) mode: char,
+    pub(crate) ax: i32,
+    pub(crate) start: [f32; 2],
+    pub(crate) i: usize,
+    pub(crate) pos: V3,
+    pub(crate) rot: V3,
+    pub(crate) scl: V3,
+    pub(crate) cv: [V3; 8],
+    pub(crate) sel: Vec<usize>,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Drag {
+    Orbit,
+    Giz,
+    Pan,
+    Zoom,
+    Sculpt,
+    Annot,
+    Slide(&'static str, f32, f32, u8, f32, f32),
+    Num(u8, u8, f32, f32),
+    Scrub(f32, f32),
+}
+pub(crate) struct GAx {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) r: f32,
+    pub(crate) d: V3,
+    pub(crate) l: &'static str,
+    pub(crate) col: u32,
+    pub(crate) pos: bool,
+    pub(crate) z: f32,
+}
+
+pub(crate) struct Blender {
+    focus: FocusHandle,
+    tab: usize,
+    sel: Option<usize>,
+    hidden: [bool; 3],
+    deleted: [bool; 3],
+    pos: [V3; 3],
+    rot: V3,
+    scl: V3,
+    view: View,
+    tool: usize,
+    frame: i32,
+    playing: i32,
+    acc: f32,
+    last_tick: Instant,
+    cursor: V3,
+    kf: [BTreeMap<i32, V3>; 3],
+    kf_frame: i32,
+    modal: Option<Modal>,
+    saved: Option<Snap>,
+    edit: bool,
+    evs: [bool; 8],
+    cv: [V3; 8],
+    sculpt: bool,
+    brush: usize,
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    pv: BTreeMap<String, f32>,
+    sec: BTreeMap<&'static str, bool>,
+    prop_tab: usize,
+    rendered: bool,
+    ann: Vec<Vec<[f32; 2]>>,
+    meas: Vec<V3>,
+    snap: bool,
+    shelf: usize,
+    toast: Option<(String, Instant)>,
+    help: bool,
+    menu: Option<(usize, f32, f32)>,
+    dd: Option<(&'static str, &'static [&'static str], R4)>,
+    hits: Vec<(R4, Act)>,
+    mouse: [f32; 2],
+    last: [f32; 2],
+    mv: f32,
+    vp: Option<R4>,
+    drag: Option<Drag>,
+    gz_axis: Option<V3>,
+}
+
+impl Blender {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            tab: 0,
+            sel: Some(1),
+            hidden: [false; 3],
+            deleted: [false; 3],
+            pos: [CAMP, [0.0; 3], LITP],
+            rot: [0.0; 3],
+            scl: [1.0; 3],
+            view: View::new(),
+            tool: 0,
+            frame: 1,
+            playing: 0,
+            acc: 0.0,
+            last_tick: Instant::now(),
+            cursor: [0.0; 3],
+            kf: [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()],
+            kf_frame: 0,
+            modal: None,
+            saved: None,
+            edit: false,
+            evs: [false; 8],
+            cv: CV0,
+            sculpt: false,
+            brush: 0,
+            undo: vec![],
+            redo: vec![],
+            pv: BTreeMap::new(),
+            sec: BTreeMap::new(),
+            prop_tab: 1,
+            rendered: false,
+            ann: vec![],
+            meas: vec![],
+            snap: false,
+            shelf: 0,
+            toast: Some(("Welcome — press F1 for shortcuts".to_string(), Instant::now())),
+            help: false,
+            menu: None,
+            dd: None,
+            hits: vec![],
+            mouse: [0.0; 2],
+            last: [0.0; 2],
+            mv: 0.0,
+            vp: None,
+            drag: None,
+            gz_axis: None,
+        }
+    }
+
+    pub(crate) fn say(&mut self, m: impl Into<String>) {
+        self.toast = Some((m.into(), Instant::now()));
+    }
+
+    pub(crate) fn gv(&self, k: &str, d: f32) -> f32 {
+        *self.pv.get(k).unwrap_or(&d)
+    }
+
+    pub(crate) fn sv(&mut self, k: &str, v: f32) {
+        self.pv.insert(k.to_string(), v);
+    }
+
+    pub(crate) fn hov(&self, r: R4) -> bool {
+        inr(r, self.mouse)
+    }
+
+    pub(crate) fn visible(&self, i: usize) -> bool {
+        !self.hidden[i] && !self.deleted[i]
+    }
+
+    pub(crate) fn editing(&self) -> bool {
+        self.edit && self.sel == Some(1) && self.visible(1)
+    }
+
+    pub(crate) fn sculpt_ok(&self) -> bool {
+        self.sculpt && self.sel == Some(1) && self.visible(1)
+    }
+}
