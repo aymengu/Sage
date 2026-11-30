@@ -1,0 +1,65 @@
+use crate::prelude::*;
+
+impl Render for Blender {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sz = window.viewport_size();
+        let (w, h) = (f32::from(sz.width), f32::from(sz.height));
+        self.tick(window);
+        let mut dl = self.build(w, h);
+        self.hits = std::mem::take(&mut dl.hits);
+
+        let mut root = div()
+            .relative()
+            .size_full()
+            .bg(c(0x181818))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _w, cx| {
+                this.on_key(e, cx);
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _w, cx| {
+                this.on_down(e, cx);
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Middle, cx.listener(|this, e: &MouseDownEvent, _w, cx| {
+                this.on_down(e, cx);
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _w, cx| {
+                this.on_down(e, cx);
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _w, cx| {
+                this.on_up(e);
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, e: &MouseUpEvent, _w, cx| {
+                this.on_up(e);
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
+                this.on_move(e);
+                cx.notify();
+            }))
+            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _w, cx| {
+                this.on_scroll(e);
+                cx.notify();
+            }));
+
+        for layer in dl.layers {
+            let prims = layer.prims;
+            root = root.child(
+                canvas(
+                    |_b: Bounds<Pixels>, _w: &mut Window, _c: &mut App| (),
+                    move |b: Bounds<Pixels>, _: (), win: &mut Window, _c: &mut App| paint_prims(&prims, b.origin, win),
+                )
+                .absolute()
+                .size_full(),
+            );
+            for l in layer.lbls {
+                root = root.child(lbl_div(l));
+            }
+        }
+        root
+    }
+}

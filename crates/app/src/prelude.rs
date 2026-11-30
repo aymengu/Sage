@@ -1,0 +1,24 @@
+//! Shared imports for every module (keeps the mechanical split simple;
+//! individual modules can narrow their imports later).
+#![allow(unused_imports)]
+
+pub(crate) use gpui::{
+    canvas, div, fill, hsla, point, prelude::*, px, rgb, size, App, Application, Bounds, Context,
+    Corners, Edges, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, Render, ScrollWheelEvent, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+pub(crate) use std::collections::{BTreeMap, HashSet};
+pub(crate) use std::f32::consts::{PI, TAU};
+pub(crate) use std::time::Instant;
+
+pub(crate) use crate::{
+    actions::*,
+    app::{menu_items, tool_icon, Blender, Drag, GAx, Modal, Snap},
+    clip::*,
+    consts::*,
+    display_list::*,
+    math::*,
+    theme::*,
+    view::*,
+};

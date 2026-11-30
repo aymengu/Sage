@@ -1,0 +1,459 @@
+//! Mouse / keyboard input handling.
+
+use crate::prelude::*;
+
+impl Blender {
+    // ───────────────────────── input ─────────────────────────
+    pub(crate) fn slide_set(&mut self, k: &'static str, lo: f32, hi: f32, dec: u8, x: f32, w: f32, px_: f32) {
+        let f = ((px_ - x) / w.max(1.0)).clamp(0.0, 1.0);
+        let mut v = lo + (hi - lo) * f;
+        let p = 10f32.powi(dec as i32);
+        v = (v * p).round() / p;
+        self.sv(k, v);
+    }
+
+    pub(crate) fn do_act(&mut self, a: Act, p: [f32; 2], cx: &mut App) {
+        let om = self.menu.take();
+        let od = self.dd.take();
+        if self.help {
+            self.help = false;
+            if matches!(a, Act::CloseMenu) {
+                return;
+            }
+        }
+        match a {
+            Act::Noop | Act::CloseMenu => {}
+            Act::Menu(id, x, y) => {
+                if om.map(|q| q.0) != Some(id) {
+                    self.menu = Some((id, x, y));
+                }
+            }
+            Act::Dd(k, o, r) => {
+                if od.map(|q| q.0) != Some(k) {
+                    self.dd = Some((k, o, r));
+                }
+            }
+            Act::Cmd(cmd) => self.exec(cmd, cx),
+            Act::Tab(i) => self.switch_tab(i),
+            Act::Sel(i) => {
+                self.sel = Some(i);
+                self.hidden[i] = false;
+            }
+            Act::Eye(i) => {
+                self.hidden[i] = !self.hidden[i];
+                if self.hidden[i] && self.sel == Some(i) {
+                    self.sel = None;
+                }
+            }
+            Act::Tool(i) => self.tool = i,
+            Act::Brush(i) => {
+                self.brush = i;
+                self.say(BRUSHES[i]);
+            }
+            Act::Shade(i) => self.view.shading = i,
+            Act::Vtog(k) => match k {
+                0 => self.view.xray = !self.view.xray,
+                1 => self.view.overlays = !self.view.overlays,
+                _ => self.view.gizmo = !self.view.gizmo,
+            },
+            Act::VB(j) => match j {
+                0 => self.drag = Some(Drag::Zoom),
+                1 => self.drag = Some(Drag::Pan),
+                2 => self.toggle_cam(),
+                _ => {
+                    self.view.ortho = !self.view.ortho;
+                    self.view.cam = false;
+                }
+            },
+            Act::PTab(i) => self.prop_tab = i,
+            Act::Sec(k) => {
+                let cur = self.sec.get(k).copied();
+                let def = matches!(k, "Sampling" | "Format" | "Output" | "Passes" | "Surface" | "Transform");
+                self.sec.insert(k, !cur.unwrap_or(def));
+            }
+            Act::Toggle(k) => {
+                let v = self.gv(k, if matches!(k, "denoise" | "soft" | "p_comb") { 1.0 } else { 0.0 });
+                self.sv(k, if v > 0.5 { 0.0 } else { 1.0 });
+            }
+            Act::Set(k, i) => self.sv(k, i as f32),
+            Act::Slide(k, lo, hi, dec, x, w) => {
+                self.slide_set(k, lo, hi, dec, x, w, p[0]);
+                self.drag = Some(Drag::Slide(k, lo, hi, dec, x, w));
+            }
+            Act::Num(kind, ax) => {
+                self.push_undo();
+                let v = self.num_get(kind, ax as usize);
+                self.drag = Some(Drag::Num(kind, ax, v, p[0]));
+            }
+            Act::Scrub(tr, ppf) => {
+                self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32);
+                self.drag = Some(Drag::Scrub(tr, ppf));
+            }
+            Act::Tr(i) => match i {
+                0 => self.set_frame(1),
+                1 => self.set_frame(self.frame - 10),
+                2 => self.set_frame(self.frame - 1),
+                3 => self.playing = if self.playing == -1 { 0 } else { -1 },
+                4 => self.playing = if self.playing == 1 { 0 } else { 1 },
+                5 => self.set_frame(self.frame + 1),
+                6 => self.set_frame(self.frame + 10),
+                _ => self.set_frame(250),
+            },
+            Act::Key => self.toggle_key(),
+            Act::ShelfTab(i) => self.shelf = i,
+        }
+    }
+
+    pub(crate) fn on_down(&mut self, e: &MouseDownEvent, cx: &mut App) {
+        let p = [f32::from(e.position.x), f32::from(e.position.y)];
+        self.mouse = p;
+        self.last = p;
+        self.mv = 0.0;
+        let m = e.modifiers;
+        if self.modal.is_some() {
+            if e.button == MouseButton::Left {
+                self.modal_end(true);
+            } else if e.button == MouseButton::Right {
+                self.modal_end(false);
+            }
+            return;
+        }
+        let vp = self.vp.filter(|v| inr(*v, p));
+        if e.button == MouseButton::Left && !m.alt {
+            let found = self.hits.iter().rev().find(|(r, _)| inr(*r, p)).map(|h| h.1);
+            if let Some(a) = found {
+                self.do_act(a, p, cx);
+                return;
+            }
+            let Some(area) = vp else { return };
+            if self.gizmo_on(area) {
+                let g = self.gizmo_center(area);
+                for a in self.gizmo_axes(area).iter().rev() {
+                    if (a.x - p[0]).hypot(a.y - p[1]) <= a.r {
+                        self.gz_axis = Some(a.d);
+                        self.drag = Some(Drag::Giz);
+                        return;
+                    }
+                }
+                if (g[0] - p[0]).hypot(g[1] - p[1]) <= 32.0 {
+                    self.gz_axis = None;
+                    self.drag = Some(Drag::Giz);
+                    return;
+                }
+            }
+            if self.editing() {
+                self.edit_click(area, p, m.shift);
+            } else if self.sculpt {
+                if self.sculpt_ok() {
+                    self.push_undo();
+                    self.drag = Some(Drag::Sculpt);
+                    self.sculpt_at(area, p, [0.0, 0.0]);
+                }
+            } else if self.tool == 6 {
+                self.ann.push(vec![p]);
+                self.drag = Some(Drag::Annot);
+            } else if self.tool == 7 {
+                if let Some(q) = self.unproject(area, p) {
+                    if self.meas.len() >= 2 {
+                        self.meas.clear();
+                    }
+                    self.meas.push(q);
+                }
+            } else if self.tool == 8 {
+                if let Some(q) = self.unproject(area, p) {
+                    if self.deleted[1] {
+                        self.push_undo();
+                        self.deleted[1] = false;
+                        self.hidden[1] = false;
+                        self.pos[1] = [q[0], q[1], 0.0];
+                        self.sel = Some(1);
+                        self.say("Cube added");
+                    } else {
+                        self.say("The Cube is already in the scene");
+                    }
+                }
+            } else if self.tool == 1 {
+                if let Some(q) = self.unproject(area, p) {
+                    self.cursor = q;
+                }
+            } else {
+                self.sel = self.pick(area, p);
+            }
+            return;
+        }
+        if vp.is_some() && (e.button == MouseButton::Middle || (e.button == MouseButton::Left && m.alt)) {
+            self.drag = Some(if m.shift { Drag::Pan } else if m.control || m.platform { Drag::Zoom } else { Drag::Orbit });
+            if matches!(self.drag, Some(Drag::Orbit)) && self.view.cam {
+                let (y, pi, _) = self.cam_orient();
+                self.view.yaw = y;
+                self.view.pit = pi;
+            }
+        }
+    }
+
+    pub(crate) fn on_move(&mut self, e: &MouseMoveEvent) {
+        let p = [f32::from(e.position.x), f32::from(e.position.y)];
+        self.mouse = p;
+        let (dx, dy) = (p[0] - self.last[0], p[1] - self.last[1]);
+        self.last = p;
+        self.mv += dx.abs() + dy.abs();
+        if e.pressed_button.is_none() && self.drag.is_some() {
+            self.drag = None;
+        }
+        if self.modal.is_some() {
+            self.modal_update();
+            return;
+        }
+        match self.drag {
+            Some(Drag::Orbit) => self.orbit(dx, dy),
+            Some(Drag::Giz) => {
+                if self.mv >= 4.0 {
+                    self.orbit(dx, dy);
+                }
+            }
+            Some(Drag::Pan) => {
+                if let Some(a) = self.vp {
+                    let pr = self.proj(a);
+                    let b = basis(self.view.yaw, self.view.pit);
+                    let k = self.view.dist / pr.fp;
+                    self.view.cam = false;
+                    for i in 0..3 {
+                        self.view.t[i] += (-b.r[i] * dx + b.u[i] * dy) * k;
+                    }
+                }
+            }
+            Some(Drag::Zoom) => {
+                self.view.cam = false;
+                self.view.zoom = (self.view.zoom * (-dy * 0.008).exp()).clamp(0.05, 80.0);
+            }
+            Some(Drag::Sculpt) => {
+                if let Some(a) = self.vp {
+                    self.sculpt_at(a, p, [dx, dy]);
+                }
+            }
+            Some(Drag::Annot) => {
+                if let Some(s) = self.ann.last_mut() {
+                    if s.last().is_none_or(|l| (l[0] - p[0]).hypot(l[1] - p[1]) > 2.0) {
+                        s.push(p);
+                    }
+                }
+            }
+            Some(Drag::Slide(k, lo, hi, dec, x, w)) => self.slide_set(k, lo, hi, dec, x, w, p[0]),
+            Some(Drag::Num(kind, ax, v0, x0)) => {
+                let speed = match kind { 0 => 0.02, 1 => 0.5, _ => 0.01 };
+                self.num_set(kind, ax as usize, v0 + (p[0] - x0) * speed);
+            }
+            Some(Drag::Scrub(tr, ppf)) => self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32),
+            None => {}
+        }
+    }
+
+    pub(crate) fn orbit(&mut self, dx: f32, dy: f32) {
+        self.view.cam = false;
+        self.view.ortho = false;
+        let sg = if self.view.pit.cos() < 0.0 { -1.0 } else { 1.0 };
+        self.view.yaw -= dx * 0.0075 * sg;
+        self.view.pit += dy * 0.0075;
+    }
+
+    pub(crate) fn on_up(&mut self, _e: &MouseUpEvent) {
+        if let Some(Drag::Giz) = self.drag {
+            if self.mv < 4.0 {
+                if let Some(d) = self.gz_axis.take() {
+                    self.snap_view(d);
+                }
+            }
+        }
+        self.drag = None;
+    }
+
+    pub(crate) fn on_scroll(&mut self, e: &ScrollWheelEvent) {
+        let p = [f32::from(e.position.x), f32::from(e.position.y)];
+        let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
+        let m = e.modifiers;
+        if m.alt {
+            if dy != 0.0 {
+                self.set_frame(self.frame + if dy < 0.0 { 1 } else { -1 });
+            }
+            return;
+        }
+        if self.vp.is_some_and(|v| inr(v, p)) && dy != 0.0 {
+            let v = &mut self.view;
+            v.cam = false;
+            if m.control || m.shift {
+                let b = basis(v.yaw, v.pit);
+                let ax = if m.control { b.r } else { b.u };
+                let k = -dy * v.dist * 0.002 / v.zoom;
+                for i in 0..3 {
+                    v.t[i] += ax[i] * k;
+                }
+            } else {
+                v.zoom = (v.zoom * (dy * 0.0052).exp()).clamp(0.05, 80.0);
+            }
+        }
+    }
+
+    pub(crate) fn on_key(&mut self, e: &KeyDownEvent, cx: &mut App) {
+        let k = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        let ctrl = m.control || m.platform;
+        let rep = e.is_held;
+        if self.modal.is_some() {
+            match k {
+                "escape" => self.modal_end(false),
+                "enter" | "space" => self.modal_end(true),
+                "x" | "y" | "z" if !rep => {
+                    let a = ["x", "y", "z"].iter().position(|q| *q == k).unwrap_or(0) as i32;
+                    if let Some(mo) = self.modal.as_mut() {
+                        mo.ax = if mo.ax == a { -1 } else { a };
+                    }
+                    self.modal_update();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if k == "escape" {
+            if self.menu.is_some() || self.dd.is_some() || self.help {
+                self.menu = None;
+                self.dd = None;
+                self.help = false;
+            } else if self.playing != 0 {
+                self.playing = 0;
+            }
+            return;
+        }
+        let over_vp = self.vp.is_some_and(|v| inr(v, self.mouse));
+        if ctrl && !m.alt {
+            match k {
+                "z" if !rep => {
+                    if m.shift { self.redo_step() } else { self.undo_step() }
+                }
+                "s" if !rep => self.save_scene(),
+                "o" if !rep => self.open_scene(),
+                "n" if !rep => {
+                    self.reset_scene();
+                    self.say("Scene reset");
+                }
+                "pagedown" => self.switch_tab((self.tab + 1) % 5),
+                "pageup" => self.switch_tab((self.tab + 4) % 5),
+                _ => {}
+            }
+            if over_vp && matches!(k, "1" | "3" | "7") {
+                self.snap_view(match k { "1" => [0., 1., 0.], "3" => [-1., 0., 0.], _ => [0., 0., -1.] });
+            }
+            let _ = cx;
+            return;
+        }
+        match k {
+            "f1" => self.help = !self.help,
+            "/" if m.shift => self.help = !self.help,
+            "f12" => self.exec(Cmd::Render, cx),
+            "space" if !rep => self.playing = if self.playing != 0 { 0 } else if m.shift { -1 } else { 1 },
+            "[" => self.set_frame(self.frame - 1),
+            "]" => self.set_frame(self.frame + 1),
+            "up" if !m.shift => self.set_frame(self.frame + 10),
+            "down" if !m.shift => self.set_frame(self.frame - 10),
+            "left" if m.shift => self.set_frame(1),
+            "right" if m.shift => self.set_frame(250),
+            "i" if !rep => self.toggle_key(),
+            "q" if !rep => self.tool = (self.tool + 1) % 9,
+            "tab" if m.shift => self.exec(Cmd::Snap, cx),
+            "tab" if !rep => {
+                if self.edit || self.sculpt {
+                    self.set_mode(0);
+                } else if self.sel == Some(1) {
+                    self.set_mode(1);
+                } else {
+                    self.sel_next();
+                }
+            }
+            "a" if m.alt && !self.edit && !rep => self.sel = None,
+            "h" if !rep => {
+                if m.alt {
+                    self.hidden = [false; 3];
+                } else if m.shift {
+                    self.exec(Cmd::HideUns, cx);
+                } else {
+                    self.exec(Cmd::HideSel, cx);
+                }
+            }
+            _ => {}
+        }
+        if !over_vp || m.control {
+            return;
+        }
+        let Some(area) = self.vp else { return };
+        if m.alt && !m.shift {
+            match k {
+                "g" => self.clear_xf(0),
+                "r" => self.clear_xf(1),
+                "s" => self.clear_xf(2),
+                "z" => self.view.xray = !self.view.xray,
+                "a" if self.edit => self.evs = [false; 8],
+                _ => {}
+            }
+            return;
+        }
+        if m.alt && m.shift && k == "z" {
+            self.view.overlays = !self.view.overlays;
+            return;
+        }
+        if m.shift {
+            match k {
+                "z" => self.view.shading = if self.view.shading == 0 { 1 } else { 0 },
+                "c" => {
+                    self.cursor = [0.0; 3];
+                    self.view.t = [0.0; 3];
+                    self.view.zoom = 1.0;
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.sculpt {
+            let b = match k { "x" => Some(0), "c" => Some(1), "g" => Some(2), "s" => Some(3), "m" => Some(4), _ => None };
+            if let Some(b) = b {
+                self.brush = b;
+                self.say(BRUSHES[b]);
+                return;
+            }
+        } else {
+            match k {
+                "g" if !rep => return self.modal_start('g'),
+                "r" if !rep => return self.modal_start('r'),
+                "s" if !rep => return self.modal_start('s'),
+                _ => {}
+            }
+        }
+        match k {
+            "o" if self.edit => {
+                let v = self.gv("prop_on", 0.0);
+                self.sv("prop_on", 1.0 - v);
+                self.say(if v > 0.5 { "Proportional Editing Off" } else { "Proportional Editing On" });
+            }
+            "a" if self.edit => self.evs = [true; 8],
+            "1" => self.snap_view([0., -1., 0.]),
+            "3" => self.snap_view([1., 0., 0.]),
+            "7" => self.snap_view([0., 0., 1.]),
+            "5" => {
+                self.view.ortho = !self.view.ortho;
+                self.view.cam = false;
+            }
+            "0" => self.toggle_cam(),
+            "." => self.frame_selected(),
+            "home" => self.exec(Cmd::ResetView, cx),
+            "=" | "+" => {
+                self.view.cam = false;
+                self.view.zoom = (self.view.zoom * 1.25).min(80.0);
+            }
+            "-" => {
+                self.view.cam = false;
+                self.view.zoom = (self.view.zoom * 0.8).max(0.05);
+            }
+            "x" | "delete" if !self.edit && !self.sculpt => self.delete_sel(),
+            _ => {}
+        }
+        let _ = area;
+    }
+}
