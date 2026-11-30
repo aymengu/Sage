@@ -51,7 +51,7 @@ app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   ca
 - [ ] 3. Put a `Project` in `Blender`: transforms / selection / visibility / undo move onto it, delete `Snap`
 - [ ] 4. The cube becomes a real `Mesh`
 - [x] 5a. `forge-render`: headless wgpu renderer (`Mesh` + `Camera` -> RGBA pixels), tested on software Vulkan
-- [ ] 5b. Show the rendered frame inside a gpui panel (spike: upload the RGBA frame per redraw; measure cost)
+- [ ] 5b. Show the rendered frame inside a gpui panel. Spike written (`cargo run -p forge-app --example wgpu_panel --release`); needs a run on a real GPU to read the timings
 - [ ] `glam` replaces `[f32; 3]` math, done together with 5 (the CPU renderer it lives in gets deleted)
 
 Note: on Linux, `gpui 0.2.2` pulls `xattr 0.2.3`, which fails against the newest `libc`
