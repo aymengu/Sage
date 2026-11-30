@@ -1,0 +1,12 @@
+[package]
+name = "blender_ui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+gpui = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
