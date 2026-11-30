@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/geometry", "crates/core", "crates/app"]
+members = ["crates/geometry", "crates/core", "crates/render", "crates/app"]
 # `cargo test` / `cargo check` at the root only touch the headless crates.
 # Run the UI explicitly:  cargo run -p forge-app --release
-default-members = ["crates/geometry", "crates/core"]
+default-members = ["crates/geometry", "crates/core", "crates/render"]
 
 [workspace.package]
 version = "0.1.0"
