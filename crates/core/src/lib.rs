@@ -1,0 +1,19 @@
+//! The headless heart of the program: the document, the ops that change it,
+//! undo/redo history, and the evaluation seam. No gpui, no wgpu.
+//!
+//! Rule: **the UI never mutates `Document` directly.** Document mutators are
+//! `pub(crate)`; the only way in is `Project::execute(op)`. That single rule
+//! gives undo/redo, autosave, scripting and (later) collaboration for free.
+
+pub mod document;
+pub mod eval;
+pub mod ids;
+pub mod ops;
+pub mod project;
+
+pub use document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
+pub use eval::{EvaluatedObject, evaluate_object, evaluate_scene};
+pub use forge_geometry as geometry;
+pub use ids::{MeshId, ObjectId};
+pub use ops::{Op, OpError};
+pub use project::Project;

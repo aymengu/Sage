@@ -1,0 +1,10 @@
+[package]
+name = "forge-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui = "0.2"
+forge-core = { path = "../core" }
+forge-geometry = { path = "../geometry" }

@@ -1,0 +1,201 @@
+use crate::attribute::{AttrData, AttributeSet};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Name of the mandatory point attribute holding vertex positions.
+pub const POSITION: &str = "position";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MeshError {
+    FaceTooSmall { face: usize },
+    IndexOutOfRange { face: usize, index: u32, points: usize },
+}
+
+impl fmt::Display for MeshError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FaceTooSmall { face } => write!(f, "face {face} has fewer than 3 corners"),
+            Self::IndexOutOfRange { face, index, points } => {
+                write!(f, "face {face} references point {index}, mesh has {points}")
+            }
+        }
+    }
+}
+impl std::error::Error for MeshError {}
+
+/// Polygon mesh in a compact, GPU-friendly layout (flat arrays, no pointers).
+///
+/// * `points`  - attribute domain with one element per vertex (`position`, `mask`, ...)
+/// * `faces`   - attribute domain with one element per polygon (`material_index`, ...)
+/// * topology  - `face_offsets` (len = faces + 1) into `corner_points`
+///
+/// Edit-mode adjacency (half-edge etc.) is a *derived* structure built from
+/// this, not the storage format. Sculpting only touches `points`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mesh {
+    points: AttributeSet,
+    faces: AttributeSet,
+    face_offsets: Vec<u32>,
+    corner_points: Vec<u32>,
+}
+
+impl Default for Mesh {
+    fn default() -> Self {
+        Self::from_polygons(Vec::new(), &[]).expect("empty mesh is valid")
+    }
+}
+
+impl Mesh {
+    pub fn from_polygons(positions: Vec<Vec3>, polys: &[&[u32]]) -> Result<Self, MeshError> {
+        let n = positions.len();
+        let mut face_offsets = Vec::with_capacity(polys.len() + 1);
+        let mut corner_points = Vec::new();
+        face_offsets.push(0);
+        for (fi, poly) in polys.iter().enumerate() {
+            if poly.len() < 3 {
+                return Err(MeshError::FaceTooSmall { face: fi });
+            }
+            for &i in poly.iter() {
+                if i as usize >= n {
+                    return Err(MeshError::IndexOutOfRange { face: fi, index: i, points: n });
+                }
+            }
+            corner_points.extend_from_slice(poly);
+            face_offsets.push(corner_points.len() as u32);
+        }
+        let mut points = AttributeSet::new(n);
+        points.insert(POSITION, AttrData::Vec3(positions)).expect("length matches");
+        Ok(Self { points, faces: AttributeSet::new(polys.len()), face_offsets, corner_points })
+    }
+
+    /// Axis-aligned cube spanning `-h..h` on each axis, outward CCW winding.
+    pub fn cube(h: f32) -> Self {
+        let p = |x: f32, y: f32, z: f32| Vec3::new(x * h, y * h, z * h);
+        let positions = vec![
+            p(-1., -1., -1.), p(1., -1., -1.), p(1., 1., -1.), p(-1., 1., -1.),
+            p(-1., -1., 1.), p(1., -1., 1.), p(1., 1., 1.), p(-1., 1., 1.),
+        ];
+        let faces: [&[u32]; 6] = [
+            &[0, 3, 2, 1], // -z
+            &[4, 5, 6, 7], // +z
+            &[0, 1, 5, 4], // -y
+            &[3, 7, 6, 2], // +y
+            &[1, 2, 6, 5], // +x
+            &[0, 4, 7, 3], // -x
+        ];
+        Self::from_polygons(positions, &faces).expect("cube is valid")
+    }
+
+    pub fn point_count(&self) -> usize {
+        self.points.len()
+    }
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+
+    pub fn points(&self) -> &AttributeSet {
+        &self.points
+    }
+    pub fn points_mut(&mut self) -> &mut AttributeSet {
+        &mut self.points
+    }
+    pub fn faces(&self) -> &AttributeSet {
+        &self.faces
+    }
+    pub fn faces_mut(&mut self) -> &mut AttributeSet {
+        &mut self.faces
+    }
+
+    pub fn positions(&self) -> &[Vec3] {
+        self.points.vec3s(POSITION).expect("mesh always has a position attribute")
+    }
+    /// The hot path for sculpting: mutate vertex positions in place.
+    pub fn positions_mut(&mut self) -> &mut [Vec3] {
+        self.points.vec3s_mut(POSITION).expect("mesh always has a position attribute")
+    }
+
+    /// Point indices of one face.
+    pub fn face(&self, i: usize) -> &[u32] {
+        &self.corner_points[self.face_offsets[i] as usize..self.face_offsets[i + 1] as usize]
+    }
+    pub fn iter_faces(&self) -> impl Iterator<Item = &[u32]> {
+        (0..self.face_count()).map(|i| self.face(i))
+    }
+
+    /// Unit face normal via Newell's method (robust for non-planar polygons).
+    pub fn face_normal(&self, i: usize) -> Vec3 {
+        let pos = self.positions();
+        let f = self.face(i);
+        let mut n = Vec3::ZERO;
+        for k in 0..f.len() {
+            let a = pos[f[k] as usize];
+            let b = pos[f[(k + 1) % f.len()] as usize];
+            n.x += (a.y - b.y) * (a.z + b.z);
+            n.y += (a.z - b.z) * (a.x + b.x);
+            n.z += (a.x - b.x) * (a.y + b.y);
+        }
+        n.normalize_or_zero()
+    }
+
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut it = self.positions().iter().copied();
+        let first = it.next()?;
+        Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attribute::{AttrError, AttrKind};
+    use glam::Vec3;
+
+    #[test]
+    fn cube_has_expected_counts() {
+        let m = Mesh::cube(1.0);
+        assert_eq!((m.point_count(), m.face_count()), (8, 6));
+        assert_eq!(m.bounds(), Some((Vec3::splat(-1.0), Vec3::splat(1.0))));
+    }
+
+    #[test]
+    fn cube_normals_point_outward() {
+        let m = Mesh::cube(1.0);
+        for i in 0..m.face_count() {
+            let f = m.face(i);
+            let centroid = f.iter().map(|&p| m.positions()[p as usize]).sum::<Vec3>() / f.len() as f32;
+            assert!(m.face_normal(i).dot(centroid) > 0.9, "face {i} winds inward");
+        }
+    }
+
+    #[test]
+    fn rejects_bad_topology() {
+        let pos = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+        assert_eq!(
+            Mesh::from_polygons(pos.clone(), &[&[0, 1]]),
+            Err(MeshError::FaceTooSmall { face: 0 })
+        );
+        assert!(matches!(
+            Mesh::from_polygons(pos, &[&[0, 1, 9]]),
+            Err(MeshError::IndexOutOfRange { index: 9, .. })
+        ));
+    }
+
+    #[test]
+    fn attribute_length_is_enforced() {
+        let mut m = Mesh::cube(1.0);
+        let err = m.points_mut().insert("mask", AttrData::F32(vec![0.0; 3])).unwrap_err();
+        assert!(matches!(err, AttrError::LenMismatch { expected: 8, got: 3, .. }));
+        // `ensure` creates a correctly sized column on first use (mask brush).
+        m.points_mut().ensure("mask", AttrKind::F32).unwrap();
+        assert_eq!(m.points().f32s("mask").unwrap().len(), 8);
+        assert!(m.points_mut().ensure("mask", AttrKind::Vec3).is_err());
+    }
+
+    #[test]
+    fn sculpt_style_edit_in_place() {
+        let mut m = Mesh::cube(1.0);
+        m.positions_mut()[0] += Vec3::new(0.0, 0.0, 0.5);
+        assert_eq!(m.positions()[0].z, -0.5);
+    }
+}

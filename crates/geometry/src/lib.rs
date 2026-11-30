@@ -1,0 +1,20 @@
+//! Geometry data model. No UI, no GPU, no document knowledge.
+//!
+//! Everything is "components of named attributes on domains". Sculpting,
+//! modeling, hair and procedural nodes all read/write the same structures:
+//!
+//! * sculpt brush   -> writes `position` / `mask` on a mesh's point domain
+//! * modeling op    -> changes mesh topology
+//! * hair brush     -> writes attributes on a `Curves` component
+//! * node           -> `GeometrySet -> GeometrySet`
+
+pub mod attribute;
+pub mod curves;
+pub mod geometry_set;
+pub mod mesh;
+
+pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};
+pub use curves::Curves;
+pub use geometry_set::GeometrySet;
+pub use glam;
+pub use mesh::{Mesh, MeshError, POSITION};

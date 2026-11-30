@@ -1,12 +1,24 @@
-[package]
-name = "blender_ui"
+[workspace]
+resolver = "3"
+members = ["crates/geometry", "crates/core", "crates/app"]
+# `cargo test` / `cargo check` at the root only touch the headless crates.
+# Run the UI explicitly:  cargo run -p forge-app --release
+default-members = ["crates/geometry", "crates/core"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 
-[dependencies]
-gpui = "0.2"
+[workspace.dependencies]
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# Fast dev builds for the headless crates (mesh math is slow at opt-level 0).
+[profile.dev.package.forge-geometry]
+opt-level = 2

@@ -1,0 +1,203 @@
+use crate::document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
+use crate::ids::{MeshId, ObjectId};
+use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetSelection};
+use forge_geometry::Mesh;
+use forge_geometry::glam::Vec3;
+use std::sync::Arc;
+
+struct Entry {
+    label: String,
+    /// Applying this undoes (or, on the redo stack, redoes) the step.
+    inverse: Box<dyn Op>,
+}
+
+struct Group {
+    label: String,
+    inverses: Vec<Box<dyn Op>>,
+}
+
+/// Document + history. This is the only mutation entry point for the UI.
+pub struct Project {
+    doc: Document,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    group: Option<Group>,
+    revision: u64,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::from_document(Document::default())
+    }
+}
+
+impl Project {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_document(doc: Document) -> Self {
+        Self { doc, undo: vec![], redo: vec![], group: None, revision: 0 }
+    }
+
+    /// Camera + Cube + Light, mirroring the old hardcoded scene (`reset_scene`).
+    pub fn default_scene() -> Self {
+        let mut p = Self::new();
+        let cam = p.new_object_id();
+        let cube = p.new_object_id();
+        let light = p.new_object_id();
+        let mesh = p.new_mesh_id();
+
+        let mut cam_obj = Object::new("Camera", ObjectKind::Camera(CameraData { fov_y_degrees: 39.6 }));
+        cam_obj.transform = Transform::looking_at(Vec3::new(7.36, -6.93, 4.96), Vec3::ZERO, Vec3::Z);
+        let cube_obj = Object::new("Cube", ObjectKind::Mesh(mesh));
+        let mut light_obj = Object::new("Light", ObjectKind::Light(LightData { energy: 1000.0, color: [1.0; 3] }));
+        light_obj.transform = Transform::from_translation(Vec3::new(4.08, 1.0, 5.9));
+
+        p.begin_group("New Scene");
+        let steps: Vec<Box<dyn Op>> = vec![
+            Box::new(AddMesh { id: mesh, mesh: Arc::new(Mesh::cube(1.0)) }),
+            Box::new(AddObject { id: cam, object: cam_obj }),
+            Box::new(AddObject { id: cube, object: cube_obj }),
+            Box::new(AddObject { id: light, object: light_obj }),
+            Box::new(SetSelection { ids: vec![cube] }),
+        ];
+        for op in steps {
+            p.execute_boxed("New Scene", op).expect("default scene is valid");
+        }
+        p.end_group();
+        p.undo.clear(); // a fresh scene is not an undoable step
+        p
+    }
+
+    // ---- reads ----
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+    /// Bumped on every document change (also on undo/redo). UI and caches
+    /// compare this to know when to rebuild.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    // ---- id allocation (ids are never reused, so this needs no undo) ----
+    pub fn new_object_id(&mut self) -> ObjectId {
+        ObjectId(self.doc.alloc_id())
+    }
+    pub fn new_mesh_id(&mut self) -> MeshId {
+        MeshId(self.doc.alloc_id())
+    }
+
+    // ---- executing ops ----
+    pub fn execute<O: Op + 'static>(&mut self, label: &str, op: O) -> Result<(), OpError> {
+        self.execute_boxed(label, Box::new(op))
+    }
+
+    pub fn execute_boxed(&mut self, label: &str, op: Box<dyn Op>) -> Result<(), OpError> {
+        let inverse = op.apply(&mut self.doc)?;
+        self.revision += 1;
+        self.redo.clear();
+        match &mut self.group {
+            Some(g) => g.inverses.push(inverse),
+            None => self.undo.push(Entry { label: label.to_string(), inverse }),
+        }
+        Ok(())
+    }
+
+    /// Everything executed until `end_group` becomes ONE undo step. Use for a
+    /// drag (many `SetTransform`s), a sculpt stroke, a multi-object edit.
+    pub fn begin_group(&mut self, label: &str) {
+        debug_assert!(self.group.is_none(), "groups do not nest");
+        self.group = Some(Group { label: label.to_string(), inverses: vec![] });
+    }
+
+    pub fn end_group(&mut self) {
+        if let Some(mut g) = self.group.take() {
+            if !g.inverses.is_empty() {
+                g.inverses.reverse();
+                self.undo.push(Entry { label: g.label, inverse: Box::new(Batch::new(g.inverses)) });
+            }
+        }
+    }
+
+    /// Abort the group (e.g. Esc during a transform): roll everything back.
+    pub fn cancel_group(&mut self) {
+        if let Some(mut g) = self.group.take() {
+            g.inverses.reverse();
+            for inv in g.inverses {
+                let _ = inv.apply(&mut self.doc);
+            }
+            self.revision += 1;
+        }
+    }
+
+    // ---- history ----
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|e| e.label.as_str())
+    }
+    pub fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        debug_assert!(self.group.is_none(), "end or cancel the group before undo");
+        let Some(e) = self.undo.pop() else { return false };
+        match e.inverse.apply(&mut self.doc) {
+            Ok(redo_op) => {
+                self.redo.push(Entry { label: e.label, inverse: redo_op });
+                self.revision += 1;
+                true
+            }
+            Err(_) => false, // history out of sync with the document: drop the step
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        debug_assert!(self.group.is_none(), "end or cancel the group before redo");
+        let Some(e) = self.redo.pop() else { return false };
+        match e.inverse.apply(&mut self.doc) {
+            Ok(undo_op) => {
+                self.undo.push(Entry { label: e.label, inverse: undo_op });
+                self.revision += 1;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    // ---- convenience commands (what the UI actually calls) ----
+
+    /// Add a mesh + an object that uses it, as one undo step.
+    pub fn add_mesh_object(&mut self, name: &str, mesh: Mesh) -> Result<ObjectId, OpError> {
+        let (mid, oid) = (self.new_mesh_id(), self.new_object_id());
+        self.execute(
+            &format!("Add {name}"),
+            Batch::new(vec![
+                Box::new(AddMesh { id: mid, mesh: Arc::new(mesh) }),
+                Box::new(AddObject { id: oid, object: Object::new(name, ObjectKind::Mesh(mid)) }),
+                Box::new(SetSelection { ids: vec![oid] }),
+            ]),
+        )?;
+        Ok(oid)
+    }
+
+    /// Delete the selected objects as one undo step (all-or-nothing).
+    pub fn delete_selected(&mut self) -> Result<(), OpError> {
+        let ids = self.doc.selection().to_vec();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ops: Vec<Box<dyn Op>> = ids.into_iter().map(|id| Box::new(RemoveObject { id }) as Box<dyn Op>).collect();
+        self.execute("Delete", Batch::new(ops))
+    }
+}

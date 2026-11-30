@@ -1,0 +1,228 @@
+use crate::document::{Document, Object, ObjectKind, Transform};
+use crate::ids::{MeshId, ObjectId};
+use forge_geometry::Mesh;
+use std::fmt;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpError {
+    MissingObject(ObjectId),
+    MissingMesh(MeshId),
+    DuplicateObject(ObjectId),
+    DuplicateMesh(MeshId),
+    HasChildren(ObjectId),
+}
+
+impl fmt::Display for OpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingObject(i) => write!(f, "object {} does not exist", i.0),
+            Self::MissingMesh(i) => write!(f, "mesh {} does not exist", i.0),
+            Self::DuplicateObject(i) => write!(f, "object {} already exists", i.0),
+            Self::DuplicateMesh(i) => write!(f, "mesh {} already exists", i.0),
+            Self::HasChildren(i) => write!(f, "object {} still has children", i.0),
+        }
+    }
+}
+impl std::error::Error for OpError {}
+
+/// A change to the document. `apply` performs it and **returns the op that
+/// undoes it**. Undo and redo are the same mechanism: applying an inverse
+/// yields the inverse of the inverse. Nothing else to write per feature.
+pub trait Op: fmt::Debug + Send + Sync {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError>;
+}
+
+// ───────────────────────── composite ─────────────────────────
+
+/// Several ops applied as one atomic step. If any op fails, the ones already
+/// applied are rolled back and the document is left untouched.
+#[derive(Debug)]
+pub struct Batch {
+    pub ops: Vec<Box<dyn Op>>,
+}
+
+impl Batch {
+    pub fn new(ops: Vec<Box<dyn Op>>) -> Self {
+        Self { ops }
+    }
+}
+
+impl Op for Batch {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        let mut inverses: Vec<Box<dyn Op>> = Vec::with_capacity(self.ops.len());
+        for op in &self.ops {
+            match op.apply(doc) {
+                Ok(inv) => inverses.push(inv),
+                Err(e) => {
+                    for inv in inverses.iter().rev() {
+                        let _ = inv.apply(doc);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        inverses.reverse();
+        Ok(Box::new(Batch { ops: inverses }))
+    }
+}
+
+// ───────────────────────── objects ─────────────────────────
+
+#[derive(Debug)]
+pub struct AddObject {
+    pub id: ObjectId,
+    pub object: Object,
+}
+
+impl Op for AddObject {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.object(self.id).is_some() {
+            return Err(OpError::DuplicateObject(self.id));
+        }
+        if let ObjectKind::Mesh(m) = &self.object.kind {
+            if doc.mesh(*m).is_none() {
+                return Err(OpError::MissingMesh(*m));
+            }
+        }
+        if let Some(p) = self.object.parent {
+            if doc.object(p).is_none() {
+                return Err(OpError::MissingObject(p));
+            }
+        }
+        doc.insert_object(self.id, self.object.clone());
+        Ok(Box::new(RemoveObject { id: self.id }))
+    }
+}
+
+#[derive(Debug)]
+pub struct RemoveObject {
+    pub id: ObjectId,
+}
+
+impl Op for RemoveObject {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.object(self.id).is_none() {
+            return Err(OpError::MissingObject(self.id));
+        }
+        if !doc.children_of(self.id).is_empty() {
+            return Err(OpError::HasChildren(self.id));
+        }
+        let old_sel = doc.selection().to_vec();
+        let object = doc.remove_object(self.id).expect("checked above");
+        doc.set_selection(old_sel.iter().copied().filter(|s| *s != self.id).collect());
+        // Undo = put the object back under the same id, then restore selection.
+        Ok(Box::new(Batch::new(vec![
+            Box::new(AddObject { id: self.id, object }),
+            Box::new(SetSelection { ids: old_sel }),
+        ])))
+    }
+}
+
+#[derive(Debug)]
+pub struct SetTransform {
+    pub id: ObjectId,
+    pub transform: Transform,
+}
+
+impl Op for SetTransform {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
+        let old = std::mem::replace(&mut o.transform, self.transform);
+        Ok(Box::new(SetTransform { id: self.id, transform: old }))
+    }
+}
+
+#[derive(Debug)]
+pub struct SetVisible {
+    pub id: ObjectId,
+    pub visible: bool,
+}
+
+impl Op for SetVisible {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
+        let old = std::mem::replace(&mut o.visible, self.visible);
+        Ok(Box::new(SetVisible { id: self.id, visible: old }))
+    }
+}
+
+#[derive(Debug)]
+pub struct SetName {
+    pub id: ObjectId,
+    pub name: String,
+}
+
+impl Op for SetName {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
+        let old = std::mem::replace(&mut o.name, self.name.clone());
+        Ok(Box::new(SetName { id: self.id, name: old }))
+    }
+}
+
+#[derive(Debug)]
+pub struct SetSelection {
+    pub ids: Vec<ObjectId>,
+}
+
+impl Op for SetSelection {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if let Some(missing) = self.ids.iter().find(|i| doc.object(**i).is_none()) {
+            return Err(OpError::MissingObject(*missing));
+        }
+        let old = doc.selection().to_vec();
+        doc.set_selection(self.ids.clone());
+        Ok(Box::new(SetSelection { ids: old }))
+    }
+}
+
+// ───────────────────────── mesh data ─────────────────────────
+
+#[derive(Debug)]
+pub struct AddMesh {
+    pub id: MeshId,
+    pub mesh: Arc<Mesh>,
+}
+
+impl Op for AddMesh {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.mesh(self.id).is_some() {
+            return Err(OpError::DuplicateMesh(self.id));
+        }
+        doc.insert_mesh(self.id, self.mesh.clone());
+        Ok(Box::new(RemoveMesh { id: self.id }))
+    }
+}
+
+#[derive(Debug)]
+pub struct RemoveMesh {
+    pub id: MeshId,
+}
+
+impl Op for RemoveMesh {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        let mesh = doc.remove_mesh(self.id).ok_or(OpError::MissingMesh(self.id))?;
+        Ok(Box::new(AddMesh { id: self.id, mesh }))
+    }
+}
+
+/// Replace a mesh's data. Meshes are `Arc`ed, so the inverse just holds the
+/// old pointer: a whole-mesh undo step costs no copy. A sculpt stroke should
+/// eventually use a chunk-delta op instead (store only the touched vertices),
+/// but this is correct and cheap enough to start with.
+#[derive(Debug)]
+pub struct SetMesh {
+    pub id: MeshId,
+    pub mesh: Arc<Mesh>,
+}
+
+impl Op for SetMesh {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.mesh(self.id).is_none() {
+            return Err(OpError::MissingMesh(self.id));
+        }
+        let old = doc.insert_mesh(self.id, self.mesh.clone()).expect("checked above");
+        Ok(Box::new(SetMesh { id: self.id, mesh: old }))
+    }
+}
