@@ -48,20 +48,26 @@ impl Blender {
         (t0 > 0.0 || pr.ortho).then(|| [0, 1, 2].map(|i| o[i] + d[i] * t0))
     }
 
-    pub(crate) fn world_normals(&self, verts: &[V3]) -> [V3; 6] {
+    pub(crate) fn world_normals(&self, verts: &[V3]) -> Vec<V3> {
         let mut mc = [0.0_f32; 3];
         for v in verts {
             mc = add(mc, *v);
         }
         mc = mul(mc, 1.0 / verts.len().max(1) as f32);
-        let mut out = [[0.0_f32; 3]; 6];
-        for (i, f) in CF.iter().enumerate() {
-            let (a, b, c2, d) = (verts[f[0]], verts[f[1]], verts[f[2]], verts[f[3]]);
-            let (e1, e2) = (sub(c2, a), sub(d, b));
-            let mut n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        let mut out = vec![[0.0_f32; 3]; self.cf.len()];
+        for (i, f) in self.cf.iter().enumerate() {
+            // Newell's method: the normal of any planar or near-planar polygon (for a quad it
+            // equals the cross product of the diagonals).
+            let mut n = [0.0_f32; 3];
+            let mut cen = [0.0_f32; 3];
+            for j in 0..f.len() {
+                let (p, q) = (verts[f[j]], verts[f[(j + 1) % f.len()]]);
+                n = add(n, [(p[1] - q[1]) * (p[2] + q[2]), (p[2] - q[2]) * (p[0] + q[0]), (p[0] - q[0]) * (p[1] + q[1])]);
+                cen = add(cen, p);
+            }
             let l = dot(n, n).sqrt().max(1e-9);
             n = mul(n, 1.0 / l);
-            let cen = mul(add(add(a, b), add(c2, d)), 0.25);
+            let cen = mul(cen, 1.0 / f.len().max(1) as f32);
             if dot(n, sub(cen, mc)) < 0.0 {
                 n = mul(n, -1.0);
             }

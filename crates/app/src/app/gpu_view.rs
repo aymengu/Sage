@@ -296,7 +296,7 @@ impl Blender {
 
         // Upload only what changed: the tiny cube whenever it moves, the import once.
         if !world.is_empty() && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
-            let polys: Vec<[u32; 4]> = CF.iter().map(|f| f.map(|i| i as u32)).collect();
+            let polys: Vec<Vec<u32>> = self.cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
             let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
             if let Ok(m) = Mesh::from_polygons(world, &refs) {
                 self.gpu.cube_gpu = Some((gk, renderer.upload(&m)));

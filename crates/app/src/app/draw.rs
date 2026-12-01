@@ -115,8 +115,8 @@ impl Blender {
         let sel = self.sel == Some(1);
         let wn = self.world_normals(&verts);
         let mut faces: Vec<(usize, f32)> = vec![];
-        for (i, f) in CF.iter().enumerate() {
-            let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 0.25);
+        for (i, f) in self.cf.iter().enumerate() {
+            let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
             let n = wn[i];
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
             if front || v.xray {
@@ -149,7 +149,7 @@ impl Blender {
                 if v.xray {
                     fc.a = 0.28;
                 }
-                let pts: Vec<V3> = CF[*i].iter().map(|k| verts[*k]).collect();
+                let pts: Vec<V3> = self.cf[*i].iter().map(|k| verts[*k]).collect();
                 if let Some(poly) = pr.poly(&pts) {
                     d.poly(&poly, fc);
                 }
@@ -158,9 +158,9 @@ impl Blender {
         let mut seen = HashSet::new();
         let mut edges = vec![];
         for (i, _) in &faces {
-            let f = CF[*i];
-            for j in 0..4 {
-                let (a, b) = (f[j], f[(j + 1) % 4]);
+            let f = &self.cf[*i];
+            for j in 0..f.len() {
+                let (a, b) = (f[j], f[(j + 1) % f.len()]);
                 if seen.insert((a.min(b), a.max(b))) {
                     if let Some(l) = pr.line(verts[a], verts[b]) {
                         edges.push(l);
@@ -186,7 +186,7 @@ impl Blender {
         let (vis, edges) = self.edit_topo(pr);
         let segs: Vec<[f32; 4]> = edges.iter().filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
         d.lines(&segs, 1.0, c(0xf2f2f2));
-        for k in 0..8 {
+        for k in 0..self.cv.len() {
             if !vis[k] {
                 continue;
             }

@@ -43,8 +43,8 @@ impl Blender {
                 let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
                 let wn = self.world_normals(&verts);
                 let mut faces: Vec<(usize, f32)> = vec![];
-                for (i, f) in CF.iter().enumerate() {
-                    let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 0.25);
+                for (i, f) in self.cf.iter().enumerate() {
+                    let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
                     if dot(wn[i], sub(pr.e, cen)) > 0.0 {
                         faces.push((i, f.iter().map(|k| pr.q(verts[*k])[2]).sum::<f32>()));
                     }
@@ -58,7 +58,7 @@ impl Blender {
                     let g = 120.0 + 100.0 * sh;
                     let dk = 1.0 - 0.5 * met;
                     let spc = (1.0 - rough) * 40.0 * sh.powi(8);
-                    let pts: Vec<V3> = CF[i].iter().map(|k| verts[*k]).collect();
+                    let pts: Vec<V3> = self.cf[i].iter().map(|k| verts[*k]).collect();
                     if let Some(poly) = pr.poly(&pts) {
                         d.poly(&poly, cf(g * mc[0] * dk + spc, g * mc[1] * dk + spc, g * mc[2] * dk + spc));
                     }
