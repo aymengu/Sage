@@ -26,7 +26,7 @@ pub(crate) struct Snap {
     pub(crate) hidden: [bool; 3],
     pub(crate) deleted: [bool; 3],
     pub(crate) sel: Option<usize>,
-    pub(crate) cv: [V3; 8],
+    pub(crate) cv: Vec<V3>,
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
 }
 #[derive(Clone)]
@@ -39,7 +39,7 @@ pub(crate) struct Modal {
     pub(crate) pos: V3,
     pub(crate) rot: V3,
     pub(crate) scl: V3,
-    pub(crate) cv: [V3; 8],
+    pub(crate) cv: Vec<V3>,
     pub(crate) sel: Vec<usize>,
 }
 #[derive(Clone, Copy)]
@@ -86,8 +86,9 @@ pub(crate) struct Blender {
     modal: Option<Modal>,
     saved: Option<Snap>,
     edit: bool,
-    evs: [bool; 8],
-    cv: [V3; 8],
+    evs: Vec<bool>,
+    cv: Vec<V3>,
+    cf: Vec<Vec<usize>>,
     sculpt: bool,
     brush: usize,
     undo: Vec<Snap>,
@@ -137,8 +138,9 @@ impl Blender {
             modal: None,
             saved: None,
             edit: false,
-            evs: [false; 8],
-            cv: CV0,
+            evs: vec![false; CV0.len()],
+            cv: CV0.to_vec(),
+            cf: CF.iter().map(|f| f.to_vec()).collect(),
             sculpt: false,
             brush: 0,
             undo: vec![],

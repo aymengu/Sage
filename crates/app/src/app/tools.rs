@@ -50,21 +50,21 @@ impl Blender {
     }
 
     // ── edit mode ──
-    pub(crate) fn edit_topo(&self, pr: &Proj) -> ([bool; 8], Vec<(usize, usize)>) {
+    pub(crate) fn edit_topo(&self, pr: &Proj) -> (Vec<bool>, Vec<(usize, usize)>) {
         let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
-        let mut vis = [false; 8];
+        let mut vis = vec![false; self.cv.len()];
         let wn = self.world_normals(&verts);
         let mut seen = HashSet::new();
         let mut edges = vec![];
-        for (i, f) in CF.iter().enumerate() {
-            let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 0.25);
+        for (i, f) in self.cf.iter().enumerate() {
+            let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
             let n = wn[i];
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
             if !(front || self.view.xray) {
                 continue;
             }
-            for j in 0..4 {
-                let (a, b) = (f[j], f[(j + 1) % 4]);
+            for j in 0..f.len() {
+                let (a, b) = (f[j], f[(j + 1) % f.len()]);
                 vis[a] = true;
                 if seen.insert((a.min(b), a.max(b))) {
                     edges.push((a, b));
@@ -78,7 +78,7 @@ impl Blender {
         let pr = self.proj(r);
         let (vis, _) = self.edit_topo(&pr);
         let mut best: Option<(usize, f32)> = None;
-        for k in 0..8 {
+        for k in 0..self.cv.len() {
             if !vis[k] {
                 continue;
             }
@@ -97,13 +97,13 @@ impl Blender {
                 if shift {
                     self.evs[k] = !self.evs[k];
                 } else {
-                    self.evs = [false; 8];
+                    self.evs = vec![false; self.cv.len()];
                     self.evs[k] = true;
                 }
             }
             None => {
                 if !shift {
-                    self.evs = [false; 8];
+                    self.evs = vec![false; self.cv.len()];
                 }
             }
         }
@@ -113,13 +113,13 @@ impl Blender {
     pub(crate) fn modal_start(&mut self, mode: char) {
         let nm = match mode { 'g' => "Move", 'r' => "Rotate", _ => "Scale" };
         if self.edit {
-            let sel: Vec<usize> = (0..8).filter(|k| self.evs[*k]).collect();
+            let sel: Vec<usize> = (0..self.cv.len()).filter(|k| self.evs[*k]).collect();
             if sel.is_empty() {
                 self.say("Select a vertex first");
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.cv, sel });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -130,7 +130,7 @@ impl Blender {
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.cv, sel: vec![] });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel: vec![] });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -166,7 +166,7 @@ impl Blender {
                 }
                 if self.gv("prop_on", 0.0) > 0.5 {
                     let rad = self.gv("prop_r", 1.5).max(0.05);
-                    for k2 in 0..8usize {
+                    for k2 in 0..self.cv.len() {
                         if m.sel.contains(&k2) {
                             continue;
                         }
@@ -249,9 +249,9 @@ impl Blender {
         for v in &self.cv {
             cen = add(cen, *v);
         }
-        cen = mul(cen, 1.0 / 8.0);
-        let mut nv = self.cv;
-        for i in 0..8usize {
+        cen = mul(cen, 1.0 / self.cv.len().max(1) as f32);
+        let mut nv = self.cv.clone();
+        for i in 0..self.cv.len() {
             let q = pr.q(self.cube_t(self.cv[i]));
             if !pr.ok(q) {
                 continue;

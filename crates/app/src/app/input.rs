@@ -390,7 +390,7 @@ impl Blender {
                 "r" => self.clear_xf(1),
                 "s" => self.clear_xf(2),
                 "z" => self.view.xray = !self.view.xray,
-                "a" if self.edit => self.evs = [false; 8],
+                "a" if self.edit => self.evs = vec![false; self.cv.len()],
                 _ => {}
             }
             return;
@@ -433,7 +433,7 @@ impl Blender {
                 self.sv("prop_on", 1.0 - v);
                 self.say(if v > 0.5 { "Proportional Editing Off" } else { "Proportional Editing On" });
             }
-            "a" if self.edit => self.evs = [true; 8],
+            "a" if self.edit => self.evs = vec![true; self.cv.len()],
             "1" => self.snap_view([0., -1., 0.]),
             "3" => self.snap_view([1., 0., 0.]),
             "7" => self.snap_view([0., 0., 1.]),
