@@ -1333,8 +1333,8 @@ mod tests {
 
     #[test]
     fn uniforms_are_16_byte_vec4_aligned_and_match_wgsl() {
-        // 2 mat4 (128) + 5 plane vec4 (80) + 8 vec4 (128) = 352 bytes, same order as `struct U`.
-        assert_eq!(std::mem::size_of::<Uniforms>(), 352);
+        // 2 mat4 (128) + 5 plane vec4 (80) + 10 vec4 (160) = 368 bytes, same order as `struct U` (fog is last).
+        assert_eq!(std::mem::size_of::<Uniforms>(), 368);
         assert_eq!(std::mem::size_of::<PBGpu>(), 32);
     }
 
