@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Software Vulkan (lavapipe) so the renderer tests have an adapter on a GPU-less runner.
+  VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+
+jobs:
+  headless:
+    name: headless tests (geometry, core, render, patch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Software Vulkan
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      # Includes the architecture guards in crates/core/tests/architecture.rs.
+      - run: cargo test --locked -p forge-geometry -p forge-core -p forge-render -p forge-patch
+
+  app:
+    name: UI crate compiles (forge-app)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries for gpui
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libxcb1-dev libfontconfig-dev
+          libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev
+      - run: ./scripts/check-app.sh

@@ -1,7 +1,7 @@
 use crate::document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
-use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetSelection};
-use forge_geometry::Mesh;
+use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetMesh, SetSelection};
+use forge_geometry::{EditMesh, Mesh};
 use forge_geometry::glam::Vec3;
 use std::sync::Arc;
 
@@ -189,6 +189,33 @@ impl Project {
             ]),
         )?;
         Ok(oid)
+    }
+
+    /// The mesh a mesh object shows.
+    pub fn mesh_id_of(&self, object: ObjectId) -> Result<MeshId, OpError> {
+        match &self.doc.object(object).ok_or(OpError::MissingObject(object))?.kind {
+            ObjectKind::Mesh(m) => Ok(*m),
+            _ => Err(OpError::NotAMesh(object)),
+        }
+    }
+
+    /// Run a modeling edit (extrude, inset, bevel, loop cut, moving vertices, creases ...) on a mesh
+    /// object as **one undo step**. `f` gets the mesh in its editing form ([`EditMesh`]) and returns
+    /// whatever it wants handed back (usually the new vertices).
+    ///
+    /// All-or-nothing: if `f` refuses, or its result cannot be stored as a mesh, the document, the
+    /// revision and the history are untouched. An edit that changes nothing is not a history step.
+    /// Inside `begin_group` .. `end_group` the edit joins the group like any other op.
+    pub fn edit_mesh<R>(&mut self, object: ObjectId, label: &str, f: impl FnOnce(&mut EditMesh) -> Result<R, String>) -> Result<R, OpError> {
+        let id = self.mesh_id_of(object)?;
+        let base = self.doc.mesh(id).ok_or(OpError::MissingMesh(id))?.clone();
+        let mut edit = EditMesh::from_mesh(&base);
+        let out = f(&mut edit).map_err(OpError::EditRefused)?;
+        let mesh = edit.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?;
+        if mesh != *base {
+            self.execute(label, SetMesh { id, mesh: Arc::new(mesh) })?;
+        }
+        Ok(out)
     }
 
     /// Delete the selected objects as one undo step (all-or-nothing).

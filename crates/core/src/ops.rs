@@ -1,6 +1,6 @@
 use crate::document::{Document, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
-use forge_geometry::Mesh;
+use forge_geometry::{Mesh, MeshError};
 use std::fmt;
 use std::sync::Arc;
 
@@ -11,6 +11,12 @@ pub enum OpError {
     DuplicateObject(ObjectId),
     DuplicateMesh(MeshId),
     HasChildren(ObjectId),
+    /// The object exists but is not a mesh (a camera, a light, an empty).
+    NotAMesh(ObjectId),
+    /// A modeling tool declined the edit (nothing selected, an edge it cannot bevel, ...).
+    EditRefused(String),
+    /// The edit produced a mesh that cannot be stored; the document is unchanged.
+    InvalidMesh(MeshError),
 }
 
 impl fmt::Display for OpError {
@@ -21,6 +27,9 @@ impl fmt::Display for OpError {
             Self::DuplicateObject(i) => write!(f, "object {} already exists", i.0),
             Self::DuplicateMesh(i) => write!(f, "mesh {} already exists", i.0),
             Self::HasChildren(i) => write!(f, "object {} still has children", i.0),
+            Self::NotAMesh(i) => write!(f, "object {} is not a mesh", i.0),
+            Self::EditRefused(why) => write!(f, "{why}"),
+            Self::InvalidMesh(e) => write!(f, "the edit made an invalid mesh: {e}"),
         }
     }
 }

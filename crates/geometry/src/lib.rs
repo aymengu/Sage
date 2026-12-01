@@ -11,6 +11,7 @@
 pub mod attribute;
 pub mod crease_json;
 pub mod curves;
+pub mod edit_bridge;
 pub mod edit_ops;
 pub mod endless;
 pub mod geometry_set;
