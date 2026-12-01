@@ -54,8 +54,8 @@ impl Blender {
             mc = add(mc, *v);
         }
         mc = mul(mc, 1.0 / verts.len().max(1) as f32);
-        let mut out = vec![[0.0_f32; 3]; self.cf.len()];
-        for (i, f) in self.cf.iter().enumerate() {
+        let mut out = vec![[0.0_f32; 3]; self.ed.mesh.faces.len()];
+        for (i, f) in self.ed.mesh.faces.iter().enumerate() {
             // Newell's method: the normal of any planar or near-planar polygon (for a quad it
             // equals the cross product of the diagonals).
             let mut n = [0.0_f32; 3];

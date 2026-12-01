@@ -102,11 +102,10 @@ pub(crate) struct Blender {
     saved: Option<Snap>,
     edit: bool,
     /// Edit-mode selection (vertices, edges and faces) and which of the three a click picks.
-    pick_sel: Selection,
-    sel_mode: SelectMode,
-    cv: Vec<V3>,
-    cf: Vec<Vec<usize>>,
-    cc: BTreeMap<(usize, usize), f32>,
+    /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
+    /// which of vertex / edge / face a click picks (`ed.mode`). Detached from the document until the
+    /// mesh becomes a document object (README, What next 0).
+    ed: EditSession,
     sculpt: bool,
     brush: usize,
     undo: Vec<Snap>,
@@ -160,11 +159,7 @@ impl Blender {
             modal: None,
             saved: None,
             edit: false,
-            pick_sel: Selection::none(CV0.len()),
-            sel_mode: SelectMode::Vertex,
-            cv: CV0.to_vec(),
-            cf: CF.iter().map(|f| f.to_vec()).collect(),
-            cc: BTreeMap::new(),
+            ed: EditSession::detached(EditMesh { pos: CV0.to_vec(), faces: CF.iter().map(|f| f.to_vec()).collect(), creases: BTreeMap::new() }),
             sculpt: false,
             brush: 0,
             undo: vec![],

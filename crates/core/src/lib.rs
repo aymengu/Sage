@@ -6,12 +6,14 @@
 //! gives undo/redo, autosave, scripting and (later) collaboration for free.
 
 pub mod document;
+pub mod edit;
 pub mod eval;
 pub mod ids;
 pub mod ops;
 pub mod project;
 
 pub use document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
+pub use edit::EditSession;
 pub use eval::{EvaluatedObject, evaluate_object, evaluate_scene};
 pub use forge_geometry as geometry;
 pub use ids::{MeshId, ObjectId};

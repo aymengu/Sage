@@ -9,7 +9,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), cf: self.cf.clone(), cc: self.cc.clone(), kf: self.kf.clone(), world: self.world, pick: self.pick_sel.clone(), sel_mode: self.sel_mode }
+        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.ed.mesh.pos.clone(), cf: self.ed.mesh.faces.clone(), cc: self.ed.mesh.creases.clone(), kf: self.kf.clone(), world: self.world, pick: self.ed.select.clone(), sel_mode: self.ed.mode }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -26,11 +26,11 @@ impl Blender {
         self.deleted = s.deleted;
         self.sel = s.sel;
         // The picked selection comes back with the mesh it was made on; one of another size is stale.
-        self.pick_sel = if s.pick.verts.len() == s.cv.len() { s.pick } else { Selection::none(s.cv.len()) };
-        self.sel_mode = s.sel_mode;
-        self.cv = s.cv;
-        self.cf = s.cf;
-        self.cc = s.cc;
+        self.ed.select = if s.pick.verts.len() == s.cv.len() { s.pick } else { Selection::none(s.cv.len()) };
+        self.ed.mode = s.sel_mode;
+        self.ed.mesh.pos = s.cv;
+        self.ed.mesh.faces = s.cf;
+        self.ed.mesh.creases = s.cc;
         self.kf = s.kf;
         self.world = s.world;
     }
@@ -75,12 +75,12 @@ impl Blender {
         self.redo.clear();
         self.sculpt = false;
         self.edit = false;
-        self.pick_sel = Selection::none(CV0.len());
-        self.sel_mode = SelectMode::Vertex;
+        self.ed.select = Selection::none(CV0.len());
+        self.ed.mode = SelectMode::Vertex;
         self.modal = None;
-        self.cv = CV0.to_vec();
-        self.cf = CF.iter().map(|f| f.to_vec()).collect();
-        self.cc.clear();
+        self.ed.mesh.pos = CV0.to_vec();
+        self.ed.mesh.faces = CF.iter().map(|f| f.to_vec()).collect();
+        self.ed.mesh.creases.clear();
         self.world = false;
         self.kf = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
         self.kf_frame = 0;
