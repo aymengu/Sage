@@ -98,6 +98,13 @@ fn hiz_rejects(c: vec3<f32>, r: f32) -> bool {
       let ry = r * u.proj.w / dist;
       let sx = u.vpr.x + (ndc.x * 0.5 + 0.5) * u.vpr.z;
       let sy = u.vpr.y + (0.5 - ndc.y * 0.5) * u.vpr.w;
+      // The previous frame only knows what was inside its viewport. A footprint that sticks out
+      // would be clamped onto border texels and tested against unrelated depth, wrongly hiding
+      // patches that are entering the view (pan, zoom, big objects). No Hi-Z verdict then.
+      if (sx - rx * u.vpr.z * 0.5 < u.vpr.x || sx + rx * u.vpr.z * 0.5 > u.vpr.x + u.vpr.z
+          || sy - ry * u.vpr.w * 0.5 < u.vpr.y || sy + ry * u.vpr.w * 0.5 > u.vpr.y + u.vpr.w) {
+        return false;
+      }
       let minx = clamp(sx - rx * u.vpr.z * 0.5, u.vpr.x, u.vpr.x + u.vpr.z);
       let maxx = clamp(sx + rx * u.vpr.z * 0.5, u.vpr.x, u.vpr.x + u.vpr.z);
       let miny = clamp(sy - ry * u.vpr.w * 0.5, u.vpr.y, u.vpr.y + u.vpr.w);
