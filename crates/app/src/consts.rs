@@ -24,4 +24,6 @@ pub(crate) const CV0: [V3; 8] = [
     [-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.],
     [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],
 ];
-pub(crate) const CF: [[usize; 4]; 6] = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [3, 2, 6, 7], [1, 2, 6, 5], [0, 3, 7, 4]];
+// All six faces wound counter-clockwise seen from outside (consistent outward normals); the patch
+// cull's normal cone and the cage corner normals depend on it.
+pub(crate) const CF: [[usize; 4]; 6] = [[3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4], [7, 6, 2, 3], [1, 2, 6, 5], [4, 7, 3, 0]];
