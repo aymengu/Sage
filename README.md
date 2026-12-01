@@ -14,8 +14,8 @@ app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   ca
        draw.rs   chrome.rs   viewport_panel.rs   properties.rs   timeline.rs   editors.rs   input.rs   render.rs
 ```
 
-`cargo test`                      -> builds/tests geometry + core only (fast, headless)
-`cargo run -p forge-app --release` -> your UI, exactly as before
+`cargo run --release`             -> launches the app (forge-app is the only binary)
+`cargo test -p forge-geometry -p forge-core -p forge-render` -> headless tests, no gpui compile
 
 ## The rules that keep this from rotting
 1. UI never mutates `Document`. Writes are `pub(crate)`; the only door is `Project::execute(op)`.
