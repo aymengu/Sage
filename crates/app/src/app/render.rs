@@ -5,7 +5,11 @@ impl Render for Blender {
         let sz = window.viewport_size();
         let (w, h) = (f32::from(sz.width), f32::from(sz.height));
         self.tick(window);
+        self.gpu.scale = window.scale_factor();
         let mut dl = self.build(w, h);
+        for old in std::mem::take(&mut self.gpu.retired) {
+            let _ = window.drop_image(old);
+        }
         self.hits = std::mem::take(&mut dl.hits);
 
         let mut root = div()

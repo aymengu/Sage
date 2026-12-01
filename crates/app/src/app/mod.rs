@@ -10,6 +10,7 @@ mod timeline;
 mod editors;
 mod input;
 mod render;
+mod gpu_view;
 
 pub(crate) use chrome::menu_items;
 pub(crate) use draw::tool_icon;
@@ -110,6 +111,7 @@ pub(crate) struct Blender {
     vp: Option<R4>,
     drag: Option<Drag>,
     gz_axis: Option<V3>,
+    gpu: gpu_view::GpuView,
 }
 
 impl Blender {
@@ -160,6 +162,7 @@ impl Blender {
             vp: None,
             drag: None,
             gz_axis: None,
+            gpu: gpu_view::GpuView::new(),
         }
     }
 
