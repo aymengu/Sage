@@ -23,6 +23,7 @@ This section is the project's memory. A person or an AI picking the work up read
 - **Save / Open** are an in-memory snapshot only (`Saved`: `Snap` + edit mesh + selection; nothing is written to disk yet). Open is now one undo step.
 
 ### Progress log (newest first, one line each: date, PR, what)
+- 2026-12-02 fix/post-merge-compile: stacked PRs #33-#39 were squash-merged in order; README/app conflicts resolved by taking the branch side left `Saved` defined 4x and stale `pick`/`sel_mode` on `Snap` (app did not compile); removed both. Lesson: after squash-merging a stack, run `./scripts/check-app.sh` on main before the next step
 - 2026-12-01 #39 animation data in `forge-core`: keyframes in the `Document`, `SetKey` / `SetAnimation` ops (undo, delete-and-undo keeps keys, JSON, old files load), pose evaluated at a frame (`pose_at`, `evaluate_scene_at`) so playback never touches history; 8 headless tests; the app is not changed (UI crate compile-checked, green)
 - 2026-12-01 #38 `Timeline` groups (`begin` / `live` / `seal` / `cancel_open` / `commit_joined`) for drags and joined actions, 7 new headless tests; app only adapted to the two changed signatures; UI crate compile-checked with `check-app.sh` (green); found that object transforms cannot move into the document before keyframes do (see What next 0b)
 - 2026-12-01 #37 core half of 0b: `Timeline::execute` (document ops as steps on the one timeline) and Euler helpers on `Transform` (match `rotv`), 8 new headless tests; the app is NOT changed yet and was not compiled against it (CI does `check-app.sh`)
