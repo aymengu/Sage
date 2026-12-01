@@ -5,12 +5,16 @@
 //! crack-free) and generates their vertices procedurally, so cost follows screen pixels, not
 //! polygon count.
 //!
-//! This crate currently holds the two parts that need no GPU to be tested:
+//! * [`renderer`]: the wgpu 30 pipeline (cull, indirect draws, Hi-Z) that renders a cage offscreen.
+//!
+//! The parts that need no GPU to be tested:
 //! * [`cage`]: building the quad cage from a [`forge_geometry::Mesh`] (Catmull-Clark), and the
 //!   exact buffer layout the shaders read;
 //! * [`shaders`]: the WGSL sources, assembled the way the pipeline will compile them.
 
 pub mod cage;
+pub mod renderer;
 pub mod shaders;
 
 pub use cage::{Cage, CageError};
+pub use renderer::{FrameStats, GpuCage, PatchParams, PatchRenderer, PatchView, RenderError};

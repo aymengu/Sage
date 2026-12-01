@@ -1,0 +1,1311 @@
+//! The wgpu 30 pipeline: per-frame GPU culling and adaptive LOD over a quad cage, indirect
+//! draws per tile level, and the Hi-Z pyramid that feeds next frame's occlusion test.
+//! Ported from infinimesh (`State::render` there); sculpt displacement, the node-queue cull
+//! and the phase-2 re-test are left out, so those buffers are small dummies the shaders still
+//! need bound.
+//!
+//! Rendering is offscreen to RGBA8 and read back, like `forge-render`, so it runs headless.
+
+use crate::{cage::Cage, shaders};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3, Vec4};
+use std::fmt;
+
+/// Tile LOD levels 0..NL (a tile has 2^level segments per edge).
+pub const NL: usize = 10;
+/// Levels up to this are drawn with an index buffer.
+pub const IDX_MAX: usize = NL - 1;
+/// Finest tile level (mirrors `TILE_LEVEL` in infinimesh).
+pub const TILE_LEVEL: u32 = 9;
+/// Deepest quadtree level the f32 shader path can resolve exactly.
+pub const SHADER_MAX_LEVEL: u32 = 24;
+/// Minimum capacity (tiles per level) of the `lists` buffer.
+pub const LIST_CAP_MIN: u32 = 262_144;
+/// Drawn quads per frame the budget controller aims for.
+pub const QUAD_BUDGET: f64 = 1_000_000.0;
+const STAT_BASE: usize = 50;
+const ARGS_U32: usize = 56;
+const NO_TILE: u32 = 0xFFFF_FFFF;
+const CAP_NONE: u32 = 0xFFFF_FFFF;
+/// Edge of the displacement tile the shaders divide by (no sculpting yet, so no tiles exist).
+const DISP_RES: f32 = 256.0;
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+#[derive(Debug)]
+pub enum RenderError {
+    NoAdapter,
+    Device(String),
+    /// The `lists` buffer for this cage would exceed the GPU's storage-buffer limit.
+    TooLarge,
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RenderError::NoAdapter => write!(f, "no GPU adapter available"),
+            RenderError::Device(e) => write!(f, "could not create the GPU device: {e}"),
+            RenderError::TooLarge => {
+                write!(f, "cage too large for this GPU's storage buffer limit")
+            }
+        }
+    }
+}
+impl std::error::Error for RenderError {}
+
+// ---------------------------------------------------------------------------------------------
+// GPU structs (Rust layout == WGSL `struct U` / `struct PB`)
+// ---------------------------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Uniforms {
+    view_proj: [[f32; 4]; 4],
+    prev_vp: [[f32; 4]; 4],
+    planes: [[f32; 4]; 5],
+    cam: [f32; 4],
+    screen: [f32; 4],
+    proj: [f32; 4],
+    cfg0: [f32; 4],
+    cfg1: [f32; 4],
+    cfg2: [f32; 4],
+    cfg3: [f32; 4],
+    vpr: [f32; 4],
+    cfg4: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
+pub(crate) struct PBGpu {
+    c: [f32; 4],
+    cone: [f32; 4],
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pure CPU helpers (tested without a GPU)
+// ---------------------------------------------------------------------------------------------
+
+/// Bounding sphere and normal cone per patch (`pbs` buffer).
+pub(crate) fn build_bounds(cage: &Cage) -> Vec<PBGpu> {
+    cage.quads
+        .iter()
+        .map(|q| {
+            let p = q.map(|i| cage.pos[i as usize]);
+            let n = q.map(|i| cage.nrm[i as usize]);
+            let c = (p[0] + p[1] + p[2] + p[3]) * 0.25;
+            let mut rad = 0.0f32;
+            for pk in p {
+                rad = rad.max((pk - c).length());
+            }
+            rad = rad * 1.25 + 1e-30;
+            let gn = (p[2] - p[0]).cross(p[3] - p[1]).normalize_or_zero();
+            let axis = (n[0] + n[1] + n[2] + n[3] + gn).normalize_or_zero();
+            let mut sinc = 1.0f32;
+            if axis != Vec3::ZERO {
+                let mut mind = 1.0f32;
+                for v in [n[0], n[1], n[2], n[3], gn] {
+                    if v != Vec3::ZERO {
+                        mind = mind.min(axis.dot(v));
+                    }
+                }
+                if mind > 0.0 {
+                    sinc = (1.0 - mind * mind).max(0.0).sqrt();
+                }
+            }
+            PBGpu {
+                c: [c.x, c.y, c.z, rad],
+                cone: [axis.x, axis.y, axis.z, sinc],
+            }
+        })
+        .collect()
+}
+
+/// Coarse bounding spheres, one per 64 patches (`cbs` buffer, tested before the patch sphere).
+pub(crate) fn build_coarse(pb: &[PBGpu]) -> Vec<[f32; 4]> {
+    pb.chunks(64)
+        .map(|chunk| {
+            let mut c = Vec3::ZERO;
+            for p in chunk {
+                c += Vec3::new(p.c[0], p.c[1], p.c[2]);
+            }
+            c /= chunk.len() as f32;
+            let mut r = 0.0f32;
+            for p in chunk {
+                r = r.max((Vec3::new(p.c[0], p.c[1], p.c[2]) - c).length() + p.c[3]);
+            }
+            [c.x, c.y, c.z, r * 1.01 + 1e-30]
+        })
+        .collect()
+}
+
+/// Indices of a (r x r)-quad tile grid, two triangles per quad.
+pub(crate) fn build_indices(r: u32) -> Vec<u32> {
+    let s = r + 1;
+    let mut v = Vec::with_capacity((r * r * 6) as usize);
+    for j in 0..r {
+        for i in 0..r {
+            let a = j * s + i;
+            let b = a + 1;
+            let c = a + s;
+            let d = c + 1;
+            v.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+    v
+}
+
+/// Left, right, bottom, top and far planes of a reverse-Z projection (no near plane: infinite).
+pub(crate) fn frustum_planes(m: &Mat4) -> [Vec4; 5] {
+    let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
+    let mut p = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2];
+    for pl in p.iter_mut() {
+        let l = pl.truncate().length();
+        *pl /= l;
+    }
+    p
+}
+
+/// Budget controller: nudges the LOD scale so the drawn quad count tracks `QUAD_BUDGET`.
+pub(crate) fn next_lod_scale(scale: f32, drawn_quads: f64) -> f32 {
+    let f = if drawn_quads > QUAD_BUDGET * 2.0 {
+        1.3
+    } else if drawn_quads > QUAD_BUDGET {
+        1.06
+    } else if drawn_quads < QUAD_BUDGET * 0.6 {
+        0.92
+    } else {
+        1.0
+    };
+    (scale * f).clamp(1.0, 4096.0)
+}
+
+/// Quads drawn according to the per-level instance counters (a tile at level `l` is 4^l quads).
+pub(crate) fn drawn_quads(args: &[u32]) -> f64 {
+    (0..NL)
+        .map(|l| args[l * 5 + 1] as f64 * 4f64.powi(l as i32))
+        .sum()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------------------------
+
+/// A perspective camera looking at `target`.
+#[derive(Debug, Clone, Copy)]
+pub struct PatchView {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+    pub fov_y: f32,
+    /// Near distance of the (infinite, reverse-Z) projection; the cull and LOD maths use it.
+    pub near: f32,
+}
+
+impl PatchView {
+    pub fn looking_at(eye: Vec3, target: Vec3) -> Self {
+        Self {
+            eye,
+            target,
+            up: Vec3::Y,
+            fov_y: std::f32::consts::FRAC_PI_4,
+            near: 0.01,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PatchParams {
+    /// Target tile-edge length in pixels per segment (smaller = finer).
+    pub target_px: f32,
+    /// Deepest subdivision level (<= `SHADER_MAX_LEVEL`).
+    pub lmax: u32,
+    /// Adaptive per-edge LOD (off = every tile at `lmax`, only for debugging).
+    pub lod: bool,
+    /// Hi-Z occlusion culling against the previous frame's depth.
+    pub occlusion: bool,
+    /// 0 = solid, 1 = LOD heat tint, 2 = LOD heat only.
+    pub shading: u32,
+    pub background: [f32; 4],
+}
+
+impl Default for PatchParams {
+    fn default() -> Self {
+        Self {
+            target_px: 3.0,
+            lmax: 5,
+            lod: true,
+            occlusion: true,
+            shading: 0,
+            background: [0.1, 0.1, 0.12, 1.0],
+        }
+    }
+}
+
+/// What the GPU decided to draw in one frame.
+#[derive(Debug, Clone)]
+pub struct FrameStats {
+    /// Tiles drawn per level (index = tile level).
+    pub tiles_per_level: [u32; NL],
+    /// Quads drawn (sum of tiles * 4^level).
+    pub drawn_quads: f64,
+    /// The six raw counters after the per-level args (see `STAT` in cull.wgsl).
+    pub raw_stats: [u32; 6],
+    /// LOD scale used for this frame (the budget controller moves it between frames).
+    pub lod_scale: f32,
+    pub hiz_used: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub stats: FrameStats,
+}
+
+/// A cage uploaded to the GPU.
+pub struct GpuCage {
+    verts: wgpu::Buffer,
+    quads: wgpu::Buffer,
+    pbs: wgpu::Buffer,
+    dmax: wgpu::Buffer,
+    lists: wgpu::Buffer,
+    cbs: wgpu::Buffer,
+    caps: wgpu::Buffer,
+    ptable: wgpu::Buffer,
+    patch_count: u32,
+    list_cap: u32,
+}
+
+impl GpuCage {
+    pub fn patch_count(&self) -> u32 {
+        self.patch_count
+    }
+}
+
+struct Hiz {
+    all: wgpu::TextureView,
+    w: u32,
+    h: u32,
+    mips: u32,
+}
+
+struct Target {
+    w: u32,
+    h: u32,
+    color: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    hiz: Hiz,
+    hiz_bgs: Vec<(wgpu::BindGroup, u32, u32)>,
+}
+
+pub struct PatchRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    bgl_render: wgpu::BindGroupLayout,
+    bgl_cull: wgpu::BindGroupLayout,
+    bgl_hiz_depth: wgpu::BindGroupLayout,
+    bgl_hiz_mip: wgpu::BindGroupLayout,
+    cs_reset: wgpu::ComputePipeline,
+    cs_cull: wgpu::ComputePipeline,
+    cs_hiz_depth: wgpu::ComputePipeline,
+    cs_hiz_mip: wgpu::ComputePipeline,
+    pipe: wgpu::RenderPipeline,
+    uniform_buf: wgpu::Buffer,
+    args_buf: wgpu::Buffer,
+    level_bg: wgpu::BindGroup,
+    index_bufs: Vec<wgpu::Buffer>,
+    // Buffers the cull shader declares but this path does not use.
+    q_nodes: [wgpu::Buffer; 2],
+    q_ctl: wgpu::Buffer,
+    args2: wgpu::Buffer,
+    lists2: wgpu::Buffer,
+    hz_rej: wgpu::Buffer,
+    disp: wgpu::Buffer,
+    args_rb: wgpu::Buffer,
+    target: Option<Target>,
+    lod_scale: f32,
+    prev_vp: Mat4,
+    prev_p: (f32, f32),
+    prev_near: f32,
+    have_prev: bool,
+}
+
+fn be(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: b.as_entire_binding(),
+    }
+}
+fn ent(binding: u32, vis: wgpu::ShaderStages, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: vis,
+        ty,
+        count: None,
+    }
+}
+fn uni() -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    }
+}
+fn sto(read_only: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    }
+}
+fn tex_float() -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    }
+}
+fn storage_tex() -> wgpu::BindingType {
+    wgpu::BindingType::StorageTexture {
+        access: wgpu::StorageTextureAccess::WriteOnly,
+        format: wgpu::TextureFormat::R32Float,
+        view_dimension: wgpu::TextureViewDimension::D2,
+    }
+}
+
+impl PatchRenderer {
+    /// Headless renderer (no window); works on any backend, including software Vulkan.
+    pub fn new() -> Result<Self, RenderError> {
+        pollster::block_on(Self::new_async())
+    }
+
+    async fn new_async() -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .map_err(|_| RenderError::NoAdapter)?;
+        // The cull shader binds 14 storage buffers; the default limit is 8.
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+        Ok(Self::with_device(device, queue))
+    }
+
+    /// Build the pipelines on an existing device. The device must have been created with
+    /// limits that allow 14 storage buffers per compute stage (use `adapter.limits()`).
+    pub fn with_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        use wgpu::ShaderStages as S;
+        let (vs, vf, cs) = (S::VERTEX, S::VERTEX | S::FRAGMENT, S::COMPUTE);
+
+        let bgl_render = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("patch_render"),
+            entries: &[
+                ent(0, vf, uni()),
+                ent(1, vs, sto(true)),
+                ent(2, vs, sto(true)),
+                ent(3, vs, sto(true)),
+                ent(4, vs, sto(true)),
+                ent(5, vs, sto(true)),
+            ],
+        });
+        let bgl_level = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("patch_level"),
+            entries: &[ent(
+                0,
+                vs,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(16),
+                },
+            )],
+        });
+        let bgl_cull = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("patch_cull"),
+            entries: &[
+                ent(0, cs, uni()),
+                ent(1, cs, sto(true)),
+                ent(2, cs, sto(true)),
+                ent(3, cs, sto(true)),
+                ent(4, cs, sto(true)),
+                ent(5, cs, sto(false)),
+                ent(6, cs, sto(false)),
+                ent(7, cs, tex_float()),
+                ent(8, cs, sto(true)),
+                ent(9, cs, sto(true)),
+                ent(10, cs, sto(false)),
+                ent(11, cs, sto(false)),
+                ent(12, cs, sto(false)),
+                ent(13, cs, sto(false)),
+                ent(14, cs, sto(false)),
+                ent(15, cs, sto(true)),
+            ],
+        });
+        let bgl_hiz_depth = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("patch_hiz_depth"),
+            entries: &[
+                ent(
+                    0,
+                    cs,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                ent(1, cs, storage_tex()),
+            ],
+        });
+        let bgl_hiz_mip = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("patch_hiz_mip"),
+            entries: &[ent(2, cs, tex_float()), ent(1, cs, storage_tex())],
+        });
+
+        let module = |label: &str, src: String| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            })
+        };
+        let render_sm = module("patch_render", shaders::render_source());
+        let cull_sm = module("patch_cull", shaders::cull_source());
+        let hiz_sm = module("patch_hiz", shaders::hiz_source());
+
+        let mk_compute =
+            |label: &str, bgl: &wgpu::BindGroupLayout, sm: &wgpu::ShaderModule, entry: &str| {
+                let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(bgl)],
+                    immediate_size: 0,
+                });
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pl),
+                    module: sm,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            };
+        let cs_reset = mk_compute("reset", &bgl_cull, &cull_sm, "reset");
+        let cs_cull = mk_compute("cull", &bgl_cull, &cull_sm, "cull");
+        let cs_hiz_depth = mk_compute("hiz_depth", &bgl_hiz_depth, &hiz_sm, "from_depth");
+        let cs_hiz_mip = mk_compute("hiz_mip", &bgl_hiz_mip, &hiz_sm, "from_mip");
+
+        let rpl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("patch_render_layout"),
+            bind_group_layouts: &[Some(&bgl_render), Some(&bgl_level)],
+            immediate_size: 0,
+        });
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("patch_mesh"),
+            layout: Some(&rpl),
+            vertex: wgpu::VertexState {
+                module: &render_sm,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &render_sm,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let buf = |label: &str, size: u64, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let init = |label: &str, data: &[u8], usage: wgpu::BufferUsages| {
+            let b = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: data.len() as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&b, 0, data);
+            b
+        };
+
+        let uniform_buf = buf(
+            "patch_uniforms",
+            std::mem::size_of::<Uniforms>() as u64,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let mut args_init = vec![0u32; ARGS_U32];
+        for l in 0..NL {
+            args_init[l * 5] = 6 * 4u32.pow(l as u32);
+        }
+        let args_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::INDIRECT
+            | wgpu::BufferUsages::COPY_SRC;
+        let args_buf = init("patch_args", bytemuck::cast_slice(&args_init), args_usage);
+        let args2 = init("patch_args2", bytemuck::cast_slice(&args_init), args_usage);
+        let args_rb = buf(
+            "patch_args_rb",
+            (ARGS_U32 * 4) as u64,
+            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        );
+
+        // One 16-byte slot per level at a 256-byte stride (dynamic offset): x = level, y = 1 for
+        // procedural (non-indexed) indices. Every level here is indexed.
+        let mut level_init = vec![0u32; NL * 64];
+        for l in 0..NL {
+            level_init[l * 64] = l as u32;
+            if l > IDX_MAX {
+                level_init[l * 64 + 1] = 1;
+            }
+        }
+        let level_buf = init(
+            "patch_levels",
+            bytemuck::cast_slice(&level_init),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let level_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("patch_level_bg"),
+            layout: &bgl_level,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &level_buf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(16),
+                }),
+            }],
+        });
+        let index_bufs = (0..=IDX_MAX)
+            .map(|l| {
+                init(
+                    "patch_indices",
+                    bytemuck::cast_slice(&build_indices(1 << l)),
+                    wgpu::BufferUsages::INDEX,
+                )
+            })
+            .collect();
+
+        let dummy = |label: &str, size: u64| {
+            buf(
+                label,
+                size,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            )
+        };
+        Self {
+            bgl_render,
+            bgl_cull,
+            bgl_hiz_depth,
+            bgl_hiz_mip,
+            cs_reset,
+            cs_cull,
+            cs_hiz_depth,
+            cs_hiz_mip,
+            pipe,
+            uniform_buf,
+            args_buf,
+            level_bg,
+            index_bufs,
+            q_nodes: [dummy("q_nodes0", 64), dummy("q_nodes1", 64)],
+            q_ctl: dummy("q_ctl", 32),
+            args2,
+            lists2: dummy("lists2", 16),
+            hz_rej: dummy("hz_rej", 16),
+            disp: dummy("disp", 16),
+            args_rb,
+            target: None,
+            lod_scale: 1.0,
+            prev_vp: Mat4::IDENTITY,
+            prev_p: (1.0, 1.0),
+            prev_near: 0.01,
+            have_prev: false,
+            device,
+            queue,
+        }
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Current budget-controller LOD scale (1 = full detail for `target_px`).
+    pub fn lod_scale(&self) -> f32 {
+        self.lod_scale
+    }
+
+    /// Upload a cage. Allocates the per-level tile lists the cull pass writes into.
+    pub fn upload(&self, cage: &Cage) -> Result<GpuCage, RenderError> {
+        let pc = cage.patch_count() as u32;
+        let lim = self.device.limits();
+        let maxb = lim.max_storage_buffer_binding_size.min(lim.max_buffer_size);
+        let list_cap = pc.max(LIST_CAP_MIN);
+        let lists_bytes = NL as u64 * list_cap as u64 * 16;
+        if lists_bytes > maxb {
+            return Err(RenderError::TooLarge);
+        }
+        let make = |label: &str, data: &[u8], usage: wgpu::BufferUsages| {
+            let b = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: data.len().max(16) as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&b, 0, data);
+            b
+        };
+        let st = wgpu::BufferUsages::STORAGE;
+        let pb = build_bounds(cage);
+        let coarse = build_coarse(&pb);
+        let verts = make("verts", bytemuck::cast_slice(&cage.vertex_buffer()), st);
+        let quads = make("quads", bytemuck::cast_slice(&cage.quad_buffer()), st);
+        let pbs = make("pbs", bytemuck::cast_slice(&pb), st);
+        let cbs = make("cbs", bytemuck::cast_slice(&coarse), st);
+        let dmax = make("dmax", &vec![0u8; pc as usize * 4], st);
+        let caps = make(
+            "caps",
+            bytemuck::cast_slice(&vec![CAP_NONE; pc as usize]),
+            st,
+        );
+        let ptable = make(
+            "ptable",
+            bytemuck::cast_slice(&vec![NO_TILE; pc as usize]),
+            st,
+        );
+        let lists = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lists"),
+            size: lists_bytes,
+            usage: st,
+            mapped_at_creation: false,
+        });
+        Ok(GpuCage {
+            verts,
+            quads,
+            pbs,
+            dmax,
+            lists,
+            cbs,
+            caps,
+            ptable,
+            patch_count: pc,
+            list_cap,
+        })
+    }
+
+    fn make_target(&self, w: u32, h: u32) -> Target {
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("patch_color"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let depth = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("patch_depth"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+
+        let hw = (w / 2).max(1);
+        let hh = (h / 2).max(1);
+        let mips = 32 - hw.max(hh).leading_zeros();
+        let hz = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("patch_hiz"),
+            size: wgpu::Extent3d {
+                width: hw,
+                height: hh,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let all = hz.create_view(&Default::default());
+        let mip_views: Vec<_> = (0..mips)
+            .map(|k| {
+                hz.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: k,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let mut hiz_bgs = Vec::new();
+        for k in 0..mips as usize {
+            let dw = (hw >> k).max(1);
+            let dh = (hh >> k).max(1);
+            let bg = if k == 0 {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hiz_bg0"),
+                    layout: &self.bgl_hiz_depth,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&depth_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&mip_views[0]),
+                        },
+                    ],
+                })
+            } else {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hiz_bgk"),
+                    layout: &self.bgl_hiz_mip,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&mip_views[k - 1]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&mip_views[k]),
+                        },
+                    ],
+                })
+            };
+            hiz_bgs.push((bg, dw, dh));
+        }
+        Target {
+            w,
+            h,
+            color,
+            color_view,
+            depth_view,
+            hiz: Hiz {
+                all,
+                w: hw,
+                h: hh,
+                mips,
+            },
+            hiz_bgs,
+        }
+    }
+
+    fn read_buffer(&self, buf: &wgpu::Buffer) -> Vec<u8> {
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map failed"));
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("map range").to_vec();
+        buf.unmap();
+        data
+    }
+
+    /// Render one frame offscreen and read it back. Call repeatedly (same size) to let the
+    /// budget controller settle and the Hi-Z pyramid warm up.
+    pub fn render(
+        &mut self,
+        cage: &GpuCage,
+        view: &PatchView,
+        params: &PatchParams,
+        width: u32,
+        height: u32,
+    ) -> Frame {
+        let (width, height) = (width.max(2), height.max(2));
+        if self.target.as_ref().map(|t| (t.w, t.h)) != Some((width, height)) {
+            self.target = Some(self.make_target(width, height));
+            self.have_prev = false;
+        }
+        let t = self.target.as_ref().expect("target");
+
+        let (w, h) = (width as f32, height as f32);
+        let proj = Mat4::perspective_infinite_reverse_rh(view.fov_y, w / h, view.near);
+        let vp = proj * Mat4::look_at_rh(view.eye, view.target, view.up);
+        let (p00, p11) = (proj.x_axis.x, proj.y_axis.y);
+        let planes = frustum_planes(&vp);
+        let mut pl = [[0.0f32; 4]; 5];
+        for (i, p) in planes.iter().enumerate() {
+            pl[i] = p.to_array();
+        }
+        let use_hiz = params.occlusion
+            && self.have_prev
+            && (view.near - self.prev_near).abs() <= self.prev_near * 0.001;
+        let pc = cage.patch_count;
+        let uni = Uniforms {
+            view_proj: vp.to_cols_array_2d(),
+            prev_vp: self.prev_vp.to_cols_array_2d(),
+            planes: pl,
+            cam: [view.eye.x, view.eye.y, view.eye.z, view.near],
+            screen: [w, h, t.hiz.w as f32, t.hiz.h as f32],
+            proj: [
+                p00,
+                p11,
+                if self.have_prev { self.prev_p.0 } else { p00 },
+                if self.have_prev { self.prev_p.1 } else { p11 },
+            ],
+            cfg0: [
+                params.lmax.min(SHADER_MAX_LEVEL) as f32,
+                params.target_px * self.lod_scale,
+                DISP_RES,
+                pc as f32,
+            ],
+            cfg1: [
+                0.0,
+                0.0,
+                if params.lod { 1.0 } else { 0.0 },
+                if use_hiz { 1.0 } else { 0.0 },
+            ],
+            // No sculpt tiles, so no displacement padding in the cull bounds.
+            cfg2: [params.shading as f32, t.hiz.mips as f32, 0.25, 0.0],
+            cfg3: [cage.list_cap as f32, TILE_LEVEL as f32, 0.0, 0.0],
+            vpr: [0.0, 0.0, 1.0, 1.0],
+            // eval_pos patch blend (0.75, see infinimesh `blend_for`).
+            cfg4: [0.75, 0.0, 0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uni));
+
+        let bg = |label: &str, layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries,
+            })
+        };
+        let render_bg = bg(
+            "patch_render_bg",
+            &self.bgl_render,
+            &[
+                be(0, &self.uniform_buf),
+                be(1, &cage.verts),
+                be(2, &cage.quads),
+                be(3, &self.disp),
+                be(4, &cage.lists),
+                be(5, &cage.ptable),
+            ],
+        );
+        let cull_bg = bg(
+            "patch_cull_bg",
+            &self.bgl_cull,
+            &[
+                be(0, &self.uniform_buf),
+                be(1, &cage.verts),
+                be(2, &cage.quads),
+                be(3, &cage.pbs),
+                be(4, &cage.dmax),
+                be(5, &cage.lists),
+                be(6, &self.args_buf),
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&t.hiz.all),
+                },
+                be(8, &cage.cbs),
+                be(9, &self.q_nodes[0]),
+                be(10, &self.q_nodes[1]),
+                be(11, &self.q_ctl),
+                be(12, &self.hz_rej),
+                be(13, &self.lists2),
+                be(14, &self.args2),
+                be(15, &cage.caps),
+            ],
+        );
+
+        let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let color_rb = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("patch_color_rb"),
+            size: (padded * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bgc = params.background;
+        let clear = wgpu::Color {
+            r: bgc[0] as f64,
+            g: bgc[1] as f64,
+            b: bgc[2] as f64,
+            a: bgc[3] as f64,
+        };
+
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cull"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &cull_bg, &[]);
+            pass.set_pipeline(&self.cs_reset);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&self.cs_cull);
+            let g = pc.div_ceil(64);
+            pass.dispatch_workgroups(g.min(32768), g.div_ceil(32768), 1);
+        }
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipe);
+            pass.set_bind_group(0, &render_bg, &[]);
+            for l in 0..NL {
+                pass.set_bind_group(1, &self.level_bg, &[(l * 256) as u32]);
+                pass.set_index_buffer(self.index_bufs[l].slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed_indirect(&self.args_buf, (l * 20) as u64);
+            }
+        }
+        {
+            // Hi-Z for the next frame's occlusion test.
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("hiz"),
+                timestamp_writes: None,
+            });
+            for (k, (bg, dw, dh)) in t.hiz_bgs.iter().enumerate() {
+                pass.set_pipeline(if k == 0 {
+                    &self.cs_hiz_depth
+                } else {
+                    &self.cs_hiz_mip
+                });
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(dw.div_ceil(8), dh.div_ceil(8), 1);
+            }
+        }
+        enc.copy_buffer_to_buffer(&self.args_buf, 0, &self.args_rb, 0, (ARGS_U32 * 4) as u64);
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &color_rb,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([enc.finish()]);
+
+        let raw = self.read_buffer(&self.args_rb);
+        let args: &[u32] = bytemuck::cast_slice(&raw);
+        let mut tiles_per_level = [0u32; NL];
+        for (l, n) in tiles_per_level.iter_mut().enumerate() {
+            *n = args[l * 5 + 1];
+        }
+        let mut raw_stats = [0u32; 6];
+        raw_stats.copy_from_slice(&args[STAT_BASE..STAT_BASE + 6]);
+        let dq = drawn_quads(args);
+        let stats = FrameStats {
+            tiles_per_level,
+            drawn_quads: dq,
+            raw_stats,
+            lod_scale: self.lod_scale,
+            hiz_used: use_hiz,
+        };
+
+        let data = self.read_buffer(&color_rb);
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height {
+            let s = (row * padded) as usize;
+            rgba.extend_from_slice(&data[s..s + (width * 4) as usize]);
+        }
+
+        self.lod_scale = next_lod_scale(self.lod_scale, dq);
+        self.prev_vp = vp;
+        self.prev_p = (p00, p11);
+        self.prev_near = view.near;
+        self.have_prev = true;
+        Frame {
+            width,
+            height,
+            rgba,
+            stats,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::vec3;
+
+    fn cube_cage() -> Cage {
+        let pos = vec![
+            vec3(-1.0, -1.0, -1.0),
+            vec3(1.0, -1.0, -1.0),
+            vec3(1.0, 1.0, -1.0),
+            vec3(-1.0, 1.0, -1.0),
+            vec3(-1.0, -1.0, 1.0),
+            vec3(1.0, -1.0, 1.0),
+            vec3(1.0, 1.0, 1.0),
+            vec3(-1.0, 1.0, 1.0),
+        ];
+        let quads = vec![
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [1, 2, 6, 5],
+            [0, 4, 7, 3],
+        ];
+        Cage::from_quads(pos, quads).unwrap()
+    }
+
+    #[test]
+    fn uniforms_are_16_byte_vec4_aligned_and_match_wgsl() {
+        // 2 mat4 (128) + 5 plane vec4 (80) + 8 vec4 (128) = 352 bytes, same order as `struct U`.
+        assert_eq!(std::mem::size_of::<Uniforms>(), 352);
+        assert_eq!(std::mem::size_of::<PBGpu>(), 32);
+    }
+
+    #[test]
+    fn indices_cover_the_grid() {
+        let i = build_indices(4);
+        assert_eq!(i.len(), 4 * 4 * 6);
+        assert!(i.iter().all(|&x| x < 25));
+        assert_eq!(&i[..6], &[0, 1, 6, 0, 6, 5]);
+    }
+
+    #[test]
+    fn bounds_contain_the_quad_and_cone_is_narrow_for_a_flat_patch() {
+        let cage = cube_cage();
+        let pb = build_bounds(&cage);
+        assert_eq!(pb.len(), 6);
+        for (q, b) in cage.quads.iter().zip(&pb) {
+            let c = Vec3::new(b.c[0], b.c[1], b.c[2]);
+            for &i in q {
+                assert!((cage.pos[i as usize] - c).length() <= b.c[3] + 1e-5);
+            }
+            assert!(b.cone[3] > 0.0 && b.cone[3] <= 1.0);
+        }
+        let coarse = build_coarse(&pb);
+        assert_eq!(coarse.len(), 1);
+        for b in &pb {
+            let d = (Vec3::new(b.c[0], b.c[1], b.c[2])
+                - Vec3::new(coarse[0][0], coarse[0][1], coarse[0][2]))
+            .length();
+            assert!(d + b.c[3] <= coarse[0][3]);
+        }
+    }
+
+    #[test]
+    fn frustum_planes_keep_the_view_target_inside() {
+        let proj = Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.01);
+        let vp = proj * Mat4::look_at_rh(vec3(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+        let planes = frustum_planes(&vp);
+        let inside = |p: Vec3| planes.iter().all(|pl| pl.truncate().dot(p) + pl.w >= 0.0);
+        assert!(inside(Vec3::ZERO));
+        assert!(!inside(vec3(100.0, 0.0, 0.0)));
+        assert!(!inside(vec3(0.0, 0.0, 50.0)), "behind the camera");
+    }
+
+    #[test]
+    fn budget_controller_moves_toward_the_budget() {
+        assert_eq!(next_lod_scale(1.0, QUAD_BUDGET * 0.8), 1.0);
+        assert!(next_lod_scale(10.0, QUAD_BUDGET * 3.0) > 12.9);
+        assert!(next_lod_scale(10.0, QUAD_BUDGET * 1.5) > 10.0);
+        assert!(next_lod_scale(10.0, QUAD_BUDGET * 0.1) < 10.0);
+        assert_eq!(next_lod_scale(1.0, 0.0), 1.0);
+        assert_eq!(next_lod_scale(4096.0, 1e12), 4096.0);
+    }
+
+    #[test]
+    fn drawn_quads_weights_levels_by_four_to_the_level() {
+        let mut args = vec![0u32; ARGS_U32];
+        args[1] = 3; // 3 tiles at level 0
+        args[3 * 5 + 1] = 2; // 2 tiles at level 3 = 2 * 64 quads
+        assert_eq!(drawn_quads(&args), 3.0 + 128.0);
+    }
+
+    // ---- GPU tests: skipped when the machine has no adapter ----
+
+    fn gpu() -> Option<PatchRenderer> {
+        match PatchRenderer::new() {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("skipping GPU test: {e}");
+                None
+            }
+        }
+    }
+
+    fn px(f: &Frame, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+    }
+
+    fn is_bg(c: [u8; 3], bg: [f32; 4]) -> bool {
+        (0..3).all(|k| (c[k] as f32 - bg[k] * 255.0).abs() <= 2.0)
+    }
+
+    #[test]
+    fn renders_a_cube_over_the_background() {
+        let Some(mut r) = gpu() else { return };
+        let cage = cube_cage().refine_to(24).unwrap();
+        let gc = r.upload(&cage).unwrap();
+        let view = PatchView::looking_at(vec3(3.0, 2.5, 4.0), Vec3::ZERO);
+        let params = PatchParams {
+            occlusion: false,
+            ..Default::default()
+        };
+        let f = r.render(&gc, &view, &params, 96, 96);
+        assert!(
+            !is_bg(px(&f, 48, 48), params.background),
+            "cube covers the centre"
+        );
+        assert!(
+            is_bg(px(&f, 1, 1), params.background),
+            "corner is background"
+        );
+        assert!(f.stats.drawn_quads > 0.0);
+        assert!(f.stats.tiles_per_level.iter().sum::<u32>() > 0);
+    }
+
+    #[test]
+    fn coverage_is_the_same_with_hiz_on_after_warm_up() {
+        let Some(mut r) = gpu() else { return };
+        let cage = cube_cage().refine_to(24).unwrap();
+        let gc = r.upload(&cage).unwrap();
+        let view = PatchView::looking_at(vec3(3.0, 2.5, 4.0), Vec3::ZERO);
+        let off = PatchParams {
+            occlusion: false,
+            ..Default::default()
+        };
+        let base = r.render(&gc, &view, &off, 96, 96);
+        let on = PatchParams {
+            occlusion: true,
+            ..Default::default()
+        };
+        let _warm = r.render(&gc, &view, &on, 96, 96);
+        let f = r.render(&gc, &view, &on, 96, 96);
+        assert!(f.stats.hiz_used);
+        let covered = |f: &Frame| {
+            (0..96 * 96)
+                .filter(|&i| {
+                    !is_bg(
+                        [f.rgba[i * 4], f.rgba[i * 4 + 1], f.rgba[i * 4 + 2]],
+                        on.background,
+                    )
+                })
+                .count()
+        };
+        let (a, b) = (covered(&base) as i64, covered(&f) as i64);
+        assert!((a - b).abs() <= a / 50, "silhouette differs: {a} vs {b}");
+        assert!(
+            f.stats.drawn_quads <= base.stats.drawn_quads + 1.0,
+            "Hi-Z must not draw more"
+        );
+    }
+
+    #[test]
+    fn closer_camera_draws_finer_tiles() {
+        let Some(mut r) = gpu() else { return };
+        let cage = cube_cage().refine_to(24).unwrap();
+        let gc = r.upload(&cage).unwrap();
+        let params = PatchParams {
+            occlusion: false,
+            lmax: 8,
+            ..Default::default()
+        };
+        let finest = |f: &Frame| {
+            f.stats
+                .tiles_per_level
+                .iter()
+                .rposition(|&n| n > 0)
+                .unwrap_or(0)
+        };
+        let far = r.render(
+            &gc,
+            &PatchView::looking_at(vec3(0.0, 0.0, 40.0), Vec3::ZERO),
+            &params,
+            96,
+            96,
+        );
+        let near = r.render(
+            &gc,
+            &PatchView::looking_at(vec3(0.0, 0.0, 3.0), Vec3::ZERO),
+            &params,
+            96,
+            96,
+        );
+        assert!(
+            finest(&near) >= finest(&far),
+            "near {} vs far {}",
+            finest(&near),
+            finest(&far)
+        );
+        assert!(near.stats.drawn_quads > far.stats.drawn_quads);
+    }
+
+    #[test]
+    fn a_cage_behind_the_camera_draws_nothing() {
+        let Some(mut r) = gpu() else { return };
+        let gc = r.upload(&cube_cage().refine_to(24).unwrap()).unwrap();
+        let params = PatchParams::default();
+        let view = PatchView::looking_at(vec3(0.0, 0.0, 10.0), vec3(0.0, 0.0, 20.0));
+        let f = r.render(&gc, &view, &params, 64, 64);
+        assert_eq!(f.stats.drawn_quads, 0.0);
+        assert!(is_bg(px(&f, 32, 32), params.background));
+    }
+}
