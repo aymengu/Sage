@@ -35,6 +35,18 @@ pub(crate) struct Snap {
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
     /// The test world is loaded (see `test_world.rs`).
     pub(crate) world: bool,
+    /// Edit-mode selection and select mode, so undo / redo bring back what was picked.
+    pub(crate) pick: Selection,
+    pub(crate) sel_mode: SelectMode,
+}
+/// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
+/// a project file, README What next 0c).
+#[derive(Clone)]
+pub(crate) struct Saved {
+    pub(crate) snap: Snap,
+    pub(crate) mesh: EditMesh,
+    pub(crate) select: Selection,
+    pub(crate) mode: SelectMode,
 }
 /// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
 /// a project file, README What next 0c).
