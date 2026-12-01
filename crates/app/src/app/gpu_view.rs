@@ -9,12 +9,13 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use forge_patch::{Cage, GpuCage, PatchParams, PatchProjection, PatchRenderer};
+use forge_patch::{short_count, Cage, GpuCage, PatchParams, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Upper bound on rendered pixels per frame (about 1080p). Larger or high-DPI viewports
 /// are rendered at reduced scale and stretched, to stay near 60 fps.
@@ -25,6 +26,8 @@ const MAX_IMPORT_TRIS: usize = 3_000_000;
 const MAX_EDIT_FACES: usize = 5_000;
 /// Longest side of an imported model, in world units (the cube is 2 wide).
 const IMPORT_EXTENT: f32 = 2.0;
+/// How long the patch cage must stay still before the exact (slow) surface replaces the quick preview.
+const PATCH_REST: Duration = Duration::from_millis(200);
 /// Where an imported model is placed (next to the cube, on the ground).
 const IMPORT_CENTER: [f32; 2] = [4.0, 0.0];
 
@@ -66,6 +69,14 @@ pub(crate) struct GpuView {
     patch_gpu: Option<(Vec<u32>, GpuCage)>,
     /// One-line stats of the last patch frame, for the viewport overlay.
     pub(crate) patch_info: String,
+    /// Polygons of the last patch frame: (drawn this frame, the surface at its deepest level).
+    pub(crate) patch_polys: Option<(f64, f64)>,
+    /// While the cage is being edited, draw a quick approximate surface and build the exact one once it rests.
+    pub(crate) patch_fast: bool,
+    /// The exact surface was already built for the current cage (nothing left to upgrade).
+    patch_exact_done: bool,
+    /// When the patch cage last changed.
+    patch_edit_at: Instant,
     /// The patch LOD budget controller is still converging: render again next frame.
     pub(crate) settling: bool,
     settle_frames: u32,
@@ -94,6 +105,10 @@ impl GpuView {
             patch_failed: false,
             patch_gpu: None,
             patch_info: String::new(),
+            patch_polys: None,
+            patch_fast: true,
+            patch_exact_done: true,
+            patch_edit_at: Instant::now(),
             settling: false,
             settle_frames: 0,
         }
@@ -134,6 +149,7 @@ impl Blender {
     pub(crate) fn toggle_patch_surface(&mut self) {
         if self.gpu.patch_on {
             self.gpu.patch_on = false;
+            self.gpu.patch_polys = None;
             self.gpu.drop_frame();
             self.say("Patch surface: off");
             return;
@@ -157,6 +173,14 @@ impl Blender {
         self.gpu.patch_on = true;
         self.gpu.drop_frame();
         self.say("Patch surface: on (Shift+P to switch back; perspective only, no X-ray, no import)");
+    }
+
+    /// Side panel / View menu: quick preview while the cage is being edited, on or off.
+    pub(crate) fn toggle_patch_fast(&mut self) {
+        self.gpu.patch_fast = !self.gpu.patch_fast;
+        self.gpu.patch_exact_done = true;
+        self.gpu.drop_frame();
+        self.say(if self.gpu.patch_fast { "Fast edit preview: on" } else { "Fast edit preview: off (exact surface every frame, slower)" });
     }
 
     /// Called every frame: creates the renderer on first use. If there is no usable GPU the
@@ -352,6 +376,8 @@ impl Blender {
         // Look: the same brightness ranges as the CPU shading modes, plus a mild hemisphere
         // term so faces turned away from the light stay readable.
         let mc = [self.gv("mr", 1.0), self.gv("mg", 0.62), self.gv("mb", 0.4)];
+        let patch_px = self.gv("patch_px", 3.0).clamp(1.0, 8.0);
+        let patch_heat = self.gv("patch_heat", 0.0) > 0.5;
         let (base, ambient, key) = match self.view.shading {
             2 => ([0.99, 0.99, 1.0], 178.0 / 255.0, 58.0 / 255.0),
             3 => (mc, 170.0 / 255.0, 70.0 / 255.0),
@@ -393,7 +419,7 @@ impl Blender {
             && !pr.ortho
             && !self.view.xray
             && !self.gpu.has_import();
-        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32];
+        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
             pr.e[0], pr.e[1], pr.e[2], pr.b.r[0], pr.b.r[1], pr.b.r[2],
@@ -403,25 +429,44 @@ impl Blender {
         }
         k.extend_from_slice(&gk);
         self.gpu.area = area;
-        if self.gpu.frame.is_some() && self.gpu.key == k {
+        // A quick preview is on screen and the cage has been still long enough: build the exact surface now.
+        let same_cage = self.gpu.patch_gpu.as_ref().is_some_and(|(key, _)| key == &gk);
+        let preview_pending = use_patch && self.gpu.patch_fast && !self.gpu.patch_exact_done && same_cage;
+        let upgrade_now = preview_pending && self.gpu.patch_edit_at.elapsed() >= PATCH_REST;
+        if self.gpu.frame.is_some() && self.gpu.key == k && !upgrade_now {
+            // Keep the frame loop alive until the upgrade is due.
+            self.gpu.settling = preview_pending;
             return;
         }
 
         if use_patch {
             let t0 = Instant::now();
-            let geometry_changed = self.gpu.patch_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true);
-            let Some(patch) = self.gpu.patch.as_mut() else { return };
+            let geometry_changed = !same_cage;
             if geometry_changed {
+                self.gpu.patch_edit_at = Instant::now();
+            }
+            // A cage that is changing while one is already shown (dragging in Edit Mode) gets the quick preview.
+            let live = geometry_changed && self.gpu.patch_fast && self.gpu.patch_gpu.is_some();
+            let rebuild = geometry_changed || upgrade_now;
+            let Some(patch) = self.gpu.patch.as_mut() else { return };
+            if rebuild {
                 let polys: Vec<Vec<u32>> = self.cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
                 let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
                 // A tiny cage (a cube is 6 quads) is refined first: the limit surface is the same, but each
                 // bicubic patch then covers less of the singular corner area, so the fit is closer and the
                 // normal jumps across patch edges stay under about half a degree.
-                let cage = Mesh::from_polygons(world.clone(), &refs).ok().map(|m| with_creases(m, &self.cc)).and_then(|m| Cage::from_mesh(&m).ok()).and_then(|c| c.refine_to(100).ok());
-                match cage.and_then(|c| patch.upload(&c).ok()) {
-                    Some(g) => self.gpu.patch_gpu = Some((gk, g)),
+                // The quick preview skips that refinement and the exact limit-patch fit, which is what made dragging slow.
+                let cage = Mesh::from_polygons(world.clone(), &refs).ok().map(|m| with_creases(m, &self.cc)).and_then(|m| Cage::from_mesh(&m).ok()).and_then(|c| c.refine_to(if live { 24 } else { 100 }).ok());
+                let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
+                let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
+                match up {
+                    Some(g) => {
+                        self.gpu.patch_gpu = Some((gk, g));
+                        self.gpu.patch_exact_done = !live;
+                    }
                     None => {
                         self.gpu.patch_gpu = None;
+                        self.gpu.patch_exact_done = true;
                         return;
                     }
                 }
@@ -432,12 +477,15 @@ impl Blender {
             )
             .with_focus_dist(view.dist);
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            let params = PatchParams { occlusion: !geometry_changed, auto_lmax: true, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
+            let params = PatchParams { occlusion: !rebuild, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
+            let patch_count = cage_gpu.patch_count() as f64;
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             // The budget controller moves the LOD scale between frames; a still camera would
             // otherwise freeze on its first, possibly far over-budget, frame.
             let converging = patch.lod_scale() != f.stats.lod_scale;
-            self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale);
+            self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}{}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale, if self.gpu.patch_exact_done { "" } else { "  (preview)" });
+            // Polygons (quads): what was drawn this frame, and what the surface holds at its deepest level.
+            self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(f.stats.lmax as i32)));
             let mut pixels = f.rgba;
             for px in pixels.chunks_exact_mut(4) {
                 px.swap(0, 2);
@@ -456,7 +504,8 @@ impl Blender {
                 self.gpu.key.clear();
             } else {
                 self.gpu.settle_frames = 0;
-                self.gpu.settling = false;
+                // A preview is on screen: keep frames coming so the exact surface follows once the cage rests.
+                self.gpu.settling = !self.gpu.patch_exact_done;
                 self.gpu.key = k;
             }
             return;
@@ -507,6 +556,19 @@ impl Blender {
 }
 
 impl Blender {
+    /// Polygon counts for the viewport stats, written short (`1.5 million`, `3 trillion`).
+    pub(crate) fn polygon_stats(&self) -> String {
+        let cage = if self.visible(1) { self.cf.len() } else { 0 };
+        let imported = self.gpu.imported.as_ref().map(|i| i.mesh.face_count()).unwrap_or(0);
+        let mut t = format!("Polygons  {}", short_count((cage + imported) as f64));
+        if self.gpu.patch_on {
+            if let Some((drawn, full)) = self.gpu.patch_polys {
+                t.push_str(&format!("  |  Patch drawn {}  |  full detail {}", short_count(drawn), short_count(full)));
+            }
+        }
+        t
+    }
+
     /// Shift+E in Edit Mode: marks every edge between two selected vertices as fully sharp, or clears
     /// them when they all already are. Undoable.
     pub(crate) fn toggle_crease(&mut self) {

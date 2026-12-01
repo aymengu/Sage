@@ -386,11 +386,17 @@ pub struct GpuCage {
     ptable: wgpu::Buffer,
     patch_count: u32,
     list_cap: u32,
+    exact: bool,
 }
 
 impl GpuCage {
     pub fn patch_count(&self) -> u32 {
         self.patch_count
+    }
+
+    /// Whether the exact Catmull-Clark limit patches are in use (false for a quick preview upload).
+    pub fn is_exact(&self) -> bool {
+        self.exact
     }
 }
 
@@ -775,6 +781,18 @@ impl PatchRenderer {
 
     /// Upload a cage. Allocates the per-level tile lists the cull pass writes into.
     pub fn upload(&self, cage: &Cage) -> Result<GpuCage, RenderError> {
+        self.upload_inner(cage, true, None)
+    }
+
+    /// Quick upload for a cage that is changing every frame (dragging a vertex in Edit Mode): skips the
+    /// exact limit-patch fit (the expensive CPU step) and, when `reuse` has the same list capacity, keeps
+    /// its big tile-list buffer instead of allocating a new one. The surface is then the cheaper
+    /// approximation; call [`upload`](Self::upload) once the cage is at rest.
+    pub fn upload_preview(&self, cage: &Cage, reuse: Option<GpuCage>) -> Result<GpuCage, RenderError> {
+        self.upload_inner(cage, false, reuse)
+    }
+
+    fn upload_inner(&self, cage: &Cage, want_exact: bool, reuse: Option<GpuCage>) -> Result<GpuCage, RenderError> {
         let pc = cage.patch_count() as u32;
         let lim = self.device.limits();
         let maxb = lim.max_storage_buffer_binding_size.min(lim.max_buffer_size);
@@ -797,7 +815,7 @@ impl PatchRenderer {
         // Exact limit patches ride behind the quad indices in the `quads` buffer (no extra
         // bindings). A cage too big for them keeps the old evaluator.
         let mut quad_words = cage.quad_buffer();
-        let mut exact = crate::limit::build(cage);
+        let mut exact = if want_exact { crate::limit::build(cage) } else { None };
         if let Some(ctrl) = &exact {
             let words = ctrl.len() as u64 * 48 + quad_words.len() as u64;
             if words * 4 > maxb {
@@ -827,12 +845,16 @@ impl PatchRenderer {
             bytemuck::cast_slice(&vec![NO_TILE; pc as usize]),
             st,
         );
-        let lists = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lists"),
-            size: lists_bytes,
-            usage: st,
-            mapped_at_creation: false,
-        });
+        // The tile lists are rewritten by every cull pass, so a buffer of the right size can be reused.
+        let lists = match reuse {
+            Some(old) if old.list_cap == list_cap => old.lists,
+            _ => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("lists"),
+                size: lists_bytes,
+                usage: st,
+                mapped_at_creation: false,
+            }),
+        };
         Ok(GpuCage {
             verts,
             quads,
@@ -844,6 +866,7 @@ impl PatchRenderer {
             ptable,
             patch_count: pc,
             list_cap,
+            exact: exact.is_some(),
         })
     }
 

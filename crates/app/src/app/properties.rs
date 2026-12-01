@@ -49,6 +49,19 @@ impl Blender {
         *y += 20.0;
     }
 
+    /// A checkbox whose state lives outside `pv` (a real setting) and whose click runs `act`.
+    pub(crate) fn p_check_on(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, name: &str, on: bool, act: Act) {
+        let lw = (w * 0.42).clamp(50.0, 110.0);
+        let bx = [x + lw, *y + 3.0, 10.0, 10.0];
+        d.rect(bx, 2.0, if on { c(0x3d6fe0) } else { c(0x303030) });
+        if on {
+            d.lines(&[[bx[0] + 2.0, bx[1] + 5.0, bx[0] + 4.0, bx[1] + 7.5], [bx[0] + 4.0, bx[1] + 7.5, bx[0] + 8.0, bx[1] + 2.5]], 1.4, c(0xffffff));
+        }
+        d.text(bx[0] + 16.0, *y + 8.0, name, 9.5, c(0xcfcfcf), 0);
+        d.hit([x, *y, w, 16.0], act);
+        *y += 20.0;
+    }
+
     pub(crate) fn p_seg(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, name: &str, key: &'static str, opts: &[&str]) {
         d.text(x, *y + 6.0, name, 9.5, c(0xd0d0d0), 0);
         *y += 14.0;
@@ -165,6 +178,14 @@ impl Blender {
                     self.p_slider(d, cx, cw, y, "Viewport", "vp_samples", 16.0, 1.0, 64.0, 0, "");
                     self.p_slider(d, cx, cw, y, "Render", "r_samples", 64.0, 1.0, 256.0, 0, "");
                     self.p_check(d, cx, cw, y, "Denoise", "denoise", true);
+                }
+                if self.p_sec(d, cx, cw, y, "Patches", true) {
+                    self.p_check_on(d, cx, cw, y, "Patch Surface", self.gpu.patch_on, Act::Cmd(Cmd::PatchSurface));
+                    self.p_check_on(d, cx, cw, y, "Fast Edit Preview", self.gpu.patch_fast, Act::Cmd(Cmd::PatchFast));
+                    self.p_slider(d, cx, cw, y, "Detail (px)", "patch_px", 3.0, 1.0, 8.0, 1, "");
+                    self.p_check(d, cx, cw, y, "LOD Heat Tint", "patch_heat", false);
+                    d.text(cx, *y + 8.0, "Smaller px = finer surface. Shift+P toggles.", 9.0, c(0x777777), 0);
+                    *y += 18.0;
                 }
                 if self.p_sec(d, cx, cw, y, "Raytracing", false) {
                     self.p_drop(d, cx, cw, y, "Method", "rtm", METHODS);

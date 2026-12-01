@@ -8,10 +8,14 @@ This section is the project's memory. A person or an AI picking the work up read
 - **Viewport:** gpui app with an editable cube/mesh, GPU solid view for imported models, and **Shift+P** GPU patch surface (`forge-patch`: exact Catmull-Clark limit surface as bicubic patches, adaptive LOD, Hi-Z culling, semi-sharp creases validated against Blender 5.4).
 - **Creases:** per-edge storage on `Mesh` and on the editable object (in undo snapshots); **Shift+E** toggles full sharpness on selected edges; Blender cage JSON can be imported (File > Import OBJ / JSON, Z-up) and carried into the editable object.
 - **Modeling (Edit Mode):** **E** extrude, **I** inset, **Ctrl B** bevel (flat chamfer), **Ctrl R** loop cut. Logic is `forge_geometry::EditMesh` (`crates/geometry/src/edit_ops.rs`), UI hooks are `crates/app/src/app/modeling.rs`.
+- **Patch panel:** Properties > Scene has a **Patches** section (Patch Surface on/off, Fast Edit Preview, Detail in px, LOD heat tint); View menu has Patch Surface too.
+- **Fast edit preview:** while the patch cage changes (dragging in Edit Mode) the viewport draws a cheap approximate surface (24-quad cage, no exact limit fit, tile buffer reused: `PatchRenderer::upload_preview`) and builds the exact surface once the cage has rested 200 ms (`PATCH_REST`). The overlay says `(preview)` meanwhile.
+- **Stats:** a `Polygons` line under the GPU line: cage faces, and with patches on, polygons drawn this frame and the surface at full detail (patches x 4^L), written short (`1.5 million`, `3 trillion`, `2 sextillion`) by `forge_patch::short_count`.
 - **Selection** is by vertex only; faces and edges are the ones whose corners are all selected.
 - **Save / Open** are an in-memory snapshot only (nothing is written to disk yet).
 
 ### Progress log (newest first, one line each: date, PR, what)
+- 2026-12-01 #25 patch edit mode speed-up (quick preview while dragging), Patches section in the side panel, short polygon counts in the stats
 - 2026-12-01 #23 modeling tools: extrude, inset, bevel, loop cut (+ random-selection stress test)
 - 2026-12-01 #22 import Blender crease JSON from the import dialog
 - 2026-12-01 #21 creases on the editable object, Shift+E, creases into the patch cage
@@ -21,7 +25,8 @@ This section is the project's memory. A person or an AI picking the work up read
 - 2026-12-01 #17 exact Catmull-Clark limit surface as bicubic patches
 
 ### What next (in priority order; remove an item when done, add what you discover)
-1. **Run on a real GPU and check by eye** (nobody has yet): cube corner and Suzanne with Shift+P, the modeling tools, an imported creased cage. Fix whatever looks wrong before building more.
+1. **Run on a real GPU and check by eye** (nobody has yet): cube corner and Suzanne with Shift+P, the modeling tools, an imported creased cage, and **how dragging feels with Fast Edit Preview on vs off** (tune `PATCH_REST` / the 24-quad preview cage). Fix whatever looks wrong before building more.
+1b. **If dragging in patch mode is still slow:** the exact fit (`limit::build`) is CPU-heavy and runs on the UI thread at rest; move it to a worker thread, or update only the moved vertices' patches instead of rebuilding the whole cage.
 2. **Face / edge / vertex select modes** (1 / 2 / 3 in Edit Mode) so modeling tools work on real faces and edges instead of "all corners selected".
 3. **Semi-sharp crease control:** Shift+E only toggles 1.0; add a value (typed or dragged), show it on selected edges.
 4. **Bevel segments and rounded profile**, then **edge slide** for loop cuts, then knife / merge / dissolve.
@@ -31,6 +36,9 @@ This section is the project's memory. A person or an AI picking the work up read
 
 ### Known gaps and untested
 - Never run on a real GPU by the AI sessions; the GPU renderer tests (`renderer::`) need an adapter and fail without one.
+- The edit preview uses the old tangent-plane evaluator, so the surface visibly changes shape when the exact one lands (expected, not a bug). Speed gain is not measured (no GPU here).
+- The "full detail" polygon count is theoretical (patches x 4^deepest level, quads), not what is drawn; it grows as you zoom in.
+- `upload_preview` and the panel/stats UI were only compile-checked and unit-tested for the count formatting (`forge-patch` `stats::`); not run on a GPU.
 - Bevel needs ordinary closed manifold edges and refuses boundary edges (shows a message).
 - Loop cut only runs through quads (stops at triangles / n-gons).
 - Extrude cancel (Esc) undoes the extrusion; the other tools restore the mesh from when they started.

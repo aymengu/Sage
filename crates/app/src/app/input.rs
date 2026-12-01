@@ -68,7 +68,7 @@ impl Blender {
             Act::PTab(i) => self.prop_tab = i,
             Act::Sec(k) => {
                 let cur = self.sec.get(k).copied();
-                let def = matches!(k, "Sampling" | "Format" | "Output" | "Passes" | "Surface" | "Transform");
+                let def = matches!(k, "Sampling" | "Format" | "Output" | "Passes" | "Surface" | "Transform" | "Patches");
                 self.sec.insert(k, !cur.unwrap_or(def));
             }
             Act::Toggle(k) => {
