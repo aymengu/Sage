@@ -1,3 +1,4 @@
+use crate::animation::Animation;
 use crate::ids::{MeshId, ObjectId};
 use forge_geometry::Mesh;
 use forge_geometry::glam::{EulerRot, Mat4, Quat, Vec3};
@@ -105,6 +106,9 @@ pub struct Document {
     objects: BTreeMap<ObjectId, Object>,
     meshes: BTreeMap<MeshId, Arc<Mesh>>,
     selection: Vec<ObjectId>,
+    /// Keyframes per object. Files from before animation existed load with none.
+    #[serde(default)]
+    animation: BTreeMap<ObjectId, Animation>,
 }
 
 impl Default for Document {
@@ -115,6 +119,7 @@ impl Default for Document {
             objects: BTreeMap::new(),
             meshes: BTreeMap::new(),
             selection: Vec::new(),
+            animation: BTreeMap::new(),
         }
     }
 }
@@ -130,6 +135,9 @@ impl Document {
     pub fn mesh(&self, id: MeshId) -> Option<&Arc<Mesh>> {
         self.meshes.get(&id)
     }
+    pub fn animation(&self, id: ObjectId) -> Option<&Animation> {
+        self.animation.get(&id)
+    }
     pub fn selection(&self) -> &[ObjectId] {
         &self.selection
     }
@@ -140,11 +148,31 @@ impl Document {
     /// Product of transforms up the parent chain. `None` if the id is unknown
     /// or the hierarchy is broken/cyclic.
     pub fn world_matrix(&self, id: ObjectId) -> Option<Mat4> {
+        self.world_matrix_with(id, |_, o| o.transform)
+    }
+
+    /// The transform of `id` at `frame`: its base transform with the animated position (if it has
+    /// position keys) in place of the base one. Evaluated, not stored.
+    pub fn pose_at(&self, id: ObjectId, frame: i32) -> Option<Transform> {
+        let o = self.objects.get(&id)?;
+        let mut t = o.transform;
+        if let Some(p) = self.animation.get(&id).and_then(|a| a.sample_position(frame)) {
+            t.translation = p;
+        }
+        Some(t)
+    }
+
+    /// `world_matrix` with every object (parents too) at its pose for `frame`.
+    pub fn world_matrix_at(&self, id: ObjectId, frame: i32) -> Option<Mat4> {
+        self.world_matrix_with(id, |i, _| self.pose_at(i, frame).unwrap_or_default())
+    }
+
+    fn world_matrix_with(&self, id: ObjectId, transform: impl Fn(ObjectId, &Object) -> Transform) -> Option<Mat4> {
         let mut m = Mat4::IDENTITY;
         let mut cur = id;
         for _ in 0..MAX_HIERARCHY_DEPTH {
             let o = self.objects.get(&cur)?;
-            m = o.transform.matrix() * m;
+            m = transform(cur, o).matrix() * m;
             match o.parent {
                 Some(p) => cur = p,
                 None => return Some(m),
@@ -186,6 +214,21 @@ impl Document {
     }
     pub(crate) fn remove_mesh(&mut self, id: MeshId) -> Option<Arc<Mesh>> {
         self.meshes.remove(&id)
+    }
+    /// Set (`Some`) or remove (`None`) one position key; an object left with no keys has no entry.
+    pub(crate) fn set_position_key(&mut self, id: ObjectId, frame: i32, value: Option<Vec3>) -> Option<Vec3> {
+        let anim = self.animation.entry(id).or_default();
+        let old = anim.set_position_key(frame, value);
+        if anim.is_empty() {
+            self.animation.remove(&id);
+        }
+        old
+    }
+    pub(crate) fn set_animation(&mut self, id: ObjectId, animation: Option<Animation>) -> Option<Animation> {
+        match animation {
+            Some(a) if !a.is_empty() => self.animation.insert(id, a),
+            _ => self.animation.remove(&id),
+        }
     }
     pub(crate) fn set_selection(&mut self, ids: Vec<ObjectId>) {
         self.selection = ids;

@@ -5,6 +5,7 @@
 //! `pub(crate)`; the only way in is `Project::execute(op)`. That single rule
 //! gives undo/redo, autosave, scripting and (later) collaboration for free.
 
+pub mod animation;
 pub mod document;
 pub mod edit;
 pub mod eval;
@@ -13,9 +14,10 @@ pub mod ops;
 pub mod project;
 pub mod timeline;
 
+pub use animation::Animation;
 pub use document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
 pub use edit::EditSession;
-pub use eval::{EvaluatedObject, evaluate_object, evaluate_scene};
+pub use eval::{EvaluatedObject, evaluate_object, evaluate_object_at, evaluate_scene, evaluate_scene_at};
 pub use forge_geometry as geometry;
 pub use ids::{MeshId, ObjectId};
 pub use ops::{Op, OpError};
