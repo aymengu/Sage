@@ -271,6 +271,12 @@ impl Blender {
         let p = [f32::from(e.position.x), f32::from(e.position.y)];
         let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
         let m = e.modifiers;
+        if self.modal.as_ref().is_some_and(|m| m.pre.is_some()) {
+            if dy != 0.0 {
+                self.modal_step(if dy < 0.0 { 1 } else { -1 });
+            }
+            return;
+        }
         if m.alt {
             if dy != 0.0 {
                 self.set_frame(self.frame + if dy < 0.0 { 1 } else { -1 });
@@ -302,7 +308,9 @@ impl Blender {
             match k {
                 "escape" => self.modal_end(false),
                 "enter" | "space" => self.modal_end(true),
-                "x" | "y" | "z" if !rep => {
+                "up" | "=" | "+" => self.modal_step(1),
+                "down" | "-" => self.modal_step(-1),
+                "x" | "y" | "z" if !rep && self.modal.as_ref().is_some_and(|m| m.pre.is_none()) => {
                     let a = ["x", "y", "z"].iter().position(|q| *q == k).unwrap_or(0) as i32;
                     if let Some(mo) = self.modal.as_mut() {
                         mo.ax = if mo.ax == a { -1 } else { a };
@@ -335,6 +343,8 @@ impl Blender {
                     self.reset_scene();
                     self.say("Scene reset");
                 }
+                "b" if !rep && over_vp && self.edit => self.edit_op_start('b'),
+                "r" if !rep && over_vp && self.edit => self.edit_op_start('l'),
                 "pagedown" => self.switch_tab((self.tab + 1) % 5),
                 "pageup" => self.switch_tab((self.tab + 4) % 5),
                 _ => {}
@@ -356,7 +366,8 @@ impl Blender {
             "down" if !m.shift => self.set_frame(self.frame - 10),
             "left" if m.shift => self.set_frame(1),
             "right" if m.shift => self.set_frame(250),
-            "i" if !rep => self.toggle_key(),
+            "i" if !rep && self.edit && over_vp => self.edit_op_start('i'),
+            "i" if !rep && !self.edit => self.toggle_key(),
             "q" if !rep => self.tool = (self.tool + 1) % 9,
             "tab" if m.shift => self.exec(Cmd::Snap, cx),
             "tab" if !rep => {
@@ -426,6 +437,7 @@ impl Blender {
                 "g" if !rep => return self.modal_start('g'),
                 "r" if !rep => return self.modal_start('r'),
                 "s" if !rep => return self.modal_start('s'),
+                "e" if !rep && self.edit => return self.extrude_sel(),
                 _ => {}
             }
         }

@@ -1,0 +1,176 @@
+//! Edit-mode modeling tools: extrude (E), inset (I), bevel (Ctrl B) and loop cut (Ctrl R).
+//!
+//! The topology work lives in `forge_geometry::EditMesh`. Inset, bevel and loop cut run as a modal:
+//! every mouse move rebuilds the result from the mesh as it was when the tool started, so the amount
+//! can go up and down freely, and Esc simply puts that mesh back.
+
+use crate::prelude::*;
+use forge_geometry::EditMesh;
+
+/// What a running inset / bevel / loop-cut modal needs to rebuild its result.
+#[derive(Clone)]
+pub(crate) struct EditPre {
+    pub(crate) mesh: EditMesh,
+    pub(crate) sel: Vec<bool>,
+    /// 'i' inset, 'b' bevel, 'l' loop cut.
+    pub(crate) kind: char,
+    /// Loop cut: number of cuts.
+    pub(crate) n: usize,
+    /// Bevel: the length that a full mouse sweep stands for (the shortest selected edge).
+    pub(crate) unit: f32,
+    /// The line shown in the viewport while the tool runs.
+    pub(crate) status: String,
+}
+
+impl Blender {
+    fn edit_mesh(&self) -> EditMesh {
+        EditMesh { pos: self.cv.clone(), faces: self.cf.clone(), creases: self.cc.clone() }
+    }
+
+    fn put_edit_mesh(&mut self, m: EditMesh, sel: &[usize]) {
+        let mut evs = vec![false; m.pos.len()];
+        for v in sel {
+            if let Some(e) = evs.get_mut(*v) {
+                *e = true;
+            }
+        }
+        self.cv = m.pos;
+        self.cf = m.faces;
+        self.cc = m.creases;
+        self.evs = evs;
+    }
+
+    /// E: pulls the selected faces (or open-boundary edges) out as new geometry and starts a move,
+    /// along the face normal when it lines up with an axis. Esc takes the extrusion back too.
+    pub(crate) fn extrude_sel(&mut self) {
+        if !self.edit {
+            return self.say("Extrude works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        let faces = m.selected_faces(&self.evs);
+        let mut n = [0.0_f32; 3];
+        for f in &faces {
+            let p: Vec<V3> = m.faces[*f].iter().map(|v| m.pos[*v]).collect();
+            for k in 0..p.len() {
+                let (a, b) = (p[k], p[(k + 1) % p.len()]);
+                n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]);
+            }
+        }
+        match m.extrude(&self.evs) {
+            Err(e) => self.say(e),
+            Ok(new) => {
+                self.push_undo();
+                self.put_edit_mesh(m, &new);
+                self.modal_start('g');
+                let wn = rotv(n, self.rot);
+                let l = dot(wn, wn).sqrt();
+                if let Some(mo) = self.modal.as_mut() {
+                    mo.undo_on_cancel = true;
+                    if l > 1e-9 {
+                        if let Some(a) = (0..3).find(|a| (wn[*a] / l).abs() > 0.9) {
+                            mo.ax = a as i32;
+                        }
+                    }
+                }
+                self.modal_update();
+            }
+        }
+    }
+
+    /// I (inset), Ctrl B (bevel) and Ctrl R (loop cut) in Edit Mode.
+    pub(crate) fn edit_op_start(&mut self, kind: char) {
+        if !self.edit {
+            return self.say("Modeling tools work in Edit Mode");
+        }
+        let mesh = self.edit_mesh();
+        let sel = self.evs.clone();
+        let edges = mesh.selected_edges(&sel);
+        let unit = edges
+            .iter()
+            .map(|(a, b)| {
+                let d = sub(mesh.pos[*a], mesh.pos[*b]);
+                dot(d, d).sqrt()
+            })
+            .fold(f32::MAX, f32::min);
+        let unit = if unit.is_finite() && unit < f32::MAX { unit } else { 1.0 };
+        let mut probe = mesh.clone();
+        let tried = match kind {
+            'i' => probe.inset(&sel, 0.3),
+            'b' => probe.bevel(&sel, 0.1 * unit),
+            _ => probe.loop_cut(&sel, 1, 0.5),
+        };
+        if let Err(e) = tried {
+            return self.say(e);
+        }
+        self.push_undo();
+        let chosen: Vec<usize> = (0..self.cv.len()).filter(|k| self.evs[*k]).collect();
+        self.modal = Some(Modal {
+            obj: false,
+            mode: kind,
+            ax: -1,
+            start: self.mouse,
+            i: 1,
+            pos: self.pos[1],
+            rot: self.rot,
+            scl: self.scl,
+            cv: self.cv.clone(),
+            sel: chosen,
+            pre: Some(Box::new(EditPre { mesh, sel, kind, n: 1, unit, status: String::new() })),
+            undo_on_cancel: false,
+        });
+        self.edit_op_update();
+    }
+
+    /// Rebuilds the tool's result from the mesh it started with, for the current mouse position.
+    pub(crate) fn edit_op_update(&mut self) {
+        let Some(m) = self.modal.clone() else { return };
+        let Some(pre) = m.pre.as_ref() else { return };
+        let dx = self.mouse[0] - m.start[0];
+        let mut work = pre.mesh.clone();
+        let (res, status) = match pre.kind {
+            'i' => {
+                let t = (dx / 300.0).clamp(0.0, 0.95);
+                (work.inset(&pre.sel, t), format!("Inset    Thickness {:.0}%", t * 100.0))
+            }
+            'b' => {
+                let w = (dx.abs() / 250.0 + 0.02) * pre.unit;
+                (work.bevel(&pre.sel, w), format!("Bevel    Width {w:.3}"))
+            }
+            _ => {
+                let f = if pre.n == 1 { (0.5 + dx / 400.0).clamp(0.02, 0.98) } else { 0.5 };
+                let s = if pre.n == 1 { format!("Loop Cut    1 cut at {:.0}%    (wheel / Up / Down: more cuts)", f * 100.0) } else { format!("Loop Cut    {} cuts    (wheel / Up / Down to change)", pre.n) };
+                (work.loop_cut(&pre.sel, pre.n, f), s)
+            }
+        };
+        match res {
+            Ok(sel) => self.put_edit_mesh(work, &sel),
+            Err(_) => {
+                let (mesh, sel) = (pre.mesh.clone(), pre.sel.clone());
+                self.cv = mesh.pos;
+                self.cf = mesh.faces;
+                self.cc = mesh.creases;
+                self.evs = sel;
+            }
+        }
+        if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
+            p.status = status;
+        }
+    }
+
+    /// Wheel / Up / Down while a loop cut is running: one more or one fewer cut.
+    pub(crate) fn modal_step(&mut self, delta: i32) {
+        let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) else { return };
+        if p.kind == 'l' {
+            p.n = (p.n as i32 + delta).clamp(1, 32) as usize;
+            self.edit_op_update();
+        }
+    }
+
+    /// Esc during an inset / bevel / loop cut: the mesh goes back exactly as it was.
+    pub(crate) fn edit_op_restore(&mut self, pre: &EditPre) {
+        self.cv = pre.mesh.pos.clone();
+        self.cf = pre.mesh.faces.clone();
+        self.cc = pre.mesh.creases.clone();
+        self.evs = pre.sel.clone();
+    }
+}

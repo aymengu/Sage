@@ -150,6 +150,10 @@ impl Blender {
             }
             Cmd::AddObj(i) => self.add_obj(i),
             Cmd::SelNext => self.sel_next(),
+            Cmd::Extrude => self.extrude_sel(),
+            Cmd::Inset => self.edit_op_start('i'),
+            Cmd::Bevel => self.edit_op_start('b'),
+            Cmd::LoopCut => self.edit_op_start('l'),
         }
     }
 

@@ -57,12 +57,14 @@ impl Blender {
             d.text(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
         }
         if let Some(m) = &self.modal {
-            let nm = match m.mode { 'g' => "Move", 'r' => "Rotate", _ => "Scale" };
+            let nm = match m.mode { 'g' => "Move", 'r' => "Rotate", 'i' => "Inset", 'b' => "Bevel", 'l' => "Loop Cut", _ => "Scale" };
             let axs = if m.ax >= 0 { format!("  along {}", ["X", "Y", "Z"][m.ax as usize]) } else { String::new() };
             let vals: V3 = match m.mode { 'g' => self.pos[m.i], 'r' => self.rot.map(|a| a / D2R), _ => self.scl };
-            let t = if m.obj { format!("{nm}{axs}    X: {:.3}  Y: {:.3}  Z: {:.3}", vals[0], vals[1], vals[2]) } else { format!("{nm}{axs}    {} vertices", m.sel.len()) };
+            let t = if let Some(p) = &m.pre {
+                p.status.clone()
+            } else if m.obj { format!("{nm}{axs}    X: {:.3}  Y: {:.3}  Z: {:.3}", vals[0], vals[1], vals[2]) } else { format!("{nm}{axs}    {} vertices", m.sel.len()) };
             d.text(area[0] + 12.0, area[1] + area[3] - 22.0, &t, 10.0, c(0xe4e4e4), 0);
-            d.text(area[0] + 12.0, area[1] + area[3] - 10.0, "X / Y / Z constrain axis · Click or Enter confirm · Esc cancel", 9.0, c(0x9a9a9a), 0);
+            d.text(area[0] + 12.0, area[1] + area[3] - 10.0, if m.pre.is_some() { "Move the mouse to adjust · Click or Enter confirm · Esc cancel" } else { "X / Y / Z constrain axis · Click or Enter confirm · Esc cancel" }, 9.0, c(0x9a9a9a), 0);
         }
         // gizmo + view buttons
         if self.gizmo_on(area) {
