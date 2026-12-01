@@ -56,6 +56,5 @@ app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   ca
 - [x] OBJ import: `File > Import OBJ...` (native picker) shows a view-only model next to the cube via the GPU solid (Y-up -> Z-up, fitted to 2 units, on the ground). `File > Clear Imported` removes it. Wireframe mode hides it; the cube is still the only editable object
 - [ ] `glam` replaces `[f32; 3]` math, done together with 5 (the CPU renderer it lives in gets deleted)
 
-Note: on Linux, `gpui 0.2.2` pulls `xattr 0.2.3`, which fails against the newest `libc`
-(`ENOATTR`). Windows/macOS are unaffected.
+**Platform: Windows only** (DirectX 12 through wgpu). Linux and macOS are not supported or tested.
 - [ ] 6. `forge-patch`: GPU-driven patch rendering ported from infinimesh (culling, adaptive LOD, Hi-Z). Step 6a (done): quad cage from any mesh via Catmull-Clark, shader buffer layout, shaders validated with naga. Step 6b (done): wgpu 30 pipeline (`PatchRenderer`: GPU cull + adaptive LOD, indirect draws per tile level, Hi-Z, quad-budget controller), rendered offscreen and tested headless (`cargo run -p forge-patch --example render_check` writes a PPM). Step 6c (done, needs a run on a real GPU): **Shift+P** shows the cube as GPU patch surface (the edit cage's quads become smooth patches, culled and subdivided per frame by `forge-patch`), same camera as the GPU solid, overlay shows `Patch <quads> LOD`. Perspective only, no X-ray, and an imported OBJ uses the normal GPU solid instead.
