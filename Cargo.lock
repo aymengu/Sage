@@ -1870,6 +1870,7 @@ dependencies = [
  "glam",
  "naga 30.0.2",
  "pollster 0.4.0",
+ "serde_json",
  "wgpu",
 ]
 
