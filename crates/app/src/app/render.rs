@@ -6,6 +6,9 @@ impl Render for Blender {
         let (w, h) = (f32::from(sz.width), f32::from(sz.height));
         self.tick(window);
         self.gpu.scale = window.scale_factor();
+        if self.poll_import() {
+            window.request_animation_frame();
+        }
         let mut dl = self.build(w, h);
         for old in std::mem::take(&mut self.gpu.retired) {
             let _ = window.drop_image(old);

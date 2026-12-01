@@ -45,7 +45,8 @@ impl Blender {
         d.text(ox, y + hh + 12.0, &self.view.name(), 10.0, c(0xe4e4e4), 0);
         if self.gpu.on {
             let (gw, gh) = self.gpu.size;
-            d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms", self.gpu.ms), 10.0, c(0x8cc63e), 0);
+            let imp = self.gpu.import_name().map(|n| format!("  |  {n}")).unwrap_or_default();
+            d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}", self.gpu.ms), 10.0, c(0x8cc63e), 0);
         }
         let sn = self.sel.map(|i| NAMES[i]).unwrap_or("");
         d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);

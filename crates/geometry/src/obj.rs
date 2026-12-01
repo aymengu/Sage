@@ -79,6 +79,36 @@ pub fn parse_obj(text: &str) -> Result<Mesh, ObjError> {
     Ok(Mesh::from_polygons(positions, &refs)?)
 }
 
+/// Place an imported OBJ-style mesh into the app's Z-up world.
+///
+/// * converts Y-up to Z-up the way Blender's importer does: `(x, y, z) -> (x, -z, y)`
+/// * scales uniformly so the largest side of the bounding box equals `extent`
+/// * centres it on `center_xy` and rests its lowest point on the ground plane (z = 0)
+///
+/// Returns `false` (mesh untouched) when it is empty or has no size.
+pub fn place_on_ground(mesh: &mut Mesh, extent: f32, center_xy: [f32; 2]) -> bool {
+    let Some((lo, hi)) = mesh.bounds() else { return false };
+    let conv = |p: Vec3| Vec3::new(p.x, -p.z, p.y);
+    let (a, b) = (conv(lo), conv(hi));
+    let (lo, hi) = (a.min(b), a.max(b));
+    let size = hi - lo;
+    let longest = size.x.max(size.y).max(size.z);
+    if !longest.is_finite() || longest <= 0.0 || extent <= 0.0 {
+        return false;
+    }
+    let k = extent / longest;
+    let mid = (lo + hi) * 0.5;
+    for p in mesh.positions_mut() {
+        let q = conv(*p);
+        *p = Vec3::new(
+            (q.x - mid.x) * k + center_xy[0],
+            (q.y - mid.y) * k + center_xy[1],
+            (q.z - lo.z) * k,
+        );
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +153,28 @@ mod tests {
         assert_eq!((m.point_count(), m.face_count()), (8, 6));
         let (lo, hi) = m.bounds().unwrap();
         assert_eq!((lo, hi), (Vec3::splat(-1.0), Vec3::splat(1.0)));
+    }
+
+    #[test]
+    fn place_on_ground_converts_scales_and_rests_on_floor() {
+        // Y-up box, 2 wide (x), 4 tall (y), 1 deep (z), far from the origin.
+        let src = "v 10 20 30\nv 12 20 30\nv 12 24 30\nv 10 24 30\nv 10 20 31\nv 12 20 31\nv 12 24 31\nv 10 24 31\n\
+                   f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        let mut m = parse_obj(src).unwrap();
+        assert!(place_on_ground(&mut m, 2.0, [3.0, 1.0]));
+        let (lo, hi) = m.bounds().unwrap();
+        // Tallest side (old Y, now Z) becomes 2.0 and sits on the floor.
+        assert!((lo.z - 0.0).abs() < 1e-5 && (hi.z - 2.0).abs() < 1e-5, "z range {lo:?} {hi:?}");
+        // Centred on (3, 1); old X (2 wide) -> 1.0, old Z (1 deep) -> 0.5.
+        assert!(((lo.x + hi.x) * 0.5 - 3.0).abs() < 1e-5 && ((hi.x - lo.x) - 1.0).abs() < 1e-5);
+        assert!(((lo.y + hi.y) * 0.5 - 1.0).abs() < 1e-5 && ((hi.y - lo.y) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn place_on_ground_rejects_empty_or_flat_point() {
+        let mut empty = parse_obj("").unwrap();
+        assert!(!place_on_ground(&mut empty, 2.0, [0.0, 0.0]));
+        let mut dot = Mesh::from_polygons(vec![Vec3::ONE; 3], &[&[0, 1, 2]]).unwrap();
+        assert!(!place_on_ground(&mut dot, 2.0, [0.0, 0.0]));
     }
 }

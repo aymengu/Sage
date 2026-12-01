@@ -53,7 +53,7 @@ app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   ca
 - [x] 5a. `forge-render`: headless wgpu renderer (`Mesh` + `Camera` -> RGBA pixels), tested on software Vulkan
 - [ ] 5b. Show the rendered frame inside a gpui panel. Spike written (`cargo run -p forge-app --example wgpu_panel --release`); needs a run on a real GPU to read the timings
 - [x] 5c. GPU solid in the app behind **Shift+G** (hybrid: `forge-render` draws the cube with the app's exact camera; grid/edges/gizmos stay CPU). Needs a run on a real GPU to confirm it looks right
-- [x] OBJ importer in `forge-geometry` (`parse_obj`), not yet wired to a menu
+- [x] OBJ import: `File > Import OBJ...` (native picker) shows a view-only model next to the cube via the GPU solid (Y-up -> Z-up, fitted to 2 units, on the ground). `File > Clear Imported` removes it. Wireframe mode hides it; the cube is still the only editable object
 - [ ] `glam` replaces `[f32; 3]` math, done together with 5 (the CPU renderer it lives in gets deleted)
 
 Note: on Linux, `gpui 0.2.2` pulls `xattr 0.2.3`, which fails against the newest `libc`

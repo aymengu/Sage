@@ -1,20 +1,38 @@
-//! Optional GPU-rendered solid for the 3D viewport (toggle: Shift+G).
+//! Optional GPU-rendered solid for the 3D viewport (toggle: Shift+G), plus OBJ import.
 //!
-//! The cube is rendered by `forge-render` with *exactly* the camera the CPU path uses
-//! (`Blender::proj`), then shown as an image where the CPU face fills used to be. Grid,
-//! edges, gizmos and text stay on the display list, so everything lines up.
+//! The cube and an optional imported mesh are rendered by `forge-render` with *exactly*
+//! the camera the CPU path uses (`Blender::proj`), then shown as one image under the CPU
+//! overlays. Grid, cube edges, gizmos and text stay on the display list so they line up.
 
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
-use forge_geometry::Mesh;
-use forge_render::{RenderParams, Renderer, ScreenView};
+use forge_geometry::{parse_obj, place_on_ground, Mesh};
+use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Upper bound on rendered pixels per frame (about 1080p). Larger or high-DPI viewports
 /// are rendered at reduced scale and stretched, to stay near 60 fps.
 const MAX_PIXELS: f32 = 2_100_000.0;
+/// Largest import accepted (triangles after fan triangulation).
+const MAX_IMPORT_TRIS: usize = 3_000_000;
+/// Longest side of an imported model, in world units (the cube is 2 wide).
+const IMPORT_EXTENT: f32 = 2.0;
+/// Where an imported model is placed (next to the cube, on the ground).
+const IMPORT_CENTER: [f32; 2] = [4.0, 0.0];
+
+pub(crate) struct Imported {
+    pub(crate) name: String,
+    pub(crate) mesh: Mesh,
+}
+
+/// Result of polling the native file picker.
+pub(crate) enum Pick {
+    Waiting,
+    Done(Option<PathBuf>),
+}
 
 pub(crate) struct GpuView {
     pub(crate) on: bool,
@@ -31,6 +49,11 @@ pub(crate) struct GpuView {
     /// Last render cost (ms) and size, for the viewport overlay.
     pub(crate) ms: f32,
     pub(crate) size: (u32, u32),
+    imported: Option<Imported>,
+    imp_gen: u32,
+    imp_gpu: Option<(u32, GpuMesh)>,
+    cube_gpu: Option<(Vec<u32>, GpuMesh)>,
+    pending: Option<Box<dyn FnMut() -> Pick>>,
 }
 
 impl GpuView {
@@ -46,6 +69,11 @@ impl GpuView {
             scale: 1.0,
             ms: 0.0,
             size: (0, 0),
+            imported: None,
+            imp_gen: 0,
+            imp_gpu: None,
+            cube_gpu: None,
+            pending: None,
         }
     }
 
@@ -55,42 +83,145 @@ impl GpuView {
         }
         self.key.clear();
     }
+
+    pub(crate) fn has_import(&self) -> bool {
+        self.imported.is_some()
+    }
+
+    pub(crate) fn import_name(&self) -> Option<&str> {
+        self.imported.as_ref().map(|i| i.name.as_str())
+    }
 }
 
 impl Blender {
-    pub(crate) fn toggle_gpu_solid(&mut self) {
-        if self.gpu.on {
-            self.gpu.on = false;
-            self.gpu.drop_frame();
-            self.say("GPU solid: off");
-            return;
-        }
+    /// Try to create the renderer once. Returns whether a GPU renderer is available.
+    fn ensure_renderer(&mut self) -> bool {
         if self.gpu.renderer.is_none() && !self.gpu.failed {
             match Renderer::new() {
                 Ok(r) => self.gpu.renderer = Some(r),
                 Err(e) => {
                     self.gpu.failed = true;
                     self.say(format!("GPU solid unavailable: {e}"));
-                    return;
                 }
             }
         }
-        if self.gpu.renderer.is_some() {
+        self.gpu.renderer.is_some()
+    }
+
+    pub(crate) fn toggle_gpu_solid(&mut self) {
+        if self.gpu.on {
+            self.gpu.on = false;
+            self.gpu.drop_frame();
+            self.say(if self.gpu.has_import() {
+                "GPU solid: off (imported model is hidden)"
+            } else {
+                "GPU solid: off"
+            });
+        } else if self.ensure_renderer() {
             self.gpu.on = true;
             self.say("GPU solid: on (Shift+G to switch back)");
-        } else {
+        } else if self.gpu.failed {
             self.say("GPU solid unavailable: no usable GPU adapter");
         }
     }
 
-    /// Whether `draw_cube` should show the GPU image instead of CPU face fills.
+    // ───────────────────────── OBJ import ─────────────────────────
+
+    /// File ▸ Import OBJ…: opens the native picker. The answer arrives later and is
+    /// collected by `poll_import` from `render()`.
+    pub(crate) fn import_obj_dialog(&mut self, cx: &mut App) {
+        if self.gpu.pending.is_some() {
+            return;
+        }
+        let mut rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import OBJ".into()),
+        });
+        self.gpu.pending = Some(Box::new(move || match rx.try_recv() {
+            Ok(None) => Pick::Waiting,
+            Ok(Some(Ok(Some(paths)))) => Pick::Done(paths.into_iter().next()),
+            _ => Pick::Done(None),
+        }));
+    }
+
+    /// Collect the file picker's answer. Returns true while it is still open so the
+    /// caller keeps the frame loop running.
+    pub(crate) fn poll_import(&mut self) -> bool {
+        let Some(poll) = self.gpu.pending.as_mut() else { return false };
+        match poll() {
+            Pick::Waiting => true,
+            Pick::Done(path) => {
+                self.gpu.pending = None;
+                if let Some(p) = path {
+                    self.import_obj_file(&p);
+                }
+                false
+            }
+        }
+    }
+
+    pub(crate) fn import_obj_file(&mut self, path: &Path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => return self.say(format!("Import failed: {e}")),
+        };
+        let mut mesh = match parse_obj(&text) {
+            Ok(m) => m,
+            Err(e) => return self.say(format!("Import failed: {e}")),
+        };
+        if mesh.face_count() == 0 {
+            return self.say("Import failed: the OBJ has no faces");
+        }
+        let tris: usize = mesh.iter_faces().map(|f| f.len().saturating_sub(2)).sum();
+        if tris > MAX_IMPORT_TRIS {
+            return self.say(format!("Import failed: {tris} triangles is over the {MAX_IMPORT_TRIS} limit"));
+        }
+        if !place_on_ground(&mut mesh, IMPORT_EXTENT, IMPORT_CENTER) {
+            return self.say("Import failed: the model has no size");
+        }
+        let (verts, faces) = (mesh.point_count(), mesh.face_count());
+        self.gpu.imported = Some(Imported { name: name.clone(), mesh });
+        self.gpu.imp_gen += 1;
+        self.gpu.imp_gpu = None;
+        self.gpu.drop_frame();
+        if self.view.shading == 0 {
+            self.view.shading = 1; // the imported model has no wireframe yet
+        }
+        if !self.gpu.on {
+            self.ensure_renderer();
+            self.gpu.on = self.gpu.renderer.is_some();
+        }
+        if self.gpu.on {
+            self.say(format!("Imported {name}: {verts} vertices, {faces} faces"));
+        } else {
+            self.say(format!("Imported {name}, but showing it needs a GPU adapter"));
+        }
+    }
+
+    pub(crate) fn clear_import(&mut self) {
+        if self.gpu.imported.take().is_some() {
+            self.gpu.imp_gpu = None;
+            self.gpu.drop_frame();
+            self.say("Imported model cleared");
+        } else {
+            self.say("No imported model");
+        }
+    }
+
+    // ───────────────────────── GPU solid ─────────────────────────
+
+    /// Whether the GPU image should be drawn instead of CPU face fills.
     pub(crate) fn gpu_solid_active(&self) -> bool {
         self.gpu.on && self.gpu.frame.is_some() && self.view.shading != 0
     }
 
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
-        if !self.gpu.on || self.view.shading == 0 || !self.visible(1) || area[2] < 2.0 || area[3] < 2.0 {
+        let cube_vis = self.visible(1);
+        if !self.gpu.on || self.view.shading == 0 || (!cube_vis && !self.gpu.has_import()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
             }
@@ -118,7 +249,7 @@ impl Blender {
             near: NR,
             far: 1000.0,
         };
-        let world: Vec<Vec3> = self.cv.iter().map(|q| v3(self.cube_t(*q))).collect();
+        let world: Vec<Vec3> = if cube_vis { self.cv.iter().map(|q| v3(self.cube_t(*q))).collect() } else { vec![] };
 
         // Look: the same brightness ranges as the CPU shading modes, plus a mild hemisphere
         // term so faces turned away from the light stay readable.
@@ -141,8 +272,12 @@ impl Blender {
             ground: [(ambient - 0.04).max(0.0); 3],
         };
 
-        // Cache key: every input that changes the picture.
-        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32];
+        // Geometry key (cube corners) and image key (everything that changes the picture).
+        let mut gk: Vec<u32> = vec![];
+        for p in &world {
+            gk.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+        }
+        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
             pr.e[0], pr.e[1], pr.e[2], pr.b.r[0], pr.b.r[1], pr.b.r[2],
@@ -150,21 +285,39 @@ impl Blender {
         ] {
             k.push(f.to_bits());
         }
-        for p in &world {
-            k.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
-        }
+        k.extend_from_slice(&gk);
         self.gpu.area = area;
         if self.gpu.frame.is_some() && self.gpu.key == k {
             return;
         }
 
-        let polys: Vec<[u32; 4]> = CF.iter().map(|f| f.map(|i| i as u32)).collect();
-        let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
-        let Ok(mesh) = Mesh::from_polygons(world, &refs) else { return };
         let Some(renderer) = self.gpu.renderer.as_ref() else { return };
-
         let t0 = Instant::now();
-        let mut pixels = renderer.render_view(&mesh, &view, &params, w, h);
+
+        // Upload only what changed: the tiny cube whenever it moves, the import once.
+        if !world.is_empty() && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
+            let polys: Vec<[u32; 4]> = CF.iter().map(|f| f.map(|i| i as u32)).collect();
+            let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
+            if let Ok(m) = Mesh::from_polygons(world, &refs) {
+                self.gpu.cube_gpu = Some((gk, renderer.upload(&m)));
+            }
+        }
+        if let Some(imp) = &self.gpu.imported {
+            if self.gpu.imp_gpu.as_ref().map(|(g, _)| *g != self.gpu.imp_gen).unwrap_or(true) {
+                self.gpu.imp_gpu = Some((self.gpu.imp_gen, renderer.upload(&imp.mesh)));
+            }
+        }
+        let mut meshes: Vec<&GpuMesh> = vec![];
+        if cube_vis {
+            if let Some((_, m)) = &self.gpu.cube_gpu {
+                meshes.push(m);
+            }
+        }
+        if let Some((_, m)) = &self.gpu.imp_gpu {
+            meshes.push(m);
+        }
+
+        let mut pixels = renderer.render_view_uploaded(&meshes, &view, &params, w, h);
         // gpui wants premultiplied BGRA; the renderer outputs premultiplied RGBA.
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);

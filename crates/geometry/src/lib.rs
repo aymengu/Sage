@@ -19,4 +19,4 @@ pub use curves::Curves;
 pub use geometry_set::GeometrySet;
 pub use glam;
 pub use mesh::{Mesh, MeshError, POSITION};
-pub use obj::{parse_obj, ObjError};
+pub use obj::{parse_obj, place_on_ground, ObjError};
