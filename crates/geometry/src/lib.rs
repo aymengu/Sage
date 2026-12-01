@@ -9,12 +9,14 @@
 //! * node           -> `GeometrySet -> GeometrySet`
 
 pub mod attribute;
+pub mod crease_json;
 pub mod curves;
 pub mod geometry_set;
 pub mod mesh;
 pub mod obj;
 
 pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};
+pub use crease_json::{parse_crease_json, CreaseJsonError};
 pub use curves::Curves;
 pub use geometry_set::GeometrySet;
 pub use glam;

@@ -117,12 +117,15 @@ impl Cage {
             return Err(CageError::Empty);
         }
         let pos = mesh.positions().to_vec();
+        // The mesh stores Blender-style creases (0..=1); the cage works in sharpness steps.
+        let sharp: HashMap<(u32, u32), f32> =
+            mesh.creases().iter().map(|&(k, c)| (k, blender_crease_to_sharpness(c))).collect();
         if faces.iter().all(|f| f.len() == 4) {
             let quads = faces.iter().map(|f| [f[0], f[1], f[2], f[3]]).collect();
-            return Self::from_quads(pos, quads);
+            return Ok(Self::from_quads(pos, quads)?.with_creases(sharp));
         }
-        let (pos, quads) = subdivide(&pos, &faces);
-        Self::from_quads(pos, quads)
+        let (pos, quads, creases) = subdivide_creased(&pos, &faces, &sharp);
+        Ok(Self::from_quads(pos, quads)?.with_creases(creases))
     }
 
     /// One more Catmull-Clark step (4x the patches).
