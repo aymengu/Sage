@@ -224,7 +224,7 @@ impl Blender {
             }
             Some(Drag::Zoom) => {
                 self.view.cam = false;
-                self.view.zoom = (self.view.zoom * (-dy * 0.008).exp()).clamp(0.05, 80.0);
+                self.view.zoom = (self.view.zoom * (-dy * 0.008).exp()).clamp(0.05, self.zoom_max());
             }
             Some(Drag::Sculpt) => {
                 if let Some(a) = self.vp {
@@ -284,6 +284,7 @@ impl Blender {
             return;
         }
         if self.vp.is_some_and(|v| inr(v, p)) && dy != 0.0 {
+            let zmax = self.zoom_max();
             let v = &mut self.view;
             v.cam = false;
             if m.control || m.shift {
@@ -294,7 +295,7 @@ impl Blender {
                     v.t[i] += ax[i] * k;
                 }
             } else {
-                v.zoom = (v.zoom * (dy * 0.0052).exp()).clamp(0.05, 80.0);
+                v.zoom = (v.zoom * (dy * 0.0052).exp()).clamp(0.05, zmax);
             }
         }
     }
@@ -332,6 +333,9 @@ impl Blender {
             return;
         }
         let over_vp = self.vp.is_some_and(|v| inr(v, self.mouse));
+        if self.world && !self.edit && !self.sculpt && !ctrl && !m.alt && self.fly_key(k, m.shift) {
+            return;
+        }
         if ctrl && !m.alt {
             match k {
                 "z" if !rep => {

@@ -121,6 +121,16 @@ impl GpuView {
         self.key.clear();
     }
 
+    /// The test world replaces whatever was shown: drop the imported model and any cached geometry.
+    pub(crate) fn clear_for_world(&mut self) {
+        self.imported = None;
+        self.imp_gpu = None;
+        self.cube_gpu = None;
+        self.patch_gpu = None;
+        self.patch_exact_done = true;
+        self.drop_frame();
+    }
+
     pub(crate) fn has_import(&self) -> bool {
         self.imported.is_some()
     }
@@ -316,6 +326,7 @@ impl Blender {
         self.cv = cv;
         self.cf = cf;
         self.cc = creases;
+        self.world = false;
         self.gpu.imported = None;
         self.gpu.imp_gpu = None;
         self.gpu.drop_frame();
@@ -446,7 +457,7 @@ impl Blender {
                 self.gpu.patch_edit_at = Instant::now();
             }
             // A cage that is changing while one is already shown (dragging in Edit Mode) gets the quick preview.
-            let live = geometry_changed && self.gpu.patch_fast && self.gpu.patch_gpu.is_some();
+            let live = geometry_changed && self.gpu.patch_fast && (self.gpu.patch_gpu.is_some() || self.cf.len() > 500);
             let rebuild = geometry_changed || upgrade_now;
             let Some(patch) = self.gpu.patch.as_mut() else { return };
             if rebuild {

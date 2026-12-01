@@ -454,6 +454,19 @@ mod tests {
     }
 
     #[test]
+    fn the_test_world_becomes_exact_patches() {
+        // The app's "Test" scene: 6 * 16 * 16 quads, small enough for the exact limit fit.
+        let world = forge_geometry::test_world(16, 60.0, 6.0);
+        let cage = Cage::from_mesh(&world).unwrap();
+        assert_eq!(cage.patch_count(), 1536);
+        let t = std::time::Instant::now();
+        let ctrl = crate::limit::build(&cage).expect("1536 patches fit the refinement budget");
+        eprintln!("exact limit fit of the test world: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        assert_eq!(ctrl.len(), 1536);
+        assert!(ctrl.iter().flatten().all(|p| p.is_finite()));
+    }
+
+    #[test]
     fn invalid_input_is_rejected() {
         assert_eq!(Cage::from_quads(vec![Vec3::ZERO], vec![]).unwrap_err(), CageError::Empty);
         assert_eq!(

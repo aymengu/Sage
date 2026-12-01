@@ -11,10 +11,12 @@ This section is the project's memory. A person or an AI picking the work up read
 - **Patch panel:** Properties > Scene has a **Patches** section (Patch Surface on/off, Fast Edit Preview, Detail in px, LOD heat tint); View menu has Patch Surface too.
 - **Fast edit preview:** while the patch cage changes (dragging in Edit Mode) the viewport draws a cheap approximate surface (24-quad cage, no exact limit fit, tile buffer reused: `PatchRenderer::upload_preview`) and builds the exact surface once the cage has rested 200 ms (`PATCH_REST`). The overlay says `(preview)` meanwhile.
 - **Stats:** a `Polygons` line under the GPU line: cage faces, and with patches on, polygons drawn this frame and the surface at full detail (patches x 4^L), written short (`1.5 million`, `3 trillion`, `2 sextillion`) by `forge_patch::short_count`.
+- **Test world (header "Test" button, also File > Test World):** loads `forge_geometry::test_world` (a closed 120-unit block of land, mountain plus hills, 6x16x16 = 1536 quads) as the editable object, switches the patch surface on and frames the whole island. Fly with **W/S** (forward/back), **A/D** (strafe), **E/Q** (up/down), **Shift** = fast, wheel zoom up to 5000x (80x normally), middle-drag orbits. Fly keys work in Object Mode only (they replace G/R/S there while the world is loaded; Tab into Edit Mode to edit it). The cage wireframe is hidden in the world unless you are editing. Undo (Ctrl Z) restores the previous object. It is a *finite* island whose surface has unlimited detail (zoom in and the full-detail polygon count climbs into trillions and beyond); it is not an endless terrain.
 - **Selection** is by vertex only; faces and edges are the ones whose corners are all selected.
 - **Save / Open** are an in-memory snapshot only (nothing is written to disk yet).
 
 ### Progress log (newest first, one line each: date, PR, what)
+- 2026-12-01 #26 Test button: procedural test world (1536-quad island) shown as patch surface, WASD fly keys, 5000x zoom, big cages get the quick preview first
 - 2026-12-01 #25 patch edit mode speed-up (quick preview while dragging), Patches section in the side panel, short polygon counts in the stats
 - 2026-12-01 #23 modeling tools: extrude, inset, bevel, loop cut (+ random-selection stress test)
 - 2026-12-01 #22 import Blender crease JSON from the import dialog
@@ -26,6 +28,7 @@ This section is the project's memory. A person or an AI picking the work up read
 
 ### What next (in priority order; remove an item when done, add what you discover)
 1. **Run on a real GPU and check by eye** (nobody has yet): cube corner and Suzanne with Shift+P, the modeling tools, an imported creased cage, and **how dragging feels with Fast Edit Preview on vs off** (tune `PATCH_REST` / the 24-quad preview cage). Fix whatever looks wrong before building more.
+1a. **Look at the Test world on a real GPU** (header Test button): is the surface smooth, does zooming keep adding detail without cracks or holes, how long is the pause when the exact surface lands (about 0.4 s of CPU in a release build), is WASD movement usable with key repeat only (no smooth held-key flight yet)? Next ideas: smooth held-key flight, more varied scenery (several objects, textures/colour by height), a bigger world once the exact fit is off the UI thread.
 1b. **If dragging in patch mode is still slow:** the exact fit (`limit::build`) is CPU-heavy and runs on the UI thread at rest; move it to a worker thread, or update only the moved vertices' patches instead of rebuilding the whole cage.
 2. **Face / edge / vertex select modes** (1 / 2 / 3 in Edit Mode) so modeling tools work on real faces and edges instead of "all corners selected".
 3. **Semi-sharp crease control:** Shift+E only toggles 1.0; add a value (typed or dragged), show it on selected edges.
@@ -37,6 +40,7 @@ This section is the project's memory. A person or an AI picking the work up read
 ### Known gaps and untested
 - Never run on a real GPU by the AI sessions; the GPU renderer tests (`renderer::`) need an adapter and fail without one.
 - The edit preview uses the old tangent-plane evaluator, so the surface visibly changes shape when the exact one lands (expected, not a bug). Speed gain is not measured (no GPU here).
+- The Test world was only compile-checked and its mesh unit-tested (closed, outward, counts) plus the exact patch fit (`cage::tests::the_test_world_becomes_exact_patches`); never seen on a GPU. Movement is one step per key event (OS key repeat), not smooth.
 - The "full detail" polygon count is theoretical (patches x 4^deepest level, quads), not what is drawn; it grows as you zoom in.
 - `upload_preview` and the panel/stats UI were only compile-checked and unit-tested for the count formatting (`forge-patch` `stats::`); not run on a GPU.
 - Bevel needs ordinary closed manifold edges and refuses boundary edges (shows a message).
