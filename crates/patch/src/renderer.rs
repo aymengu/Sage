@@ -165,6 +165,24 @@ pub(crate) fn frustum_planes(m: &Mat4) -> [Vec4; 5] {
     p
 }
 
+/// infinimesh's `auto_subdiv`: the subdivision level at which a patch edge is about
+/// `target_px` pixels, so the deepest level follows the zoom.
+///
+/// `s0 = 3.5 / sqrt(patch_count)` is the typical patch size in world units for a model of about
+/// 3.5 units across, `px_per_unit = viewport_h * p11 * 0.5 / dist` how many pixels one world unit
+/// covers at the camera distance. Never lowers `base_lmax`; capped at `SHADER_MAX_LEVEL`.
+pub fn auto_subdiv_level(base_lmax: u32, patch_count: u32, viewport_h: f32, p11: f32, dist: f32, target_px: f32) -> u32 {
+    let base = base_lmax.min(SHADER_MAX_LEVEL);
+    let ok = |v: f32| v.is_finite() && v > 0.0;
+    if patch_count == 0 || !ok(viewport_h) || !ok(p11) || !ok(dist) || !ok(target_px) {
+        return base;
+    }
+    let s0 = 3.5 / (patch_count as f32).sqrt();
+    let px_per_unit = viewport_h * p11 * 0.5 / dist;
+    let need = (s0 * px_per_unit / target_px).max(1.0).log2().ceil() as u32 + 1;
+    base.max(need.min(SHADER_MAX_LEVEL))
+}
+
 /// Budget controller: nudges the LOD scale so the drawn quad count tracks `QUAD_BUDGET`.
 pub(crate) fn next_lod_scale(scale: f32, drawn_quads: f64) -> f32 {
     let f = if drawn_quads > QUAD_BUDGET * 2.0 {
@@ -224,9 +242,18 @@ pub struct PatchProjection {
     /// `view_proj`'s x and y scale at unit distance (`2 * focal_px / width`, `2 * focal_px / height`).
     pub p00: f32,
     pub p11: f32,
+    /// Distance from the camera to what it looks at (orbit distance). Only the automatic
+    /// `lmax` uses it; 0 = unknown, which switches that off.
+    pub focus_dist: f32,
 }
 
 impl PatchProjection {
+    /// Sets [`focus_dist`](Self::focus_dist).
+    pub fn with_focus_dist(mut self, dist: f32) -> Self {
+        self.focus_dist = dist;
+        self
+    }
+
     /// From a camera basis and a pinhole in pixels: `focal_px` is the focal length and
     /// `center_px` the principal point measured from the top-left of a `width` x `height` image.
     /// `forward` is the viewing direction; `right`, `up` and `forward` must be orthonormal.
@@ -250,7 +277,7 @@ impl PatchProjection {
         let rows = [row(row0), row(row1), Vec4::new(0.0, 0.0, 0.0, near), row(forward)];
         let col = |f: fn(&Vec4) -> f32| Vec4::new(f(&rows[0]), f(&rows[1]), f(&rows[2]), f(&rows[3]));
         let view_proj = Mat4::from_cols(col(|r| r.x), col(|r| r.y), col(|r| r.z), col(|r| r.w));
-        Self { view_proj, eye, near, p00: sx, p11: sy }
+        Self { view_proj, eye, near, p00: sx, p11: sy, focus_dist: 0.0 }
     }
 }
 
@@ -264,6 +291,7 @@ impl PatchView {
             near: self.near,
             p00: proj.x_axis.x,
             p11: proj.y_axis.y,
+            focus_dist: (self.eye - self.target).length(),
         }
     }
 }
@@ -272,8 +300,11 @@ impl PatchView {
 pub struct PatchParams {
     /// Target tile-edge length in pixels per segment (smaller = finer).
     pub target_px: f32,
-    /// Deepest subdivision level (<= `SHADER_MAX_LEVEL`).
+    /// Deepest subdivision level (<= `SHADER_MAX_LEVEL`). With `auto_lmax` this is the floor.
     pub lmax: u32,
+    /// Raise `lmax` per frame so zooming in keeps adding detail (see [`auto_subdiv_level`]).
+    /// Needs `PatchProjection::focus_dist`; off by default.
+    pub auto_lmax: bool,
     /// Adaptive per-edge LOD (off = every tile at `lmax`, only for debugging).
     pub lod: bool,
     /// Hi-Z occlusion culling against the previous frame's depth.
@@ -290,6 +321,7 @@ impl Default for PatchParams {
         Self {
             target_px: 3.0,
             lmax: 5,
+            auto_lmax: false,
             lod: true,
             occlusion: true,
             shading: 0,
@@ -310,6 +342,8 @@ pub struct FrameStats {
     pub raw_stats: [u32; 6],
     /// LOD scale used for this frame (the budget controller moves it between frames).
     pub lod_scale: f32,
+    /// Deepest level the cull shader was allowed this frame (after `auto_lmax`).
+    pub lmax: u32,
     pub hiz_used: bool,
 }
 
@@ -938,6 +972,11 @@ impl PatchRenderer {
             && self.have_prev
             && (view.near - self.prev_near).abs() <= self.prev_near * 0.001;
         let pc = cage.patch_count;
+        let lmax = if params.auto_lmax {
+            auto_subdiv_level(params.lmax, pc, h, p11, view.focus_dist, params.target_px)
+        } else {
+            params.lmax.min(SHADER_MAX_LEVEL)
+        };
         let uni = Uniforms {
             view_proj: vp.to_cols_array_2d(),
             prev_vp: self.prev_vp.to_cols_array_2d(),
@@ -951,7 +990,7 @@ impl PatchRenderer {
                 if self.have_prev { self.prev_p.1 } else { p11 },
             ],
             cfg0: [
-                params.lmax.min(SHADER_MAX_LEVEL) as f32,
+                lmax as f32,
                 params.target_px * self.lod_scale,
                 DISP_RES,
                 pc as f32,
@@ -1131,6 +1170,7 @@ impl PatchRenderer {
             drawn_quads: dq,
             raw_stats,
             lod_scale: self.lod_scale,
+            lmax,
             hiz_used: use_hiz,
         };
 
@@ -1180,6 +1220,40 @@ mod tests {
             [0, 4, 7, 3],
         ];
         Cage::from_quads(pos, quads).unwrap()
+    }
+
+    #[test]
+    fn auto_subdiv_follows_the_zoom_and_never_lowers_lmax() {
+        // 6 patches, 1000 px tall, p11 = 2.414 (45 degrees), target 3 px.
+        let lv = |d: f32| auto_subdiv_level(5, 6, 1000.0, 2.414, d, 3.0);
+        // far: need is tiny, the floor wins
+        assert_eq!(lv(1000.0), 5);
+        // by hand at d = 5: s0 = 3.5/sqrt(6) = 1.429, ppu = 1000*2.414*0.5/5 = 241.4,
+        // 1.429*241.4/3 = 115.0, ceil(log2) = 7, +1 = 8
+        assert_eq!(lv(5.0), 8);
+        // twice as close: one more level
+        assert_eq!(lv(2.5), 9);
+        assert!(lv(0.5) > lv(5.0));
+        // capped
+        assert_eq!(lv(1e-9), SHADER_MAX_LEVEL);
+        // a floor above the need is kept, and above the cap is clamped
+        assert_eq!(auto_subdiv_level(12, 6, 1000.0, 2.414, 1000.0, 3.0), 12);
+        assert_eq!(auto_subdiv_level(99, 6, 1000.0, 2.414, 1.0, 3.0), SHADER_MAX_LEVEL);
+        // unusable input falls back to the floor instead of NaN maths
+        assert_eq!(auto_subdiv_level(5, 0, 1000.0, 2.414, 5.0, 3.0), 5);
+        assert_eq!(auto_subdiv_level(5, 6, 1000.0, 2.414, 0.0, 3.0), 5);
+        assert_eq!(auto_subdiv_level(5, 6, 1000.0, f32::NAN, 5.0, 3.0), 5);
+        // more patches means smaller patches, so a lower level for the same view
+        assert!(auto_subdiv_level(0, 600, 1000.0, 2.414, 5.0, 3.0) < auto_subdiv_level(0, 6, 1000.0, 2.414, 5.0, 3.0));
+    }
+
+    #[test]
+    fn look_at_projection_knows_its_focus_distance() {
+        let v = PatchView::looking_at(vec3(0.0, 0.0, 5.0), Vec3::ZERO);
+        assert!((v.projection(100.0, 100.0).focus_dist - 5.0).abs() < 1e-6);
+        let cam = PatchProjection::from_screen(vec3(0.0, 0.0, 5.0), Vec3::X, Vec3::Y, -Vec3::Z, 100.0, [50.0, 50.0], 100.0, 100.0, 0.01);
+        assert_eq!(cam.focus_dist, 0.0);
+        assert_eq!(cam.with_focus_dist(5.0).focus_dist, 5.0);
     }
 
     #[test]
@@ -1416,6 +1490,34 @@ mod tests {
             finest(&far)
         );
         assert!(near.stats.drawn_quads > far.stats.drawn_quads);
+    }
+
+    #[test]
+    fn auto_lmax_raises_the_finest_drawn_level_when_zooming_in() {
+        let Some(mut r) = gpu() else { return };
+        // The plain cube: six patches, so all detail has to come from the per-frame level.
+        let gc = r.upload(&cube_cage()).unwrap();
+        let finest = |f: &Frame| f.stats.tiles_per_level.iter().rposition(|&n| n > 0).unwrap_or(0);
+        let fixed = PatchParams { occlusion: false, lmax: 1, ..Default::default() };
+        let auto = PatchParams { auto_lmax: true, ..fixed };
+        let view = |d: f32| PatchView::looking_at(vec3(0.0, 0.0, d), Vec3::ZERO);
+        let (w, h) = (128, 128);
+
+        let near_fixed = r.render(&gc, &view(3.0), &fixed, w, h);
+        assert_eq!(near_fixed.stats.lmax, 1);
+        assert!(finest(&near_fixed) <= 1);
+
+        let far = r.render(&gc, &view(60.0), &auto, w, h);
+        let near = r.render(&gc, &view(3.0), &auto, w, h);
+        assert!(near.stats.lmax > far.stats.lmax, "lmax near {} far {}", near.stats.lmax, far.stats.lmax);
+        assert!(near.stats.lmax > 1);
+        assert!(
+            finest(&near) > finest(&far) && finest(&near) > finest(&near_fixed),
+            "finest near {} far {} fixed {}",
+            finest(&near),
+            finest(&far),
+            finest(&near_fixed)
+        );
     }
 
     #[test]
