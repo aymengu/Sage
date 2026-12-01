@@ -1,33 +1,61 @@
-//! The **Test** button: loads a big procedural world (`forge_geometry::test_world`) as the editable
-//! object and switches the patch surface on, to show what the patch tool can do. The cage is only
-//! 1536 quads, but zooming in keeps adding detail (the stats show the polygon count at full detail).
+//! The **Test** button: an endless world (`forge_geometry::endless`) shown as GPU patch surface, which
+//! you walk around in. Only a window of it (2176 quads) exists at a time; it is re-centred on you every
+//! few steps, by whole cells, so you can go as far as you like and the patch surface still adds detail
+//! as you look closer (the stats show the polygon count at full detail, up to sextillions).
 //!
-//! Exploring: **W / S** move forward / back, **A / D** strafe, **E / Q** up / down (hold **Shift** to
-//! go faster), mouse wheel zooms (up to 5000x here instead of 80x), middle-drag orbits, Shift +
-//! middle-drag pans. The keys only work in Object Mode; Tab into Edit Mode to sculpt the world.
+//! Keys (the letters are what your layout types, so an AZERTY keyboard works): **Z Q S D** move
+//! (**W A S D** work too), **Space** jumps, **Shift** runs, **F** switches between walking and flying
+//! (flying: **Space / E** up, **C** down), the arrow keys look around, middle-drag looks too, the wheel
+//! zooms (up to 5000x). Gravity, jumping and collision use the same surface that is drawn
+//! (`forge_geometry::surface_height`). Keys only work in Object Mode; Tab into Edit Mode to edit the window.
 
 use crate::prelude::*;
-use forge_geometry::test_world;
+use forge_geometry::glam::Vec3;
+use forge_geometry::{surface_height, window_faces, window_points, WalkInput, Walker, WORLD_CELL};
 
-/// Quads per side of each cube face (6 * 16 * 16 = 1536 patches).
-const WORLD_N: usize = 16;
-/// Half-width of the world in world units (the default cube is 2 wide).
-const WORLD_HALF: f32 = 60.0;
-/// How far the flat base lies below the ground plane.
-const WORLD_DEPTH: f32 = 6.0;
 /// Deepest zoom in the test world (the normal limit is 80x).
 const WORLD_ZOOM_MAX: f32 = 5000.0;
+/// Height of the eyes above the feet.
+const EYE: f32 = 1.7;
+/// The camera sits this far behind the eyes (the orbit distance; it also tells the patch LOD where you look).
+const CAM_BACK: f32 = 0.3;
+/// The window is re-centred when the player is this far from its middle on either axis.
+const RECENTER: f32 = 4.0 * WORLD_CELL;
+/// How fast the arrow keys turn the view, radians per second.
+const LOOK_RATE: f32 = 1.6;
+
+/// Everything about the player and the window that is not in the mesh itself.
+pub(crate) struct WorldState {
+    /// Lattice cell (in `WORLD_CELL` units) at the window's middle.
+    origin: [i64; 2],
+    /// Heights of the window's top grid, for walking.
+    heights: Vec<f32>,
+    walker: Walker,
+    /// Keys held right now (as typed: `z`, `space`, `left`, ...).
+    keys: HashSet<String>,
+    run: bool,
+}
+
+impl WorldState {
+    pub(crate) fn keys_clear(&mut self) {
+        self.keys.clear();
+    }
+
+    pub(crate) fn new() -> Self {
+        Self { origin: [0, 0], heights: vec![], walker: Walker::new(Vec3::ZERO), keys: HashSet::new(), run: false }
+    }
+}
 
 impl Blender {
     pub(crate) fn zoom_max(&self) -> f32 {
         if self.world { WORLD_ZOOM_MAX } else { 80.0 }
     }
 
-    /// Turns the editable object into the test world and shows it as patch surface. Undoable.
+    /// Turns the editable object into the endless world's window and shows it as patch surface. Undoable.
     pub(crate) fn load_test_world(&mut self) {
-        let mesh = test_world(WORLD_N, WORLD_HALF, WORLD_DEPTH);
-        let cv: Vec<V3> = mesh.positions().iter().map(|p| [p.x, p.y, p.z]).collect();
-        let cf: Vec<Vec<usize>> = mesh.iter_faces().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
+        let (points, heights) = window_points([0, 0]);
+        let cv: Vec<V3> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let cf: Vec<Vec<usize>> = window_faces().iter().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
         self.push_undo();
         self.redo.clear();
         self.pos[1] = [0.0; 3];
@@ -45,33 +73,98 @@ impl Blender {
         self.cc.clear();
         self.world = true;
         self.gpu.clear_for_world();
-        // A wide three-quarter view of the whole island.
-        self.view = View { yaw: 40.0 * D2R, pit: 28.0 * D2R, dist: 175.0, t: [0.0, 0.0, 2.0], shading: 1, ..View::new() };
+        // Start a little above the ground so the first thing you see is gravity.
+        let ground = surface_height(&heights, 0.0, 0.0).unwrap_or(0.0);
+        self.wld = WorldState { origin: [0, 0], heights, walker: Walker::new(Vec3::new(0.0, 0.0, ground + 6.0)), keys: HashSet::new(), run: false };
+        self.view = View { yaw: 40.0 * D2R, pit: 8.0 * D2R, dist: CAM_BACK, zoom: 1.5, ..View::new() };
+        self.sync_walk_view();
         if !self.gpu.patch_on {
             self.toggle_patch_surface();
         }
-        self.say("Test world: WASD move, E/Q up/down, Shift fast, wheel zoom");
+        self.say("Endless world: Z Q S D move, Space jump, Shift run, F fly, arrows look");
     }
 
-    /// Fly keys for the test world; returns whether the key was one of them.
-    pub(crate) fn fly_key(&mut self, k: &str, fast: bool) -> bool {
-        let b = basis(self.view.yaw, self.view.pit);
-        // Steps follow the zoom, so close to the ground a key press moves a small distance.
-        let step = self.view.dist / self.view.zoom * if fast { 0.2 } else { 0.05 };
-        let (dir, sign) = match k {
-            "w" => (b.f, 1.0),
-            "s" => (b.f, -1.0),
-            "d" => (b.r, 1.0),
-            "a" => (b.r, -1.0),
-            "e" => ([0.0, 0.0, 1.0], 1.0),
-            "q" => ([0.0, 0.0, 1.0], -1.0),
-            _ => return false,
-        };
+    /// The camera follows the player's eyes.
+    fn sync_walk_view(&mut self) {
+        let p = self.wld.walker.pos;
+        self.view.t = [p.x, p.y, p.z + EYE];
+        self.view.dist = CAM_BACK;
         self.view.cam = false;
         self.view.ortho = false;
-        for i in 0..3 {
-            self.view.t[i] += dir[i] * sign * step;
+    }
+
+    /// A key went down in the world. Returns whether the world used it (movement, jump, look, fly toggle).
+    pub(crate) fn world_key(&mut self, k: &str, shift: bool, repeat: bool) -> bool {
+        let flying = self.wld.walker.flying;
+        let used = match k {
+            "z" | "w" | "q" | "a" | "s" | "d" | "space" | "left" | "right" | "up" | "down" | "f" => true,
+            "e" | "c" => flying,
+            _ => false,
+        };
+        if !used {
+            return false;
+        }
+        self.wld.run = shift;
+        if k == "f" {
+            if !repeat {
+                let w = &mut self.wld.walker;
+                w.flying = !w.flying;
+                w.grounded = false;
+                let msg = if w.flying { "Flying (Space / E up, C down, F to walk)" } else { "Walking (F to fly)" };
+                self.say(msg);
+            }
+        } else {
+            self.wld.keys.insert(k.to_string());
         }
         true
+    }
+
+    pub(crate) fn on_key_up(&mut self, e: &KeyUpEvent) {
+        if self.world {
+            self.wld.keys.remove(e.keystroke.key.as_str());
+            self.wld.run = e.keystroke.modifiers.shift;
+        }
+    }
+
+    /// Per-frame walking: input, gravity, collision, re-centring the window, camera.
+    pub(crate) fn walk_tick(&mut self, dt: f32, window: &mut Window) {
+        if !self.world || self.edit || self.sculpt || self.modal.is_some() || self.wld.heights.is_empty() {
+            return;
+        }
+        let held = |ks: &[&str]| ks.iter().any(|k| self.wld.keys.contains(*k));
+        let axis = |plus: bool, minus: bool| plus as i32 as f32 - minus as i32 as f32;
+        let (turn, pitch) = (axis(held(&["left"]), held(&["right"])), axis(held(&["down"]), held(&["up"])));
+        let input = WalkInput {
+            forward: axis(held(&["z", "w"]), held(&["s"])),
+            right: axis(held(&["d"]), held(&["q", "a"])),
+            up: axis(held(&["space", "e"]), held(&["c"])),
+            jump: held(&["space"]),
+            run: self.wld.run,
+            yaw: self.view.yaw,
+        };
+        self.view.yaw += turn * LOOK_RATE * dt;
+        self.view.pit = (self.view.pit + pitch * LOOK_RATE * dt).clamp(-1.45, 1.45);
+
+        let WorldState { heights, walker, .. } = &mut self.wld;
+        walker.step(dt, &input, &|x, y| surface_height(heights, x, y).unwrap_or(f32::INFINITY));
+
+        // Far from the middle: slide the window (whole cells) so the player is back in the middle.
+        let p = self.wld.walker.pos;
+        if p.x.abs() > RECENTER || p.y.abs() > RECENTER {
+            let (sx, sy) = ((p.x / WORLD_CELL).round() as i64, (p.y / WORLD_CELL).round() as i64);
+            self.wld.origin[0] += sx;
+            self.wld.origin[1] += sy;
+            self.wld.walker.pos.x -= sx as f32 * WORLD_CELL;
+            self.wld.walker.pos.y -= sy as f32 * WORLD_CELL;
+            let (points, heights) = window_points(self.wld.origin);
+            self.cv = points.iter().map(|q| [q.x, q.y, q.z]).collect();
+            self.wld.heights = heights;
+        }
+        self.sync_walk_view();
+
+        let w = &self.wld.walker;
+        if !self.wld.keys.is_empty() || !w.grounded || w.vel.length() > 0.05 {
+            window.request_animation_frame();
+        }
     }
 }

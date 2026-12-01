@@ -467,6 +467,39 @@ mod tests {
     }
 
     #[test]
+    fn the_endless_world_window_becomes_exact_patches() {
+        // The Test world's sliding window (far from the origin, to prove the coordinates stay small).
+        let (world, heights) = forge_geometry::world_window([40_000_000, -12_345_678]);
+        let t = std::time::Instant::now();
+        let cage = Cage::from_mesh(&world).unwrap();
+        let n = forge_geometry::WORLD_N;
+        assert_eq!(cage.patch_count(), 2 * n * n + 4 * n);
+        let built = t.elapsed();
+        let t = std::time::Instant::now();
+        let ctrl = crate::limit::build(&cage).expect("the window fits the refinement budget");
+        eprintln!("endless window: cage {:.0} ms, exact limit fit {:.0} ms ({} patches)", built.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3, ctrl.len());
+        assert_eq!(ctrl.len(), cage.patch_count());
+        assert!(ctrl.iter().flatten().all(|p| p.is_finite()));
+        // The fitted surface really is the surface the player walks on: at the middle of the window the
+        // patch that covers it evaluates to `surface_height`. Patch `q` of the top grid is quad
+        // (i, j) = (q % n, q / n) in `window_faces` order only for the top faces, so find it by corner.
+        let half = n / 2;
+        let (i, j) = (half, half);
+        let quad_index = cage.quads.iter().position(|q| q[0] == (j * (n + 1) + i) as u32 && q[1] == (j * (n + 1) + i + 1) as u32).expect("the middle quad");
+        let c = &ctrl[quad_index];
+        // Bicubic Bezier at (u, v) = (0.5, 0.5): weights 1/8, 3/8, 3/8, 1/8 per direction.
+        let w = [0.125f32, 0.375, 0.375, 0.125];
+        let mut p = Vec3::ZERO;
+        for a in 0..4 {
+            for b in 0..4 {
+                p += c[a * 4 + b] * w[a] * w[b];
+            }
+        }
+        let want = forge_geometry::surface_height(&heights, p.x, p.y).unwrap();
+        assert!((p.z - want).abs() < 0.02 * want.abs().max(1.0), "patch gives {} at ({}, {}), the walking surface {want}", p.z, p.x, p.y);
+    }
+
+    #[test]
     fn invalid_input_is_rejected() {
         assert_eq!(Cage::from_quads(vec![Vec3::ZERO], vec![]).unwrap_err(), CageError::Empty);
         assert_eq!(

@@ -9,11 +9,12 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use forge_patch::{short_count, Cage, GpuCage, PatchParams, PatchProjection, PatchRenderer};
+use forge_patch::{exact_fit, limit_positions, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +29,18 @@ const MAX_EDIT_FACES: usize = 5_000;
 const IMPORT_EXTENT: f32 = 2.0;
 /// How long the patch cage must stay still before the exact (slow) surface replaces the quick preview.
 const PATCH_REST: Duration = Duration::from_millis(200);
+/// The Test world's cage only changes in discrete jumps (the window re-centres), not while dragging: start the exact fit at once.
+const PATCH_REST_WORLD: Duration = Duration::ZERO;
+/// Cages with more faces than this get their exact fit on a worker thread (about 0.6 s of CPU for the Test world).
+const ASYNC_FIT_FACES: usize = 500;
 /// Where an imported model is placed (next to the cube, on the ground).
 const IMPORT_CENTER: [f32; 2] = [4.0, 0.0];
+
+/// An exact limit-patch fit running on a worker thread for the cage with this geometry key.
+struct ExactJob {
+    key: Vec<u32>,
+    rx: mpsc::Receiver<(Cage, Option<Vec<PatchCtrl>>)>,
+}
 
 pub(crate) struct Imported {
     pub(crate) name: String,
@@ -67,6 +78,7 @@ pub(crate) struct GpuView {
     patch: Option<PatchRenderer>,
     patch_failed: bool,
     patch_gpu: Option<(Vec<u32>, GpuCage)>,
+    exact_job: Option<ExactJob>,
     /// One-line stats of the last patch frame, for the viewport overlay.
     pub(crate) patch_info: String,
     /// Polygons of the last patch frame: (drawn this frame, the surface at its deepest level).
@@ -104,6 +116,7 @@ impl GpuView {
             patch: None,
             patch_failed: false,
             patch_gpu: None,
+            exact_job: None,
             patch_info: String::new(),
             patch_polys: None,
             patch_fast: true,
@@ -127,6 +140,7 @@ impl GpuView {
         self.imp_gpu = None;
         self.cube_gpu = None;
         self.patch_gpu = None;
+        self.exact_job = None;
         self.patch_exact_done = true;
         self.drop_frame();
     }
@@ -343,6 +357,49 @@ impl Blender {
         }
     }
 
+    /// Takes the finished background fit if there is one. Returns true when the exact surface replaced the preview.
+    fn poll_exact_fit(&mut self, gk: &[u32]) -> bool {
+        let Some(job) = &self.gpu.exact_job else { return false };
+        let done = match job.rx.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.gpu.exact_job = None;
+                self.gpu.patch_exact_done = true; // the worker died: keep the preview instead of retrying forever
+                return false;
+            }
+        };
+        let key = job.key.clone();
+        self.gpu.exact_job = None;
+        if key != gk {
+            return false; // the cage moved on while the fit ran
+        }
+        let (cage, ctrl) = done;
+        self.gpu.patch_exact_done = true;
+        let Some(patch) = self.gpu.patch.as_ref() else { return false };
+        match patch.upload_exact(&cage, ctrl) {
+            Ok(g) => {
+                self.gpu.patch_gpu = Some((key, g));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Starts the exact limit-patch fit of the current cage on a worker thread.
+    fn start_exact_fit(&mut self, gk: &[u32], world: &[Vec3]) {
+        let Some(cage) = make_cage(&self.cf, world, &self.cc, 100, false) else {
+            self.gpu.patch_exact_done = true;
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let ctrl = exact_fit(&cage);
+            let _ = tx.send((cage, ctrl));
+        });
+        self.gpu.exact_job = Some(ExactJob { key: gk.to_vec(), rx });
+    }
+
     // ───────────────────────── GPU solid ─────────────────────────
 
     /// Whether the GPU image is being drawn (the solid shading of the viewport).
@@ -443,8 +500,20 @@ impl Blender {
         // A quick preview is on screen and the cage has been still long enough: build the exact surface now.
         let same_cage = self.gpu.patch_gpu.as_ref().is_some_and(|(key, _)| key == &gk);
         let preview_pending = use_patch && self.gpu.patch_fast && !self.gpu.patch_exact_done && same_cage;
-        let upgrade_now = preview_pending && self.gpu.patch_edit_at.elapsed() >= PATCH_REST;
-        if self.gpu.frame.is_some() && self.gpu.key == k && !upgrade_now {
+        let rest = if self.world { PATCH_REST_WORLD } else { PATCH_REST };
+        let rested = preview_pending && self.gpu.patch_edit_at.elapsed() >= rest;
+        // A big cage gets its exact surface from a worker thread (the UI never stalls): start the fit once the
+        // cage rests, and swap the result in when it is done. Small cages are fitted right here.
+        let big = self.cf.len() > ASYNC_FIT_FACES;
+        let mut landed = false;
+        if use_patch && big {
+            landed = self.poll_exact_fit(&gk);
+            if rested && !landed && self.gpu.exact_job.as_ref().is_none_or(|j| j.key != gk) {
+                self.start_exact_fit(&gk, &world);
+            }
+        }
+        let upgrade_now = rested && !big;
+        if self.gpu.frame.is_some() && self.gpu.key == k && !upgrade_now && !landed {
             // Keep the frame loop alive until the upgrade is due.
             self.gpu.settling = preview_pending;
             return;
@@ -461,13 +530,12 @@ impl Blender {
             let rebuild = geometry_changed || upgrade_now;
             let Some(patch) = self.gpu.patch.as_mut() else { return };
             if rebuild {
-                let polys: Vec<Vec<u32>> = self.cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
-                let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
                 // A tiny cage (a cube is 6 quads) is refined first: the limit surface is the same, but each
                 // bicubic patch then covers less of the singular corner area, so the fit is closer and the
                 // normal jumps across patch edges stay under about half a degree.
                 // The quick preview skips that refinement and the exact limit-patch fit, which is what made dragging slow.
-                let cage = Mesh::from_polygons(world.clone(), &refs).ok().map(|m| with_creases(m, &self.cc)).and_then(|m| Cage::from_mesh(&m).ok()).and_then(|c| c.refine_to(if live { 24 } else { 100 }).ok());
+                // In the Test world the preview cage sits on the limit points, so it already lies on the exact surface.
+                let cage = make_cage(&self.cf, &world, &self.cc, if live { 24 } else { 100 }, live && self.world);
                 let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
                 let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
                 match up {
@@ -488,7 +556,7 @@ impl Blender {
             )
             .with_focus_dist(view.dist);
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            let params = PatchParams { occlusion: !rebuild, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
+            let params = PatchParams { occlusion: !rebuild && !landed, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
             let patch_count = cage_gpu.patch_count() as f64;
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             // The budget controller moves the LOD scale between frames; a still camera would
@@ -610,6 +678,21 @@ impl Blender {
         let n = edges.len();
         self.say(if all_sharp { format!("Crease cleared on {n} edge(s)") } else { format!("Crease set on {n} edge(s)") });
     }
+}
+
+/// The patch cage of the editable object. `refine` makes tiny cages finer (see the call site); `on_limit`
+/// moves the cage points onto the surface's limit points, which makes the quick preview (that passes through
+/// the cage points) land close to the exact surface. It is skipped for creased cages.
+fn make_cage(cf: &[Vec<usize>], world: &[Vec3], cc: &BTreeMap<(usize, usize), f32>, refine: usize, on_limit: bool) -> Option<Cage> {
+    let polys: Vec<Vec<u32>> = cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
+    let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
+    let mesh = with_creases(Mesh::from_polygons(world.to_vec(), &refs).ok()?, cc);
+    let cage = Cage::from_mesh(&mesh).ok()?.refine_to(refine).ok()?;
+    if on_limit && cage.creases.is_empty() {
+        let points = limit_positions(&cage.pos, &cage.quads);
+        return Cage::from_quads(points, cage.quads).ok();
+    }
+    Some(cage)
 }
 
 /// Copies an object's creases onto a freshly built mesh (the mesh is rebuilt from the display-list

@@ -781,7 +781,13 @@ impl PatchRenderer {
 
     /// Upload a cage. Allocates the per-level tile lists the cull pass writes into.
     pub fn upload(&self, cage: &Cage) -> Result<GpuCage, RenderError> {
-        self.upload_inner(cage, true, None)
+        self.upload_inner(cage, true, None, None)
+    }
+
+    /// [`upload`](Self::upload) with the exact limit patches already built (`crate::limit::build`, which is
+    /// pure CPU work and can run on another thread). `None` means the cage was too big for them.
+    pub fn upload_exact(&self, cage: &Cage, ctrl: Option<Vec<crate::limit::PatchCtrl>>) -> Result<GpuCage, RenderError> {
+        self.upload_inner(cage, true, None, ctrl)
     }
 
     /// Quick upload for a cage that is changing every frame (dragging a vertex in Edit Mode): skips the
@@ -789,10 +795,10 @@ impl PatchRenderer {
     /// its big tile-list buffer instead of allocating a new one. The surface is then the cheaper
     /// approximation; call [`upload`](Self::upload) once the cage is at rest.
     pub fn upload_preview(&self, cage: &Cage, reuse: Option<GpuCage>) -> Result<GpuCage, RenderError> {
-        self.upload_inner(cage, false, reuse)
+        self.upload_inner(cage, false, reuse, None)
     }
 
-    fn upload_inner(&self, cage: &Cage, want_exact: bool, reuse: Option<GpuCage>) -> Result<GpuCage, RenderError> {
+    fn upload_inner(&self, cage: &Cage, want_exact: bool, reuse: Option<GpuCage>, prebuilt: Option<Vec<crate::limit::PatchCtrl>>) -> Result<GpuCage, RenderError> {
         let pc = cage.patch_count() as u32;
         let lim = self.device.limits();
         let maxb = lim.max_storage_buffer_binding_size.min(lim.max_buffer_size);
@@ -815,7 +821,7 @@ impl PatchRenderer {
         // Exact limit patches ride behind the quad indices in the `quads` buffer (no extra
         // bindings). A cage too big for them keeps the old evaluator.
         let mut quad_words = cage.quad_buffer();
-        let mut exact = if want_exact { crate::limit::build(cage) } else { None };
+        let mut exact = if want_exact { prebuilt.or_else(|| crate::limit::build(cage)) } else { None };
         if let Some(ctrl) = &exact {
             let words = ctrl.len() as u64 * 48 + quad_words.len() as u64;
             if words * 4 > maxb {

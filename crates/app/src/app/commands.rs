@@ -205,6 +205,7 @@ impl Blender {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
+        self.walk_tick(dt, window);
         if self.playing != 0 {
             self.acc += dt;
             while self.acc >= 1.0 / 24.0 {
