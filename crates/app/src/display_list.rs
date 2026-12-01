@@ -5,6 +5,8 @@ pub(crate) enum Prim {
     Rect { r: R4, rad: f32, col: Hsla, bw: f32, bc: Hsla },
     Poly { p: Vec<[f32; 2]>, col: Hsla },
     Lines { s: Vec<[f32; 4]>, w: f32, col: Hsla },
+    /// A premultiplied-BGRA image (the GPU-rendered solid) covering `r`.
+    Img { r: R4, img: std::sync::Arc<gpui::RenderImage> },
 }
 pub(crate) struct Lbl {
     pub(crate) x: f32,
@@ -60,6 +62,11 @@ impl Dl {
             return;
         }
         self.cur().prims.push(Prim::Rect { r, rad, col, bw, bc });
+    }
+    pub(crate) fn image(&mut self, r: R4, img: std::sync::Arc<gpui::RenderImage>) {
+        if r[2] > 0.0 && r[3] > 0.0 {
+            self.cur().prims.push(Prim::Img { r, img });
+        }
     }
     pub(crate) fn lines(&mut self, segs: &[[f32; 4]], w: f32, col: Hsla) {
         let s: Vec<[f32; 4]> = segs
@@ -177,6 +184,10 @@ pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, window: &mut Window)
                 if let Ok(path) = pb.build() {
                     window.paint_path(path, *col);
                 }
+            }
+            Prim::Img { r, img } => {
+                let b = Bounds::new(pt(r[0], r[1]), size(px(r[2]), px(r[3])));
+                let _ = window.paint_image(b, Corners::all(px(0.0)), img.clone(), 0, false);
             }
             Prim::Lines { s, w, col } => {
                 let mut pb = PathBuilder::stroke(px(*w));

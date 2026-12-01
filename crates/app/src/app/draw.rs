@@ -120,7 +120,11 @@ impl Blender {
         }
         faces.sort_by(|a, b| b.1.total_cmp(&a.1));
         let orange = c(0xf5792a);
-        if v.shading != 0 {
+        if self.gpu_solid_active() {
+            if let Some(img) = &self.gpu.frame {
+                d.image(self.gpu.area, img.clone());
+            }
+        } else if v.shading != 0 {
             let mc = [self.gv("mr", 1.0), self.gv("mg", 0.62), self.gv("mb", 0.4)];
             for (i, _) in &faces {
                 let n = wn[*i];

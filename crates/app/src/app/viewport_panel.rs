@@ -13,6 +13,7 @@ impl Blender {
         if self.view.shading >= 2 {
             d.rect(area, 0.0, if self.view.shading == 3 { c(0x58564a) } else { c(0x4b4a40) });
         }
+        self.update_gpu_solid(area);
         d.clip = Some(area);
         self.draw_scene(d, area);
         for s in &self.ann {
@@ -42,6 +43,10 @@ impl Blender {
         // text overlay
         let ox = x + tbw + 2.0;
         d.text(ox, y + hh + 12.0, &self.view.name(), 10.0, c(0xe4e4e4), 0);
+        if self.gpu.on {
+            let (gw, gh) = self.gpu.size;
+            d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms", self.gpu.ms), 10.0, c(0x8cc63e), 0);
+        }
         let sn = self.sel.map(|i| NAMES[i]).unwrap_or("");
         d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);
         if self.edit {

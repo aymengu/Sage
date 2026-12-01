@@ -402,6 +402,7 @@ impl Blender {
         if m.shift {
             match k {
                 "z" => self.view.shading = if self.view.shading == 0 { 1 } else { 0 },
+                "g" if !rep => self.toggle_gpu_solid(),
                 "c" => {
                     self.cursor = [0.0; 3];
                     self.view.t = [0.0; 3];
