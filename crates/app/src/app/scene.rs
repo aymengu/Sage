@@ -48,7 +48,7 @@ impl Blender {
     /// An undo step for a change of app state (object move, delete, keyframe ...): call it BEFORE the change.
     pub(crate) fn push_undo(&mut self) {
         let s = self.snapshot();
-        self.tl.push(s);
+        self.tl.push(&mut self.proj, s);
     }
 
     /// Finishes a mesh tool: the working copy `ed.mesh` becomes ONE undo step in the project (nothing
