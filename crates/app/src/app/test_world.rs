@@ -1,5 +1,5 @@
 //! The **Test** button: an endless world (`forge_geometry::endless`) shown as GPU patch surface, which
-//! you walk around in. Only a window of it (2176 quads) exists at a time; it is re-centred on you every
+//! you walk around in. Only a window of it (4800 quads) exists at a time; it is re-centred on you every
 //! few steps, by whole cells, so you can go as far as you like and the patch surface still adds detail
 //! as you look closer (the stats show the polygon count at full detail, up to sextillions).
 //!
@@ -20,7 +20,7 @@ const EYE: f32 = 1.7;
 /// The camera sits this far behind the eyes (the orbit distance; it also tells the patch LOD where you look).
 const CAM_BACK: f32 = 0.3;
 /// The window is re-centred when the player is this far from its middle on either axis.
-const RECENTER: f32 = 4.0 * WORLD_CELL;
+const RECENTER: f32 = 8.0 * WORLD_CELL;
 /// How fast the arrow keys turn the view, radians per second.
 const LOOK_RATE: f32 = 1.6;
 

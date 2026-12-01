@@ -72,6 +72,7 @@ pub(crate) struct Uniforms {
     cfg3: [f32; 4],
     vpr: [f32; 4],
     cfg4: [f32; 4],
+    fog: [f32; 4],
 }
 
 #[repr(C)]
@@ -333,6 +334,9 @@ pub struct PatchParams {
     /// Surface colour (linear RGB); all zero keeps the shader's dark default.
     pub base_color: [f32; 3],
     pub background: [f32; 4],
+    /// Distance fog: `[r, g, b, distance]`. The surface is about 98% fogged at `distance` world units;
+    /// `distance <= 0` turns the fog off (the default).
+    pub fog: [f32; 4],
 }
 
 impl Default for PatchParams {
@@ -346,6 +350,7 @@ impl Default for PatchParams {
             shading: 0,
             base_color: [0.0; 3],
             background: [0.1, 0.1, 0.12, 1.0],
+            fog: [0.0; 4],
         }
     }
 }
@@ -1076,6 +1081,7 @@ impl PatchRenderer {
             vpr: [0.0, 0.0, 1.0, 1.0],
             // eval_pos patch blend (0.75, see infinimesh `blend_for`).
             cfg4: [0.75, params.base_color[0], params.base_color[1], params.base_color[2]],
+            fog: params.fog,
         };
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uni));

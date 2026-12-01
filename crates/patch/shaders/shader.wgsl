@@ -224,5 +224,12 @@ fn fs(inp: VOut) -> @location(0) vec4<f32> {
   if (mode > 1.5) {
     return vec4<f32>(heat(inp.lodc / 8.0), 1.0);
   }
-  return vec4<f32>(base * diff + vec3<f32>(spec), 1.0);
+  var col = base * diff + vec3<f32>(spec);
+  // Distance fog: exp-squared, 98% fogged at `fog.w`, so the far rim of a streamed world melts into the sky.
+  if (u.fog.w > 0.0) {
+    let d = length(u.cam.xyz - inp.world) / u.fog.w;
+    let f = 1.0 - exp(-4.0 * d * d);
+    col = mix(col, u.fog.xyz, f);
+  }
+  return vec4<f32>(col, 1.0);
 }
