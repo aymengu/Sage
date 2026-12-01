@@ -404,7 +404,7 @@ impl Blender {
                 view.eye, view.right, view.up, view.forward, view.focal_px, view.center_px, w as f32, h as f32, NR,
             );
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            let params = PatchParams { occlusion: !geometry_changed, background: [0.0; 4], ..Default::default() };
+            let params = PatchParams { occlusion: !geometry_changed, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             self.gpu.patch_info = format!("{} quads  LOD x{:.1}", f.stats.drawn_quads as u64, f.stats.lod_scale);
             let mut pixels = f.rgba;

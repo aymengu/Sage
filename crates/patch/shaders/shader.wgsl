@@ -213,6 +213,10 @@ fn fs(inp: VOut) -> @location(0) vec4<f32> {
   let h = normalize(key + v);
   let spec = pow(max(dot(n, h), 0.0), 24.0) * 0.1 + pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.035;
   var base = vec3<f32>(0.13, 0.13, 0.137);
+  // Host-chosen surface colour (cfg4.yzw); all zero keeps the default above.
+  if (u.cfg4.y + u.cfg4.z + u.cfg4.w > 0.0) {
+    base = u.cfg4.yzw;
+  }
   let mode = u.cfg2.x;
   if (mode > 0.5) {
     base = heat(inp.lodc / 8.0);
