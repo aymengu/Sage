@@ -4,7 +4,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use forge_geometry::Mesh;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -49,7 +49,136 @@ struct Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     view_proj: [[f32; 4]; 4],
-    light_dir: [f32; 4],
+    eye: [f32; 4],
+    fwd: [f32; 4],
+    key_dir: [f32; 4],
+    up: [f32; 4],
+    sky: [f32; 4],
+    ground: [f32; 4],
+    base: [f32; 4],
+}
+
+/// Number of MSAA samples used by [`Renderer::new`].
+pub const DEFAULT_SAMPLES: u32 = 4;
+
+/// Projection described exactly the way the app's CPU `Proj` does it, so the GPU
+/// solid lines up pixel-for-pixel with the CPU-drawn lines, grid and gizmos.
+///
+/// Camera space is `q = (dot(p-eye, right), dot(p-eye, up), dot(p-eye, forward))`
+/// and the pixel position is
+/// * perspective: `(cx + qx/qz*focal_px, cy - qy/qz*focal_px)`
+/// * orthographic: `(cx + qx*k, cy - qy*k)` with `k = focal_px / dist`
+///
+/// `center_px` is relative to the top-left of the render target.
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenView {
+    pub eye: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub forward: Vec3,
+    pub focal_px: f32,
+    pub center_px: [f32; 2],
+    pub ortho: bool,
+    pub dist: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl ScreenView {
+    fn to_camera(&self, p: Vec3) -> Vec3 {
+        let d = p - self.eye;
+        Vec3::new(d.dot(self.right), d.dot(self.up), d.dot(self.forward))
+    }
+
+    /// CPU reference projection (same formulas as the app's `Proj::pt`).
+    /// `None` when the point is behind the near plane in perspective mode.
+    pub fn project(&self, p: Vec3) -> Option<[f32; 2]> {
+        let q = self.to_camera(p);
+        if self.ortho {
+            let k = self.focal_px / self.dist;
+            Some([self.center_px[0] + q.x * k, self.center_px[1] - q.y * k])
+        } else if q.z > self.near {
+            Some([
+                self.center_px[0] + q.x / q.z * self.focal_px,
+                self.center_px[1] - q.y / q.z * self.focal_px,
+            ])
+        } else {
+            None
+        }
+    }
+
+    /// World -> clip matrix for a `width` x `height` target (wgpu depth range 0..1).
+    pub fn view_proj(&self, width: f32, height: f32) -> Mat4 {
+        let view = Mat4::from_cols(
+            Vec4::new(self.right.x, self.up.x, self.forward.x, 0.0),
+            Vec4::new(self.right.y, self.up.y, self.forward.y, 0.0),
+            Vec4::new(self.right.z, self.up.z, self.forward.z, 0.0),
+            Vec4::new(-self.right.dot(self.eye), -self.up.dot(self.eye), -self.forward.dot(self.eye), 1.0),
+        );
+        let (hw, hh) = (width * 0.5, height * 0.5);
+        let ox = (self.center_px[0] - hw) / hw;
+        let oy = (hh - self.center_px[1]) / hh;
+        // Rows of the projection matrix, written row-wise then transposed into columns.
+        let rows: [[f32; 4]; 4] = if self.ortho {
+            let k = self.focal_px / self.dist;
+            let far = self.far;
+            [
+                [k / hw, 0.0, 0.0, ox],
+                [0.0, k / hh, 0.0, oy],
+                [0.0, 0.0, 1.0 / (2.0 * far), 0.5],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        } else {
+            let (n, f) = (self.near, self.far);
+            [
+                [self.focal_px / hw, 0.0, ox, 0.0],
+                [0.0, self.focal_px / hh, oy, 0.0],
+                [0.0, 0.0, f / (f - n), -f * n / (f - n)],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        };
+        let proj = Mat4::from_cols(
+            Vec4::new(rows[0][0], rows[1][0], rows[2][0], rows[3][0]),
+            Vec4::new(rows[0][1], rows[1][1], rows[2][1], rows[3][1]),
+            Vec4::new(rows[0][2], rows[1][2], rows[2][2], rows[3][2]),
+            Vec4::new(rows[0][3], rows[1][3], rows[2][3], rows[3][3]),
+        );
+        proj * view
+    }
+}
+
+/// Look and lighting of one draw. Output pixels are premultiplied RGBA8: where nothing
+/// is drawn they equal `background`, so a transparent background (alpha 0) can be
+/// composited over other UI.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderParams {
+    pub background: [f32; 4],
+    pub base_color: [f32; 3],
+    /// 1.0 = opaque (depth tested and written). Below 1.0 the mesh is blended with no
+    /// depth writes, so it reads as see-through ("X-ray").
+    pub opacity: f32,
+    /// Direction towards the key light, world space (need not be normalised).
+    pub key_dir: Vec3,
+    pub key_strength: f32,
+    /// World-space up used by the hemisphere fill light.
+    pub world_up: Vec3,
+    pub sky: [f32; 3],
+    pub ground: [f32; 3],
+}
+
+impl Default for RenderParams {
+    fn default() -> Self {
+        Self {
+            background: [0.1, 0.1, 0.12, 1.0],
+            base_color: [0.72, 0.74, 0.80],
+            opacity: 1.0,
+            key_dir: Vec3::new(0.4, 0.8, 0.5),
+            key_strength: 0.45,
+            world_up: Vec3::Y,
+            sky: [0.62, 0.62, 0.66],
+            ground: [0.30, 0.30, 0.32],
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -89,18 +218,27 @@ fn build_vertices(mesh: &Mesh) -> Vec<Vertex> {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
+    opaque: wgpu::RenderPipeline,
+    translucent: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    samples: u32,
 }
 
 impl Renderer {
-    /// Headless renderer (no window). Works with any backend, including software Vulkan.
+    /// Headless renderer (no window), 4x MSAA. Works with any backend, including
+    /// software Vulkan.
     pub fn new() -> Result<Self, RenderError> {
-        pollster::block_on(Self::new_async())
+        Self::with_samples(DEFAULT_SAMPLES)
     }
 
-    async fn new_async() -> Result<Self, RenderError> {
+    /// `samples` must be 1 or 4 (the counts every adapter supports for these formats).
+    pub fn with_samples(samples: u32) -> Result<Self, RenderError> {
+        let samples = if samples >= 4 { 4 } else { 1 };
+        pollster::block_on(Self::new_async(samples))
+    }
+
+    async fn new_async(samples: u32) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -145,46 +283,79 @@ impl Renderer {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(COLOR_FORMAT.into())],
-            }),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
 
-        Ok(Self { device, queue, pipeline, globals, bind_group })
+        // No face culling: imported meshes have no guaranteed winding, and the shader
+        // lights both sides. Depth testing hides back faces of closed meshes.
+        let make = |label: &str, translucent: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: translucent.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(!translucent),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let opaque = make("mesh_opaque", false);
+        let translucent = make("mesh_translucent", true);
+
+        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples })
     }
 
-    /// Render `mesh` and return tightly packed RGBA8 pixels (`width * height * 4`).
+    /// Render with the simple orbit camera and default look. Returns tightly packed
+    /// RGBA8 pixels (`width * height * 4`).
     pub fn render_to_rgba(&self, mesh: &Mesh, camera: &Camera, width: u32, height: u32) -> Vec<u8> {
+        let vp = camera.view_proj(width as f32 / height as f32);
+        let params = RenderParams::default();
+        self.draw(mesh, vp, camera.eye(), camera.target - camera.eye(), true, &params, width, height)
+    }
+
+    /// Render with the app's projection (`ScreenView`) and an explicit look.
+    pub fn render_view(&self, mesh: &Mesh, view: &ScreenView, params: &RenderParams, width: u32, height: u32) -> Vec<u8> {
+        let vp = view.view_proj(width as f32, height as f32);
+        self.draw(mesh, vp, view.eye, view.forward, !view.ortho, params, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        mesh: &Mesh,
+        view_proj: Mat4,
+        eye: Vec3,
+        fwd: Vec3,
+        perspective: bool,
+        p: &RenderParams,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let (width, height) = (width.max(1), height.max(1));
         let verts = build_vertices(mesh);
         let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("verts"),
@@ -195,34 +366,45 @@ impl Renderer {
         if !verts.is_empty() {
             self.queue.write_buffer(&vbuf, 0, bytemuck::cast_slice(&verts));
         }
+        let v4 = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
+        let c4 = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let g = Globals {
-            view_proj: camera.view_proj(width as f32 / height as f32).to_cols_array_2d(),
-            light_dir: [0.4, 0.8, 0.5, 0.0],
+            view_proj: view_proj.to_cols_array_2d(),
+            eye: v4(eye, if perspective { 1.0 } else { 0.0 }),
+            fwd: v4(fwd.normalize_or_zero(), 0.0),
+            key_dir: v4(p.key_dir, 0.0),
+            up: v4(p.world_up, p.key_strength),
+            sky: c4(p.sky),
+            ground: c4(p.ground),
+            base: [p.base_color[0], p.base_color[1], p.base_color[2], p.opacity.clamp(0.0, 1.0)],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-        let color = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("color"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let depth = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let cview = color.create_view(&Default::default());
+        let tex = |label: &'static str, samples: u32, format, usage| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let msaa = self.samples > 1;
+        // `resolved` is what we read back; with MSAA it is the resolve target of `ms_color`.
+        let resolved = tex(
+            "color",
+            1,
+            COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let ms_color = msaa.then(|| tex("color_ms", self.samples, COLOR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT));
+        let depth = tex("depth", self.samples, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let resolved_view = resolved.create_view(&Default::default());
+        let ms_view = ms_color.as_ref().map(|t| t.create_view(&Default::default()));
         let dview = depth.create_view(&Default::default());
 
         let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -233,17 +415,31 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
+        // Premultiplied clear colour.
+        let bg = p.background;
+        let clear = wgpu::Color {
+            r: (bg[0] * bg[3]) as f64,
+            g: (bg[1] * bg[3]) as f64,
+            b: (bg[2] * bg[3]) as f64,
+            a: bg[3] as f64,
+        };
+
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
+            let (view, resolve_target) = match &ms_view {
+                Some(ms) => (ms, Some(&resolved_view)),
+                None => (&resolved_view, None),
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &cview,
+                    view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.1, g: 0.1, b: 0.12, a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
+                        load: wgpu::LoadOp::Clear(clear),
+                        // With MSAA only the resolved image is needed.
+                        store: if msaa { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -259,7 +455,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             if !verts.is_empty() {
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(if p.opacity < 1.0 { &self.translucent } else { &self.opaque });
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, vbuf.slice(..));
                 pass.draw(0..verts.len() as u32, 0..1);
@@ -267,7 +463,7 @@ impl Renderer {
         }
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &color,
+                texture: &resolved,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -338,5 +534,177 @@ mod tests {
         let m = Mesh::from_polygons(vec![], &[]).unwrap();
         let img = r.render_to_rgba(&m, &Camera::default(), 32, 32);
         assert!(img.chunks(4).all(|p| (p[0] as i32 - 26).abs() <= 2));
+    }
+
+    // ---- ScreenView / RenderParams tests -------------------------------------------
+
+    /// Same construction as the app's `basis(yaw, pit)` + `Blender::proj` (Z-up world).
+    fn app_view(yaw: f32, pit: f32, dist: f32, target: Vec3, focal: f32, c: [f32; 2], ortho: bool) -> ScreenView {
+        let (a, b) = (yaw.cos(), yaw.sin());
+        let (c2, d) = (pit.cos(), pit.sin());
+        let ph = Vec3::new(b * c2, -a * c2, d);
+        ScreenView {
+            eye: target + ph * dist,
+            right: Vec3::new(a, b, 0.0),
+            up: Vec3::new(-b * d, a * d, c2),
+            forward: Vec3::new(-b * c2, a * c2, -d),
+            focal_px: focal,
+            center_px: c,
+            ortho,
+            dist,
+            near: 0.05,
+            far: 1000.0,
+        }
+    }
+
+    fn transparent() -> RenderParams {
+        RenderParams { background: [0.0, 0.0, 0.0, 0.0], world_up: Vec3::Z, ..Default::default() }
+    }
+
+    fn offset_cube(h: f32, at: Vec3) -> Mesh {
+        let mut m = Mesh::cube(h);
+        for p in m.positions_mut() {
+            *p += at;
+        }
+        m
+    }
+
+    /// Bounding box (min_x, min_y, max_x, max_y) of pixels whose alpha is above `thr`.
+    fn alpha_bbox(img: &[u8], w: u32, h: u32, thr: u8) -> Option<(u32, u32, u32, u32)> {
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        let mut any = false;
+        for y in 0..h {
+            for x in 0..w {
+                if img[((y * w + x) * 4 + 3) as usize] > thr {
+                    any = true;
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        any.then_some((x0, y0, x1, y1))
+    }
+
+    fn renderer() -> Option<Renderer> {
+        match Renderer::new() {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("skipping GPU test: {e}");
+                None
+            }
+        }
+    }
+
+    /// The GPU image must cover the same pixel box that the CPU formulas predict.
+    fn check_parity(ortho: bool, yaw: f32, pit: f32) {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (320u32, 240u32);
+        // Deliberately off-centre principal point, like a viewport that is not the whole window.
+        let c = [w as f32 * 0.42, h as f32 * 0.58];
+        let dist = 9.0;
+        let focal = if ortho { 700.0 } else { 520.0 };
+        let view = app_view(yaw, pit, dist, Vec3::new(0.3, -0.2, 0.1), focal, c, ortho);
+        let mesh = offset_cube(1.0, Vec3::new(0.4, 0.2, 0.3));
+
+        // CPU prediction from the mesh's own corners.
+        let (mut px0, mut py0, mut px1, mut py1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in mesh.positions() {
+            let s = view.project(*p).expect("cube is in front of the camera");
+            px0 = px0.min(s[0]);
+            py0 = py0.min(s[1]);
+            px1 = px1.max(s[0]);
+            py1 = py1.max(s[1]);
+        }
+
+        let img = r.render_view(&mesh, &view, &transparent(), w, h);
+        let (x0, y0, x1, y1) = alpha_bbox(&img, w, h, 127).expect("cube should be visible");
+        // Pixel (x, y) covers [x, x+1); allow 1.5 px for rasterisation + MSAA edge pixels.
+        let tol = 1.5;
+        let got = [x0 as f32, y0 as f32, (x1 + 1) as f32, (y1 + 1) as f32];
+        let want = [px0.max(0.0), py0.max(0.0), px1.min(w as f32), py1.min(h as f32)];
+        for i in 0..4 {
+            assert!(
+                (got[i] - want[i]).abs() <= tol,
+                "ortho={ortho} yaw={yaw} pit={pit}: GPU box {got:?} vs CPU box {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gpu_projection_matches_cpu_perspective() {
+        check_parity(false, 66f32.to_radians(), 27f32.to_radians());
+        check_parity(false, -2.1, 0.9);
+        check_parity(false, 3.0, -0.5);
+    }
+
+    #[test]
+    fn gpu_projection_matches_cpu_orthographic() {
+        check_parity(true, 66f32.to_radians(), 27f32.to_radians());
+        check_parity(true, 0.0, 0.0);
+        check_parity(true, 1.2, 1.1);
+    }
+
+    #[test]
+    fn transparent_background_and_opaque_solid() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (96u32, 96u32);
+        let view = app_view(1.1, 0.5, 8.0, Vec3::ZERO, 300.0, [48.0, 48.0], false);
+        let img = r.render_view(&Mesh::cube(1.0), &view, &transparent(), w, h);
+        assert_eq!(img[3], 0, "corner pixel must stay fully transparent");
+        let mid = ((48 * w + 48) * 4) as usize;
+        assert_eq!(img[mid + 3], 255, "centre of the cube must be fully opaque");
+        assert!(img[mid] > 20, "lit surface should not be black, got {}", img[mid]);
+    }
+
+    #[test]
+    fn face_winding_does_not_change_the_image() {
+        let view = app_view(0.8, 0.6, 8.0, Vec3::ZERO, 300.0, [48.0, 48.0], false);
+        let a = Mesh::cube(1.0);
+        // Same cube with every face's corner order reversed (inside-out winding).
+        let flipped_faces: Vec<Vec<u32>> =
+            a.iter_faces().map(|f| f.iter().rev().copied().collect()).collect();
+        let refs: Vec<&[u32]> = flipped_faces.iter().map(|f| f.as_slice()).collect();
+        let b = Mesh::from_polygons(a.positions().to_vec(), &refs).unwrap();
+        for samples in [1u32, 4] {
+            let Ok(r) = Renderer::with_samples(samples) else { return };
+            let ia = r.render_view(&a, &view, &transparent(), 96, 96);
+            let ib = r.render_view(&b, &view, &transparent(), 96, 96);
+            let differing = ia.iter().zip(&ib).filter(|(x, y)| x.abs_diff(**y) > 2).count();
+            // Without MSAA the images must match exactly. With MSAA a sample lying exactly on
+            // a shared cube edge is a depth tie whose winner depends on triangle orientation,
+            // so a few edge pixels may differ; the interior never may.
+            let allowed = if samples == 1 { 0 } else { 12 };
+            assert!(differing <= allowed, "samples={samples}: {differing} channel values differ");
+        }
+    }
+
+    #[test]
+    fn msaa_produces_partial_coverage_on_edges() {
+        let view = app_view(0.7, 0.45, 8.0, Vec3::ZERO, 300.0, [48.0, 48.0], false);
+        let count_partial = |r: &Renderer| {
+            let img = r.render_view(&Mesh::cube(1.0), &view, &transparent(), 96, 96);
+            img.chunks(4).filter(|p| p[3] > 0 && p[3] < 255).count()
+        };
+        let Some(ms) = renderer() else { return };
+        let Ok(plain) = Renderer::with_samples(1) else { return };
+        let (n_ms, n_plain) = (count_partial(&ms), count_partial(&plain));
+        assert!(n_ms > 10, "MSAA should blend edge pixels, got {n_ms}");
+        assert_eq!(n_plain, 0, "without MSAA edges are hard, got {n_plain} partial pixels");
+    }
+
+    #[test]
+    fn translucent_mesh_shows_back_faces_and_stays_see_through() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (96u32, 96u32);
+        let view = app_view(0.8, 0.6, 8.0, Vec3::ZERO, 300.0, [48.0, 48.0], false);
+        let mid = ((48 * w + 48) * 4 + 3) as usize;
+        let solid = r.render_view(&Mesh::cube(1.0), &view, &transparent(), w, h);
+        let ghost_params = RenderParams { opacity: 0.28, ..transparent() };
+        let ghost = r.render_view(&Mesh::cube(1.0), &view, &ghost_params, w, h);
+        assert_eq!(solid[mid], 255);
+        // Front + back face both blend: 1 - (1-.28)^2 ~= 0.48 -> alpha about 123.
+        assert!((100..=150).contains(&ghost[mid]), "ghost centre alpha {}", ghost[mid]);
     }
 }
