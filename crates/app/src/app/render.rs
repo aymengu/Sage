@@ -11,6 +11,9 @@ impl Render for Blender {
         }
         self.gpu_prepare();
         let mut dl = self.build(w, h);
+        if self.gpu.settling {
+            window.request_animation_frame();
+        }
         for old in std::mem::take(&mut self.gpu.retired) {
             let _ = window.drop_image(old);
         }

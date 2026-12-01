@@ -66,6 +66,9 @@ pub(crate) struct GpuView {
     patch_gpu: Option<(Vec<u32>, GpuCage)>,
     /// One-line stats of the last patch frame, for the viewport overlay.
     pub(crate) patch_info: String,
+    /// The patch LOD budget controller is still converging: render again next frame.
+    pub(crate) settling: bool,
+    settle_frames: u32,
 }
 
 impl GpuView {
@@ -91,6 +94,8 @@ impl GpuView {
             patch_failed: false,
             patch_gpu: None,
             patch_info: String::new(),
+            settling: false,
+            settle_frames: 0,
         }
     }
 
@@ -306,6 +311,7 @@ impl Blender {
 
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
+        self.gpu.settling = false;
         let cube_vis = self.visible(1);
         if !self.gpu.on || self.view.shading == 0 || (!cube_vis && !self.gpu.has_import()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
@@ -407,6 +413,9 @@ impl Blender {
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
             let params = PatchParams { occlusion: !geometry_changed, auto_lmax: true, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
+            // The budget controller moves the LOD scale between frames; a still camera would
+            // otherwise freeze on its first, possibly far over-budget, frame.
+            let converging = patch.lod_scale() != f.stats.lod_scale;
             self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale);
             let mut pixels = f.rgba;
             for px in pixels.chunks_exact_mut(4) {
@@ -420,9 +429,18 @@ impl Blender {
             if let Some(old) = self.gpu.frame.replace(img) {
                 self.gpu.retired.push(old);
             }
-            self.gpu.key = k;
+            if converging && self.gpu.settle_frames < 40 {
+                self.gpu.settle_frames += 1;
+                self.gpu.settling = true;
+                self.gpu.key.clear();
+            } else {
+                self.gpu.settle_frames = 0;
+                self.gpu.settling = false;
+                self.gpu.key = k;
+            }
             return;
         }
+        self.gpu.settling = false;
 
         let Some(renderer) = self.gpu.renderer.as_ref() else { return };
         let t0 = Instant::now();

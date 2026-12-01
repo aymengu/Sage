@@ -972,11 +972,16 @@ impl PatchRenderer {
             && self.have_prev
             && (view.near - self.prev_near).abs() <= self.prev_near * 0.001;
         let pc = cage.patch_count;
+        // The cull shader's quadtree queue is not enabled in this port (`cfg3.z` = 0), so a patch
+        // is a single tile and nothing deeper than `TILE_LEVEL` can be drawn: a higher `lmax`
+        // would only be reported, never rendered.
         let lmax = if params.auto_lmax {
             auto_subdiv_level(params.lmax, pc, h, p11, view.focus_dist, params.target_px)
         } else {
-            params.lmax.min(SHADER_MAX_LEVEL)
-        };
+            params.lmax
+        }
+        .min(SHADER_MAX_LEVEL)
+        .min(TILE_LEVEL);
         let uni = Uniforms {
             view_proj: vp.to_cols_array_2d(),
             prev_vp: self.prev_vp.to_cols_array_2d(),
@@ -1518,6 +1523,50 @@ mod tests {
             finest(&far),
             finest(&near_fixed)
         );
+    }
+
+    #[test]
+    fn auto_lmax_never_exceeds_the_deepest_drawable_level() {
+        let Some(mut r) = gpu() else { return };
+        let gc = r.upload(&cube_cage()).unwrap();
+        let params = PatchParams { auto_lmax: true, occlusion: false, ..Default::default() };
+        let view = PatchView::looking_at(vec3(0.0, 0.0, 0.3), Vec3::ZERO);
+        let cam = view.projection(256.0, 256.0);
+        let want = auto_subdiv_level(params.lmax, 6, 256.0, cam.p11, cam.focus_dist, params.target_px);
+        assert!(want > TILE_LEVEL, "the formula alone asks for level {want}");
+        let f = r.render(&gc, &view, &params, 256, 256);
+        assert_eq!(f.stats.lmax, TILE_LEVEL);
+        assert!(f.stats.tiles_per_level.iter().rposition(|&n| n > 0).unwrap_or(0) as u32 <= TILE_LEVEL);
+    }
+
+    /// Camera orbiting close to an off-centre cube: patches keep entering and leaving the view, and
+    /// Hi-Z (last frame's depth) must never hide one of them. The cube uses the winding of the app's
+    /// own cube, which mixes outward and inward faces.
+    #[test]
+    fn hiz_never_hides_patches_that_enter_the_view() {
+        let (Some(mut on), Some(mut off)) = (gpu(), gpu()) else { return };
+        let pos = vec![
+            vec3(-1.0, -1.0, -1.0), vec3(1.0, -1.0, -1.0), vec3(1.0, 1.0, -1.0), vec3(-1.0, 1.0, -1.0),
+            vec3(-1.0, -1.0, 1.0), vec3(1.0, -1.0, 1.0), vec3(1.0, 1.0, 1.0), vec3(-1.0, 1.0, 1.0),
+        ];
+        let quads = vec![[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [3, 2, 6, 7], [1, 2, 6, 5], [0, 3, 7, 4]];
+        let cage = Cage::from_quads(pos, quads).unwrap();
+        let (gon, goff) = (on.upload(&cage).unwrap(), off.upload(&cage).unwrap());
+        let (w, h) = (160u32, 120u32);
+        let covered = |f: &Frame| f.rgba.chunks(4).filter(|p| p[0] != f.rgba[0] || p[1] != f.rgba[1]).count();
+        for i in 0..60 {
+            let (az, dist) = (i as f32 * 0.19, 1.5 + 0.1 * (i % 5) as f32);
+            let eye = vec3(az.cos() * 0.8, az.sin() * 0.8, 0.6).normalize() * dist;
+            let fwd = (-eye).normalize();
+            let right = fwd.cross(Vec3::Z).normalize();
+            let up = right.cross(fwd);
+            let cam = PatchProjection::from_screen(eye, right, up, fwd, 140.0, [w as f32 * 0.5, h as f32 * 0.5], w as f32, h as f32, 0.01);
+            let p_on = PatchParams { occlusion: true, ..Default::default() };
+            let p_off = PatchParams { occlusion: false, ..p_on };
+            let (a, b) = (on.render_with(&gon, &cam, &p_on, w, h), off.render_with(&goff, &cam, &p_off, w, h));
+            let (ca, cb) = (covered(&a), covered(&b));
+            assert!(ca * 100 >= cb * 99, "frame {i}: Hi-Z hid geometry ({ca} px vs {cb} px)");
+        }
     }
 
     #[test]
