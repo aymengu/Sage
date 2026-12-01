@@ -247,9 +247,9 @@ impl Blender {
         }
         if self.help {
             let rows = [
-                ("G / R / S", "Grab / rotate / scale (X Y Z axis)"), ("Tab", "Toggle Edit Mode / next object"), ("A · Alt A", "Select all / none (edit)"),
+                ("G / R / S", "Grab / rotate / scale (X Y Z axis)"), ("Tab", "Toggle Edit Mode / next object"), ("A · Alt A", "Select all / none (edit)"), ("1 · 2 · 3", "Vertex / edge / face select (edit)"),
                 ("O", "Proportional editing (edit)"), ("X / Del", "Delete"), ("H · Alt H · Shift H", "Hide · unhide · hide unselected"),
-                ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera"), (". · Home", "Frame selected · reset view"),
+                ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera (1 3: not in edit)"), (". · Home", "Frame selected · reset view"),
                 ("Shift Z · Alt Z", "Wireframe · X-Ray"), ("Space · Shift Space", "Play · play reverse"), ("[ ]  ·  Up / Down", "Step 1 · jump 10 frames"),
                 ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"), ("E · I · Ctrl B · Ctrl R", "Extrude · inset · bevel · loop cut (edit)"),
                 ("Ctrl S / O / N", "Save / open / new"), ("F12", "Render image"), ("Ctrl PgUp / PgDn", "Switch workspace"), ("F1 · ?", "This window"),

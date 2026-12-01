@@ -27,7 +27,7 @@ impl Blender {
         self.modal = None;
         self.edit = m == 1;
         self.sculpt = m == 2;
-        self.say(["Object Mode", "Edit Mode - click vertices, G grab, A select all", "Sculpt Mode - X Draw, C Clay, S Smooth, G Grab"][m as usize]);
+        self.say(["Object Mode", "Edit Mode - 1 / 2 / 3 vertex / edge / face, G grab, A select all", "Sculpt Mode - X Draw, C Clay, S Smooth, G Grab"][m as usize]);
     }
 
     pub(crate) fn delete_sel(&mut self) {
@@ -157,6 +157,7 @@ impl Blender {
             Cmd::PatchSurface => self.toggle_patch_surface(),
             Cmd::PatchFast => self.toggle_patch_fast(),
             Cmd::TestWorld => self.load_test_world(),
+            Cmd::SelMode(i) => self.set_select_mode(match i { 0 => SelectMode::Vertex, 1 => SelectMode::Edge, _ => SelectMode::Face }),
         }
     }
 

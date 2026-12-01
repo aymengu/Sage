@@ -92,30 +92,106 @@ impl Blender {
                 best = Some((k, dd));
             }
         }
-        match best {
-            Some((k, _)) => {
-                if shift {
-                    self.evs[k] = !self.evs[k];
-                } else {
-                    self.evs = vec![false; self.cv.len()];
-                    self.evs[k] = true;
-                }
-            }
-            None => {
-                if !shift {
-                    self.evs = vec![false; self.cv.len()];
-                }
+        let mesh = self.edit_mesh();
+        // Shift adds to or removes from the selection; a plain click replaces it.
+        let base = if shift { self.pick_sel.clone() } else { Selection::none(self.cv.len()) };
+        match self.sel_mode {
+            SelectMode::Vertex => match best {
+                Some((k, _)) => self.pick_sel = base.toggle_vert(&mesh, k),
+                None => self.pick_sel = base,
+            },
+            SelectMode::Edge => match self.edge_at(&pr, pt) {
+                Some((a, b)) => self.pick_sel = base.toggle_edge(&mesh, a, b),
+                None => self.pick_sel = base,
+            },
+            SelectMode::Face => match self.face_at(&pr, pt) {
+                Some(f) => self.pick_sel = base.toggle_face(&mesh, f),
+                None => self.pick_sel = base,
+            },
+        }
+    }
+
+    /// The visible edge under the cursor.
+    fn edge_at(&self, pr: &Proj, pt: [f32; 2]) -> Option<(usize, usize)> {
+        let (_, edges) = self.edit_topo(pr);
+        let mut best: Option<((usize, usize), f32)> = None;
+        for (a, b) in edges {
+            let Some(l) = pr.line(self.cube_t(self.cv[a]), self.cube_t(self.cv[b])) else { continue };
+            let (d, e) = ([pt[0] - l[0], pt[1] - l[1]], [l[2] - l[0], l[3] - l[1]]);
+            let t = ((d[0] * e[0] + d[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-6)).clamp(0.0, 1.0);
+            let dist = (d[0] - e[0] * t).hypot(d[1] - e[1] * t);
+            if dist <= 7.0 && best.is_none_or(|x| dist < x.1) {
+                best = Some(((a, b), dist));
             }
         }
+        best.map(|x| x.0)
+    }
+
+    /// The faces that face the camera (all of them in X-ray), as vertex lists in world space.
+    pub(crate) fn front_faces(&self, pr: &Proj) -> Vec<(usize, Vec<V3>)> {
+        let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
+        let wn = self.world_normals(&verts);
+        let mut out = vec![];
+        for (i, f) in self.cf.iter().enumerate() {
+            let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
+            let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
+            let front = if pr.ortho { dot(wn[i], pr.b.ph) > 0.0 } else { dot(wn[i], sub(pr.e, cen)) > 0.0 };
+            if front || self.view.xray {
+                out.push((i, p));
+            }
+        }
+        out
+    }
+
+    /// The nearest visible face whose outline on screen contains the cursor. Faces reaching behind the
+    /// camera cannot be picked.
+    fn face_at(&self, pr: &Proj, pt: [f32; 2]) -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, p) in self.front_faces(pr) {
+            let q: Vec<V3> = p.iter().map(|v| pr.q(*v)).collect();
+            if !q.iter().all(|v| pr.ok(*v)) {
+                continue;
+            }
+            let s: Vec<[f32; 2]> = q.iter().map(|v| pr.s(*v)).collect();
+            let mut inside = false;
+            for k in 0..s.len() {
+                let (a, b) = (s[k], s[(k + 1) % s.len()]);
+                if (a[1] > pt[1]) != (b[1] > pt[1]) && pt[0] < a[0] + (pt[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                    inside = !inside;
+                }
+            }
+            let depth = q.iter().map(|v| v[2]).sum::<f32>() / q.len().max(1) as f32;
+            if inside && best.is_none_or(|x| depth < x.1) {
+                best = Some((i, depth));
+            }
+        }
+        best.map(|x| x.0)
+    }
+
+    /// 1 / 2 / 3 in Edit Mode: what a click picks.
+    pub(crate) fn set_select_mode(&mut self, mode: SelectMode) {
+        if !self.edit {
+            return self.say("Select modes work in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        self.sel_mode = mode;
+        self.pick_sel = self.pick_sel.to_mode(&self.edit_mesh(), mode);
+        self.say(match mode {
+            SelectMode::Vertex => "Vertex select",
+            SelectMode::Edge => "Edge select",
+            SelectMode::Face => "Face select",
+        });
     }
 
     // ── modal G / R / S ──
     pub(crate) fn modal_start(&mut self, mode: char) {
         let nm = match mode { 'g' => "Move", 'r' => "Rotate", _ => "Scale" };
         if self.edit {
-            let sel: Vec<usize> = (0..self.cv.len()).filter(|k| self.evs[*k]).collect();
+            let sel: Vec<usize> = (0..self.cv.len()).filter(|k| self.pick_sel.verts[*k]).collect();
             if sel.is_empty() {
-                self.say("Select a vertex first");
+                self.say("Select something first");
                 return;
             }
             self.push_undo();

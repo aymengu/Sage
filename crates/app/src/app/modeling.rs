@@ -5,13 +5,15 @@
 //! can go up and down freely, and Esc simply puts that mesh back.
 
 use crate::prelude::*;
-use forge_geometry::EditMesh;
+use forge_geometry::{EditMesh, Picked};
 
 /// What a running inset / bevel / loop-cut modal needs to rebuild its result.
 #[derive(Clone)]
 pub(crate) struct EditPre {
     pub(crate) mesh: EditMesh,
-    pub(crate) sel: Vec<bool>,
+    pub(crate) sel: Selection,
+    /// Select mode when the tool started (a loop cut in face mode drops to edge mode; Esc goes back).
+    pub(crate) sel_mode: SelectMode,
     /// 'i' inset, 'b' bevel, 'l' loop cut.
     pub(crate) kind: char,
     /// Loop cut: number of cuts.
@@ -23,21 +25,31 @@ pub(crate) struct EditPre {
 }
 
 impl Blender {
-    fn edit_mesh(&self) -> EditMesh {
+    pub(crate) fn edit_mesh(&self) -> EditMesh {
         EditMesh { pos: self.cv.clone(), faces: self.cf.clone(), creases: self.cc.clone() }
     }
 
-    fn put_edit_mesh(&mut self, m: EditMesh, sel: &[usize]) {
+    /// Takes an operation's result. `sel` are the vertices it wants selected; `faces` are faces that kept
+    /// their place (extrude, inset), which in edge and face mode say more precisely what stays selected.
+    fn put_edit_mesh(&mut self, m: EditMesh, sel: &[usize], faces: &BTreeSet<usize>) {
         let mut evs = vec![false; m.pos.len()];
         for v in sel {
             if let Some(e) = evs.get_mut(*v) {
                 *e = true;
             }
         }
+        self.pick_sel = if self.sel_mode != SelectMode::Vertex && !faces.is_empty() {
+            Selection::from_faces(&m, faces)
+        } else {
+            Selection::from_verts(&m, evs)
+        };
+        // Face mode cannot show a bare loop or edge (loop cut): drop to edge mode so the selection stays visible.
+        if self.sel_mode == SelectMode::Face && self.pick_sel.faces.is_empty() && !sel.is_empty() {
+            self.sel_mode = SelectMode::Edge;
+        }
         self.cv = m.pos;
         self.cf = m.faces;
         self.cc = m.creases;
-        self.evs = evs;
     }
 
     /// E: pulls the selected faces (or open-boundary edges) out as new geometry and starts a move,
@@ -47,7 +59,7 @@ impl Blender {
             return self.say("Extrude works in Edit Mode");
         }
         let mut m = self.edit_mesh();
-        let faces = m.selected_faces(&self.evs);
+        let faces = self.pick_sel.faces_in(&m);
         let mut n = [0.0_f32; 3];
         for f in &faces {
             let p: Vec<V3> = m.faces[*f].iter().map(|v| m.pos[*v]).collect();
@@ -56,11 +68,12 @@ impl Blender {
                 n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]);
             }
         }
-        match m.extrude(&self.evs) {
+        let kept = faces.iter().copied().collect();
+        match m.extrude(&self.pick_sel) {
             Err(e) => self.say(e),
             Ok(new) => {
                 self.push_undo();
-                self.put_edit_mesh(m, &new);
+                self.put_edit_mesh(m, &new, &kept);
                 self.modal_start('g');
                 let wn = rotv(n, self.rot);
                 let l = dot(wn, wn).sqrt();
@@ -83,8 +96,8 @@ impl Blender {
             return self.say("Modeling tools work in Edit Mode");
         }
         let mesh = self.edit_mesh();
-        let sel = self.evs.clone();
-        let edges = mesh.selected_edges(&sel);
+        let sel = self.pick_sel.clone();
+        let edges = sel.edges_in(&mesh);
         let unit = edges
             .iter()
             .map(|(a, b)| {
@@ -103,7 +116,7 @@ impl Blender {
             return self.say(e);
         }
         self.push_undo();
-        let chosen: Vec<usize> = (0..self.cv.len()).filter(|k| self.evs[*k]).collect();
+        let chosen: Vec<usize> = (0..self.cv.len()).filter(|k| self.pick_sel.verts[*k]).collect();
         self.modal = Some(Modal {
             obj: false,
             mode: kind,
@@ -115,7 +128,7 @@ impl Blender {
             scl: self.scl,
             cv: self.cv.clone(),
             sel: chosen,
-            pre: Some(Box::new(EditPre { mesh, sel, kind, n: 1, unit, status: String::new() })),
+            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.sel_mode, kind, n: 1, unit, status: String::new() })),
             undo_on_cancel: false,
         });
         self.edit_op_update();
@@ -142,14 +155,16 @@ impl Blender {
                 (work.loop_cut(&pre.sel, pre.n, f), s)
             }
         };
+        // Inset keeps the picked faces in place; the other tools select what they created.
+        let kept = if pre.kind == 'i' { pre.sel.faces.clone() } else { BTreeSet::new() };
         match res {
-            Ok(sel) => self.put_edit_mesh(work, &sel),
+            Ok(sel) => self.put_edit_mesh(work, &sel, &kept),
             Err(_) => {
                 let (mesh, sel) = (pre.mesh.clone(), pre.sel.clone());
                 self.cv = mesh.pos;
                 self.cf = mesh.faces;
                 self.cc = mesh.creases;
-                self.evs = sel;
+                self.pick_sel = sel;
             }
         }
         if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
@@ -171,6 +186,7 @@ impl Blender {
         self.cv = pre.mesh.pos.clone();
         self.cf = pre.mesh.faces.clone();
         self.cc = pre.mesh.creases.clone();
-        self.evs = pre.sel.clone();
+        self.pick_sel = pre.sel.clone();
+        self.sel_mode = pre.sel_mode;
     }
 }

@@ -19,7 +19,7 @@ impl Blender {
         self.hidden = s.hidden;
         self.deleted = s.deleted;
         self.sel = s.sel;
-        self.evs = vec![false; s.cv.len()];
+        self.pick_sel = Selection::none(s.cv.len());
         self.cv = s.cv;
         self.cf = s.cf;
         self.cc = s.cc;
@@ -67,7 +67,8 @@ impl Blender {
         self.redo.clear();
         self.sculpt = false;
         self.edit = false;
-        self.evs = vec![false; CV0.len()];
+        self.pick_sel = Selection::none(CV0.len());
+        self.sel_mode = SelectMode::Vertex;
         self.modal = None;
         self.cv = CV0.to_vec();
         self.cf = CF.iter().map(|f| f.to_vec()).collect();

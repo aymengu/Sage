@@ -160,13 +160,37 @@ impl Blender {
         let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
         let (vis, edges) = self.edit_topo(pr);
         let segs: Vec<[f32; 4]> = edges.iter().filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
+        // Face mode: selected faces are tinted, and every face gets a dot in its middle.
+        let mut face_dots = vec![];
+        if self.sel_mode == SelectMode::Face {
+            for (i, p) in self.front_faces(pr) {
+                let on = self.pick_sel.faces.contains(&i);
+                if on {
+                    if let Some(poly) = pr.poly(&p) {
+                        d.poly(&poly, ca(0xffa028, 0.28));
+                    }
+                }
+                let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
+                if let Some(s) = pr.pt(cen) {
+                    face_dots.push((s, on));
+                }
+            }
+        }
         d.lines(&segs, 1.0, c(0xf2f2f2));
+        let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.pick_sel.edges.contains(&((*a).min(*b), (*a).max(*b)))).filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
+        d.lines(&chosen, 2.0, c(0xffa028));
+        for (s, on) in face_dots {
+            d.circle(s, 2.2, c(if on { 0xffa028 } else { 0x101010 }));
+        }
+        if self.sel_mode != SelectMode::Vertex {
+            return;
+        }
         for k in 0..self.cv.len() {
             if !vis[k] {
                 continue;
             }
             if let Some(s) = pr.pt(verts[k]) {
-                if self.evs[k] {
+                if self.pick_sel.verts[k] {
                     d.circle(s, 4.2, c(0xffffff));
                     d.circle(s, 3.2, c(0xffa028));
                 } else {

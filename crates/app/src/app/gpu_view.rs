@@ -344,7 +344,7 @@ impl Blender {
         self.sel = Some(1);
         self.edit = false;
         self.modal = None;
-        self.evs = vec![false; cv.len()];
+        self.pick_sel = Selection::none(cv.len());
         self.cv = cv;
         self.cf = cf;
         self.cc = creases;
@@ -670,22 +670,12 @@ impl Blender {
         t
     }
 
-    /// Shift+E in Edit Mode: marks every edge between two selected vertices as fully sharp, or clears
+    /// Shift+E in Edit Mode: marks every selected edge as fully sharp, or clears
     /// them when they all already are. Undoable.
     pub(crate) fn toggle_crease(&mut self) {
-        let mut edges: Vec<(usize, usize)> = vec![];
-        for f in &self.cf {
-            for k in 0..f.len() {
-                let (a, b) = (f[k], f[(k + 1) % f.len()]);
-                if a != b && self.evs.get(a) == Some(&true) && self.evs.get(b) == Some(&true) {
-                    edges.push((a.min(b), a.max(b)));
-                }
-            }
-        }
-        edges.sort_unstable();
-        edges.dedup();
+        let edges: Vec<(usize, usize)> = self.pick_sel.edges.iter().copied().collect();
         if edges.is_empty() {
-            return self.say("Crease: select the vertices of at least one edge first");
+            return self.say("Crease: select at least one edge first");
         }
         let all_sharp = edges.iter().all(|e| self.cc.get(e).is_some_and(|w| *w >= 1.0));
         self.push_undo();

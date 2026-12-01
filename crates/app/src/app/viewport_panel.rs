@@ -53,7 +53,8 @@ impl Blender {
         let sn = self.sel.map(|i| NAMES[i]).unwrap_or("");
         d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);
         if self.edit {
-            d.text(ox, y + hh + 36.0, &format!("Vertices  {}/{}", self.evs.iter().filter(|b| **b).count(), self.cv.len()), 10.0, c(0xcccccc), 0);
+            let s = &self.pick_sel;
+            d.text(ox, y + hh + 36.0, &format!("Vertices  {}/{}    Edges  {}    Faces  {}/{}", s.vert_count(), self.cv.len(), s.edges.len(), s.faces.len(), self.cf.len()), 10.0, c(0xcccccc), 0);
         } else if self.sculpt {
             d.text(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
         }
@@ -149,6 +150,11 @@ impl Blender {
         d.chevron([hx + mw - 8.0, y + 12.0]);
         d.hit([hx, y + 4.0, mw, 16.0], Act::Menu(10, hx, y + 22.0));
         hx += mw + 6.0;
+        if self.edit {
+            for (i, (n, m)) in [("Vert", SelectMode::Vertex), ("Edge", SelectMode::Edge), ("Face", SelectMode::Face)].into_iter().enumerate() {
+                hx = self.hbtn(d, hx, y + 4.0, n, Act::Cmd(Cmd::SelMode(i as u8)), self.sel_mode == m);
+            }
+        }
         for (id, n) in [(11, "View"), (12, "Select"), (13, "Add"), (14, "Object")] {
             if hx > x + w - 260.0 {
                 break;
