@@ -145,7 +145,7 @@ impl Blender {
                 self.edit_click(area, p, m.shift);
             } else if self.sculpt {
                 if self.sculpt_ok() {
-                    self.push_undo();
+                    self.ed.checkpoint();
                     self.drag = Some(Drag::Sculpt);
                     self.sculpt_at(area, p, [0.0, 0.0]);
                 }
@@ -263,6 +263,9 @@ impl Blender {
                     self.snap_view(d);
                 }
             }
+        }
+        if matches!(self.drag, Some(Drag::Sculpt)) {
+            self.commit_edit("Sculpt", None);
         }
         self.drag = None;
     }

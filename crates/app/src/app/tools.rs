@@ -224,6 +224,15 @@ impl Blender {
 
     // ── modal G / R / S ──
     pub(crate) fn modal_start(&mut self, mode: char) {
+        if self.edit {
+            self.ed.checkpoint();
+        }
+        self.modal_begin(mode);
+    }
+
+    /// Starts the move / rotate / scale. Extrude calls this directly: it has already taken the
+    /// checkpoint, so Esc can throw away the extrusion and the move together.
+    pub(crate) fn modal_begin(&mut self, mode: char) {
         let nm = match mode { 'g' => "Move", 'r' => "Rotate", _ => "Scale" };
         if self.edit {
             let sel: Vec<usize> = (0..self.ed.mesh.pos.len()).filter(|k| self.ed.select.verts[*k]).collect();
@@ -231,8 +240,8 @@ impl Blender {
                 self.say("Select something first");
                 return;
             }
-            self.push_undo();
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel, pre: None, undo_on_cancel: false });
+            // No undo step yet: the mesh edit commits as one step when the move is confirmed.
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -243,7 +252,7 @@ impl Blender {
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, undo_on_cancel: false });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -340,28 +349,43 @@ impl Blender {
     }
 
     pub(crate) fn modal_end(&mut self, ok: bool) {
-        if let Some(m) = self.modal.take() {
-            if !ok && m.pre.is_some() {
-                self.undo.pop();
-                if let Some(p) = m.pre.as_deref() {
-                    self.edit_op_restore(p);
-                }
-                self.say("Cancelled");
-            } else if !ok {
-                self.undo.pop();
-                if m.obj {
-                    self.pos[m.i] = m.pos;
-                    self.rot = m.rot;
-                    self.scl = m.scl;
+        let Some(m) = self.modal.take() else { return };
+        if ok {
+            // An object move already has its undo step (pushed when it started); a mesh tool commits now.
+            if !m.obj {
+                let label = if m.back.is_some() {
+                    "Extrude"
                 } else {
-                    self.ed.mesh.pos = m.cv;
-                }
-                self.say("Cancelled");
-                if m.undo_on_cancel {
-                    self.undo_step();
-                }
+                    match m.mode {
+                        'g' => "Move",
+                        'r' => "Rotate",
+                        's' => "Scale",
+                        'i' => "Inset",
+                        'b' => "Bevel",
+                        _ => "Loop Cut",
+                    }
+                };
+                self.commit_edit(label, None);
             }
+            return;
         }
+        if m.obj {
+            self.tl.cancel_last();
+            self.pos[m.i] = m.pos;
+            self.rot = m.rot;
+            self.scl = m.scl;
+        } else if let Some(p) = m.pre.as_deref() {
+            self.edit_op_restore(p);
+        } else if let Some(b) = m.back {
+            // Extrude + move: the mesh and selection exactly as they were before the extrusion.
+            let (mesh, select, mode) = *b;
+            self.ed.mesh = mesh;
+            self.ed.select = select;
+            self.ed.mode = mode;
+        } else {
+            self.ed.mesh.pos = m.cv;
+        }
+        self.say("Cancelled");
     }
 
     // ── sculpt ──

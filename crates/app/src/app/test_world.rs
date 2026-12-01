@@ -63,8 +63,8 @@ impl Blender {
         let cf: Vec<Vec<usize>> = window_faces().iter().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
         // Loading again from inside the world keeps the camera from before the first load.
         let view_before = if self.world { self.wld.view_before.take() } else { Some(self.view.clone()) };
-        self.push_undo();
-        self.redo.clear();
+        let before = self.snapshot();
+        self.ed.checkpoint();
         self.pos[1] = [0.0; 3];
         self.rot = [0.0; 3];
         self.scl = [1.0; 3];
@@ -79,6 +79,9 @@ impl Blender {
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases.clear();
         self.world = true;
+        // The mesh and the world flag undo together. Walking only re-centres the working copy
+        // (see `world_step`): that is session state and is never committed.
+        self.commit_edit("Test world", Some(before));
         self.gpu.clear_for_world();
         // Start a little above the ground so the first thing you see is gravity.
         let ground = surface_height(&heights, 0.0, 0.0).unwrap_or(0.0);

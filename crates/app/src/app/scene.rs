@@ -1,6 +1,22 @@
-//! Scene snapshots, undo/redo and save/load (to be replaced by `forge_core::Project`).
+//! Scene state, the single undo timeline and save/load (the object state still goes through `Snap`
+//! until it moves into the `Project`, README What next 0b).
+//!
+//! **Undo has one timeline** (`Blender.tl`, `forge_core::Timeline`): a step is app state (`Snap`),
+//! a committed mesh edit in the `Project`, or both. Mesh tools change `ed.mesh` freely and call
+//! `commit_edit` once when they finish; object-level changes call `push_undo` before they change.
 
 use crate::prelude::*;
+
+/// The built-in cube as a one-object project, and the edit session opened on it.
+pub(crate) fn cube_project() -> (Project, EditSession) {
+    let cube = EditMesh { pos: CV0.to_vec(), faces: CF.iter().map(|f| f.to_vec()).collect(), creases: BTreeMap::new() };
+    let mesh = cube.to_mesh(None).expect("the built-in cube is a valid mesh");
+    let mut proj = Project::new();
+    let id: ObjectId = proj.add_mesh_object("Cube", mesh).expect("an empty project accepts the cube");
+    proj.clear_history();
+    let ed = EditSession::open(&proj, id).expect("the cube is a mesh object");
+    (proj, ed)
+}
 
 impl Blender {
     pub(crate) fn set_frame(&mut self, f: i32) {
@@ -9,7 +25,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.ed.mesh.pos.clone(), cf: self.ed.mesh.faces.clone(), cc: self.ed.mesh.creases.clone(), kf: self.kf.clone(), world: self.world, pick: self.ed.select.clone(), sel_mode: self.ed.mode }
+        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, kf: self.kf.clone(), world: self.world }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -25,31 +41,41 @@ impl Blender {
         self.hidden = s.hidden;
         self.deleted = s.deleted;
         self.sel = s.sel;
-        // The picked selection comes back with the mesh it was made on; one of another size is stale.
-        self.ed.select = if s.pick.verts.len() == s.cv.len() { s.pick } else { Selection::none(s.cv.len()) };
-        self.ed.mode = s.sel_mode;
-        self.ed.mesh.pos = s.cv;
-        self.ed.mesh.faces = s.cf;
-        self.ed.mesh.creases = s.cc;
         self.kf = s.kf;
         self.world = s.world;
     }
 
+    /// An undo step for a change of app state (object move, delete, keyframe ...): call it BEFORE the change.
     pub(crate) fn push_undo(&mut self) {
         let s = self.snapshot();
-        self.undo.push(s);
-        if self.undo.len() > 64 {
-            self.undo.remove(0);
+        self.tl.push(s);
+    }
+
+    /// Finishes a mesh tool: the working copy `ed.mesh` becomes ONE undo step in the project (nothing
+    /// changed: no step). `before` is the app state from before the action when the action changed
+    /// that too (loading the world, opening a scene); both then undo together.
+    pub(crate) fn commit_edit(&mut self, label: &str, before: Option<Snap>) {
+        if let Err(e) = self.tl.commit(&mut self.ed, &mut self.proj, label, before) {
+            self.say(format!("{label}: {e}"));
         }
-        self.redo.clear();
+    }
+
+    /// After undo / redo moved the project: leave edit mode when the edited object is gone.
+    fn follow_project(&mut self, moved: bool) {
+        if moved && !self.ed.exists(&self.proj) {
+            self.edit = false;
+            self.modal = None;
+        }
     }
 
     pub(crate) fn undo_step(&mut self) {
-        match self.undo.pop() {
-            Some(s) => {
-                let cur = self.snapshot();
-                self.redo.push(cur);
-                self.apply_snap(s);
+        let now = self.snapshot();
+        match self.tl.undo(&mut self.proj, &mut self.ed, move || now) {
+            Some(m) => {
+                if let Some(s) = m.restore {
+                    self.apply_snap(s);
+                }
+                self.follow_project(m.mesh);
                 self.say("Undo");
             }
             None => self.say("Nothing to undo"),
@@ -57,11 +83,13 @@ impl Blender {
     }
 
     pub(crate) fn redo_step(&mut self) {
-        match self.redo.pop() {
-            Some(s) => {
-                let cur = self.snapshot();
-                self.undo.push(cur);
-                self.apply_snap(s);
+        let now = self.snapshot();
+        match self.tl.redo(&mut self.proj, &mut self.ed, move || now) {
+            Some(m) => {
+                if let Some(s) = m.restore {
+                    self.apply_snap(s);
+                }
+                self.follow_project(m.mesh);
                 self.say("Redo");
             }
             None => self.say("Nothing to redo"),
@@ -71,16 +99,11 @@ impl Blender {
     pub(crate) fn reset_scene(&mut self) {
         self.ann.clear();
         self.meas.clear();
-        self.undo.clear();
-        self.redo.clear();
+        self.tl.clear();
+        (self.proj, self.ed) = cube_project();
         self.sculpt = false;
         self.edit = false;
-        self.ed.select = Selection::none(CV0.len());
-        self.ed.mode = SelectMode::Vertex;
         self.modal = None;
-        self.ed.mesh.pos = CV0.to_vec();
-        self.ed.mesh.faces = CF.iter().map(|f| f.to_vec()).collect();
-        self.ed.mesh.creases.clear();
         self.world = false;
         self.kf = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
         self.kf_frame = 0;
@@ -97,17 +120,24 @@ impl Blender {
     }
 
     pub(crate) fn save_scene(&mut self) {
-        self.saved = Some(self.snapshot());
+        self.saved = Some(Saved { snap: self.snapshot(), mesh: self.ed.mesh.clone(), select: self.ed.select.clone(), mode: self.ed.mode });
         self.say("Saved");
     }
 
+    /// Opening is one undo step (Ctrl Z returns to what you had), mesh included.
     pub(crate) fn open_scene(&mut self) {
         match self.saved.clone() {
             Some(s) => {
-                self.apply_snap(s);
+                let before = self.snapshot();
+                self.ed.checkpoint();
+                self.apply_snap(s.snap);
+                self.ed.mesh = s.mesh;
+                self.ed.select = s.select;
+                self.ed.mode = s.mode;
                 self.edit = false;
                 self.modal = None;
                 self.kf_frame = 0;
+                self.commit_edit("Open scene", Some(before));
                 self.say("Opened saved scene");
             }
             None => self.say("Nothing saved yet"),

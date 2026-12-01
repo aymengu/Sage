@@ -11,6 +11,7 @@ pub mod eval;
 pub mod ids;
 pub mod ops;
 pub mod project;
+pub mod timeline;
 
 pub use document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
 pub use edit::EditSession;
@@ -19,3 +20,4 @@ pub use forge_geometry as geometry;
 pub use ids::{MeshId, ObjectId};
 pub use ops::{Op, OpError};
 pub use project::Project;
+pub use timeline::{Moved, Timeline};
