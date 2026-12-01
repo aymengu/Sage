@@ -74,10 +74,10 @@ impl Blender {
         self.edit = false;
         self.sculpt = false;
         self.modal = None;
-        self.pick_sel = Selection::none(cv.len());
-        self.cv = cv;
-        self.cf = cf;
-        self.cc.clear();
+        self.ed.select = Selection::none(cv.len());
+        self.ed.mesh.pos = cv;
+        self.ed.mesh.faces = cf;
+        self.ed.mesh.creases.clear();
         self.world = true;
         self.gpu.clear_for_world();
         // Start a little above the ground so the first thing you see is gravity.
@@ -164,7 +164,7 @@ impl Blender {
             self.wld.walker.pos.x -= sx as f32 * WORLD_CELL;
             self.wld.walker.pos.y -= sy as f32 * WORLD_CELL;
             let (points, heights) = window_points(self.wld.origin);
-            self.cv = points.iter().map(|q| [q.x, q.y, q.z]).collect();
+            self.ed.mesh.pos = points.iter().map(|q| [q.x, q.y, q.z]).collect();
             self.wld.heights = heights;
         }
         self.sync_walk_view();

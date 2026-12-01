@@ -26,7 +26,7 @@ pub(crate) struct EditPre {
 
 impl Blender {
     pub(crate) fn edit_mesh(&self) -> EditMesh {
-        EditMesh { pos: self.cv.clone(), faces: self.cf.clone(), creases: self.cc.clone() }
+        EditMesh { pos: self.ed.mesh.pos.clone(), faces: self.ed.mesh.faces.clone(), creases: self.ed.mesh.creases.clone() }
     }
 
     /// Takes an operation's result. `sel` are the vertices it wants selected; `faces` are faces that kept
@@ -38,18 +38,18 @@ impl Blender {
                 *e = true;
             }
         }
-        self.pick_sel = if self.sel_mode != SelectMode::Vertex && !faces.is_empty() {
+        self.ed.select = if self.ed.mode != SelectMode::Vertex && !faces.is_empty() {
             Selection::from_faces(&m, faces)
         } else {
             Selection::from_verts(&m, evs)
         };
         // Face mode cannot show a bare loop or edge (loop cut): drop to edge mode so the selection stays visible.
-        if self.sel_mode == SelectMode::Face && self.pick_sel.faces.is_empty() && !sel.is_empty() {
-            self.sel_mode = SelectMode::Edge;
+        if self.ed.mode == SelectMode::Face && self.ed.select.faces.is_empty() && !sel.is_empty() {
+            self.ed.mode = SelectMode::Edge;
         }
-        self.cv = m.pos;
-        self.cf = m.faces;
-        self.cc = m.creases;
+        self.ed.mesh.pos = m.pos;
+        self.ed.mesh.faces = m.faces;
+        self.ed.mesh.creases = m.creases;
     }
 
     /// E: pulls the selected faces (or open-boundary edges) out as new geometry and starts a move,
@@ -59,7 +59,7 @@ impl Blender {
             return self.say("Extrude works in Edit Mode");
         }
         let mut m = self.edit_mesh();
-        let faces = self.pick_sel.faces_in(&m);
+        let faces = self.ed.select.faces_in(&m);
         let mut n = [0.0_f32; 3];
         for f in &faces {
             let p: Vec<V3> = m.faces[*f].iter().map(|v| m.pos[*v]).collect();
@@ -69,7 +69,7 @@ impl Blender {
             }
         }
         let kept = faces.iter().copied().collect();
-        match m.extrude(&self.pick_sel) {
+        match m.extrude(&self.ed.select) {
             Err(e) => self.say(e),
             Ok(new) => {
                 self.push_undo();
@@ -96,7 +96,7 @@ impl Blender {
             return self.say("Modeling tools work in Edit Mode");
         }
         let mesh = self.edit_mesh();
-        let sel = self.pick_sel.clone();
+        let sel = self.ed.select.clone();
         let edges = sel.edges_in(&mesh);
         let unit = edges
             .iter()
@@ -116,7 +116,7 @@ impl Blender {
             return self.say(e);
         }
         self.push_undo();
-        let chosen: Vec<usize> = (0..self.cv.len()).filter(|k| self.pick_sel.verts[*k]).collect();
+        let chosen: Vec<usize> = (0..self.ed.mesh.pos.len()).filter(|k| self.ed.select.verts[*k]).collect();
         self.modal = Some(Modal {
             obj: false,
             mode: kind,
@@ -126,9 +126,9 @@ impl Blender {
             pos: self.pos[1],
             rot: self.rot,
             scl: self.scl,
-            cv: self.cv.clone(),
+            cv: self.ed.mesh.pos.clone(),
             sel: chosen,
-            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.sel_mode, kind, n: 1, unit, status: String::new() })),
+            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new() })),
             undo_on_cancel: false,
         });
         self.edit_op_update();
@@ -161,10 +161,10 @@ impl Blender {
             Ok(sel) => self.put_edit_mesh(work, &sel, &kept),
             Err(_) => {
                 let (mesh, sel) = (pre.mesh.clone(), pre.sel.clone());
-                self.cv = mesh.pos;
-                self.cf = mesh.faces;
-                self.cc = mesh.creases;
-                self.pick_sel = sel;
+                self.ed.mesh.pos = mesh.pos;
+                self.ed.mesh.faces = mesh.faces;
+                self.ed.mesh.creases = mesh.creases;
+                self.ed.select = sel;
             }
         }
         if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
@@ -183,10 +183,10 @@ impl Blender {
 
     /// Esc during an inset / bevel / loop cut: the mesh goes back exactly as it was.
     pub(crate) fn edit_op_restore(&mut self, pre: &EditPre) {
-        self.cv = pre.mesh.pos.clone();
-        self.cf = pre.mesh.faces.clone();
-        self.cc = pre.mesh.creases.clone();
-        self.pick_sel = pre.sel.clone();
-        self.sel_mode = pre.sel_mode;
+        self.ed.mesh.pos = pre.mesh.pos.clone();
+        self.ed.mesh.faces = pre.mesh.faces.clone();
+        self.ed.mesh.creases = pre.mesh.creases.clone();
+        self.ed.select = pre.sel.clone();
+        self.ed.mode = pre.sel_mode;
     }
 }

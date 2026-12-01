@@ -116,11 +116,11 @@ impl Blender {
         if self.world && v.shading != 0 && !self.editing() {
             return;
         }
-        let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let sel = self.sel == Some(1);
         let wn = self.world_normals(&verts);
         let mut faces: Vec<(usize, f32)> = vec![];
-        for (i, f) in self.cf.iter().enumerate() {
+        for (i, f) in self.ed.mesh.faces.iter().enumerate() {
             let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
             let n = wn[i];
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
@@ -134,7 +134,7 @@ impl Blender {
         let mut seen = HashSet::new();
         let mut edges = vec![];
         for (i, _) in &faces {
-            let f = &self.cf[*i];
+            let f = &self.ed.mesh.faces[*i];
             for j in 0..f.len() {
                 let (a, b) = (f[j], f[(j + 1) % f.len()]);
                 if seen.insert((a.min(b), a.max(b))) {
@@ -158,14 +158,14 @@ impl Blender {
         if !self.editing() {
             return;
         }
-        let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let (vis, edges) = self.edit_topo(pr);
         let segs: Vec<[f32; 4]> = edges.iter().filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
         // Face mode: selected faces are tinted, and every face gets a dot in its middle.
         let mut face_dots = vec![];
-        if self.sel_mode == SelectMode::Face {
+        if self.ed.mode == SelectMode::Face {
             for (i, p) in self.front_faces(pr) {
-                let on = self.pick_sel.faces.contains(&i);
+                let on = self.ed.select.faces.contains(&i);
                 if on {
                     if let Some(poly) = pr.poly(&p) {
                         d.poly(&poly, ca(0xffa028, 0.28));
@@ -178,20 +178,20 @@ impl Blender {
             }
         }
         d.lines(&segs, 1.0, c(0xf2f2f2));
-        let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.pick_sel.edges.contains(&((*a).min(*b), (*a).max(*b)))).filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
+        let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.ed.select.edges.contains(&((*a).min(*b), (*a).max(*b)))).filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
         d.lines(&chosen, 2.0, c(0xffa028));
         for (s, on) in face_dots {
             d.circle(s, 2.2, c(if on { 0xffa028 } else { 0x101010 }));
         }
-        if self.sel_mode != SelectMode::Vertex {
+        if self.ed.mode != SelectMode::Vertex {
             return;
         }
-        for k in 0..self.cv.len() {
+        for k in 0..self.ed.mesh.pos.len() {
             if !vis[k] {
                 continue;
             }
             if let Some(s) = pr.pt(verts[k]) {
-                if self.pick_sel.verts[k] {
+                if self.ed.select.verts[k] {
                     d.circle(s, 4.2, c(0xffffff));
                     d.circle(s, 3.2, c(0xffa028));
                 } else {

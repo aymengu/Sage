@@ -12,7 +12,7 @@ impl Blender {
             }
         };
         if self.visible(1) {
-            let qs: Vec<V3> = self.cv.iter().map(|v| pr.q(self.cube_t(*v))).collect();
+            let qs: Vec<V3> = self.ed.mesh.pos.iter().map(|v| pr.q(self.cube_t(*v))).collect();
             if qs.iter().all(|q| pr.ok(*q)) {
                 let sp: Vec<[f32; 2]> = qs.iter().map(|q| pr.s(*q)).collect();
                 let (x0, x1) = (sp.iter().map(|a| a[0]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[0]).fold(f32::MIN, f32::max));
@@ -51,12 +51,12 @@ impl Blender {
 
     // ── edit mode ──
     pub(crate) fn edit_topo(&self, pr: &Proj) -> (Vec<bool>, Vec<(usize, usize)>) {
-        let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
-        let mut vis = vec![false; self.cv.len()];
+        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+        let mut vis = vec![false; self.ed.mesh.pos.len()];
         let wn = self.world_normals(&verts);
         let mut seen = HashSet::new();
         let mut edges = vec![];
-        for (i, f) in self.cf.iter().enumerate() {
+        for (i, f) in self.ed.mesh.faces.iter().enumerate() {
             let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
             let n = wn[i];
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
@@ -78,11 +78,11 @@ impl Blender {
         let pr = self.proj(r);
         let (vis, _) = self.edit_topo(&pr);
         let mut best: Option<(usize, f32)> = None;
-        for k in 0..self.cv.len() {
+        for k in 0..self.ed.mesh.pos.len() {
             if !vis[k] {
                 continue;
             }
-            let q = pr.q(self.cube_t(self.cv[k]));
+            let q = pr.q(self.cube_t(self.ed.mesh.pos[k]));
             if !pr.ok(q) {
                 continue;
             }
@@ -94,19 +94,19 @@ impl Blender {
         }
         let mesh = self.edit_mesh();
         // Shift adds to or removes from the selection; a plain click replaces it.
-        let base = if shift { self.pick_sel.clone() } else { Selection::none(self.cv.len()) };
-        match self.sel_mode {
+        let base = if shift { self.ed.select.clone() } else { Selection::none(self.ed.mesh.pos.len()) };
+        match self.ed.mode {
             SelectMode::Vertex => match best {
-                Some((k, _)) => self.pick_sel = base.toggle_vert(&mesh, k),
-                None => self.pick_sel = base,
+                Some((k, _)) => self.ed.select = base.toggle_vert(&mesh, k),
+                None => self.ed.select = base,
             },
             SelectMode::Edge => match self.edge_at(&pr, pt) {
-                Some((a, b)) => self.pick_sel = base.toggle_edge(&mesh, a, b),
-                None => self.pick_sel = base,
+                Some((a, b)) => self.ed.select = base.toggle_edge(&mesh, a, b),
+                None => self.ed.select = base,
             },
             SelectMode::Face => match self.face_at(&pr, pt) {
-                Some(f) => self.pick_sel = base.toggle_face(&mesh, f),
-                None => self.pick_sel = base,
+                Some(f) => self.ed.select = base.toggle_face(&mesh, f),
+                None => self.ed.select = base,
             },
         }
     }
@@ -116,7 +116,7 @@ impl Blender {
         let (_, edges) = self.edit_topo(pr);
         let mut best: Option<((usize, usize), f32)> = None;
         for (a, b) in edges {
-            let Some(l) = pr.line(self.cube_t(self.cv[a]), self.cube_t(self.cv[b])) else { continue };
+            let Some(l) = pr.line(self.cube_t(self.ed.mesh.pos[a]), self.cube_t(self.ed.mesh.pos[b])) else { continue };
             let (d, e) = ([pt[0] - l[0], pt[1] - l[1]], [l[2] - l[0], l[3] - l[1]]);
             let t = ((d[0] * e[0] + d[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-6)).clamp(0.0, 1.0);
             let dist = (d[0] - e[0] * t).hypot(d[1] - e[1] * t);
@@ -129,10 +129,10 @@ impl Blender {
 
     /// The faces that face the camera (all of them in X-ray), as vertex lists in world space.
     pub(crate) fn front_faces(&self, pr: &Proj) -> Vec<(usize, Vec<V3>)> {
-        let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let wn = self.world_normals(&verts);
         let mut out = vec![];
-        for (i, f) in self.cf.iter().enumerate() {
+        for (i, f) in self.ed.mesh.faces.iter().enumerate() {
             let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
             let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
             let front = if pr.ortho { dot(wn[i], pr.b.ph) > 0.0 } else { dot(wn[i], sub(pr.e, cen)) > 0.0 };
@@ -176,8 +176,8 @@ impl Blender {
         if self.modal.is_some() {
             return;
         }
-        self.sel_mode = mode;
-        self.pick_sel = self.pick_sel.to_mode(&self.edit_mesh(), mode);
+        self.ed.mode = mode;
+        self.ed.select = self.ed.select.to_mode(&self.edit_mesh(), mode);
         self.say(match mode {
             SelectMode::Vertex => "Vertex select",
             SelectMode::Edge => "Edge select",
@@ -193,16 +193,16 @@ impl Blender {
         if self.modal.is_some() {
             return;
         }
-        if self.sel_mode == SelectMode::Face {
+        if self.ed.mode == SelectMode::Face {
             return self.say("Loop select needs edge or vertex select (1 / 2)");
         }
-        if self.pick_sel.edges.is_empty() {
+        if self.ed.select.edges.is_empty() {
             return self.say("Select an edge first");
         }
-        let loops = self.pick_sel.edge_loops(&self.edit_mesh());
+        let loops = self.ed.select.edge_loops(&self.edit_mesh());
         let n = loops.edges.len();
-        self.pick_sel = loops;
-        self.sel_mode = SelectMode::Edge;
+        self.ed.select = loops;
+        self.ed.mode = SelectMode::Edge;
         self.say(&format!("Edge loop: {n} edges"));
     }
 
@@ -214,11 +214,11 @@ impl Blender {
         if self.modal.is_some() {
             return;
         }
-        if self.pick_sel.vert_count() == 0 {
+        if self.ed.select.vert_count() == 0 {
             return self.say("Select something first");
         }
         let mesh = self.edit_mesh();
-        self.pick_sel = self.pick_sel.select_linked(&mesh).to_mode(&mesh, self.sel_mode);
+        self.ed.select = self.ed.select.select_linked(&mesh).to_mode(&mesh, self.ed.mode);
         self.say("Selected linked");
     }
 
@@ -226,13 +226,13 @@ impl Blender {
     pub(crate) fn modal_start(&mut self, mode: char) {
         let nm = match mode { 'g' => "Move", 'r' => "Rotate", _ => "Scale" };
         if self.edit {
-            let sel: Vec<usize> = (0..self.cv.len()).filter(|k| self.pick_sel.verts[*k]).collect();
+            let sel: Vec<usize> = (0..self.ed.mesh.pos.len()).filter(|k| self.ed.select.verts[*k]).collect();
             if sel.is_empty() {
                 self.say("Select something first");
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel, pre: None, undo_on_cancel: false });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel, pre: None, undo_on_cancel: false });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -243,7 +243,7 @@ impl Blender {
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel: vec![], pre: None, undo_on_cancel: false });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, undo_on_cancel: false });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -278,11 +278,11 @@ impl Blender {
                 let l0 = rotinv(w, self.rot);
                 let l = [l0[0] / self.scl[0], l0[1] / self.scl[1], l0[2] / self.scl[2]];
                 for k2 in &m.sel {
-                    self.cv[*k2] = add(m.cv[*k2], l);
+                    self.ed.mesh.pos[*k2] = add(m.cv[*k2], l);
                 }
                 if self.gv("prop_on", 0.0) > 0.5 {
                     let rad = self.gv("prop_r", 1.5).max(0.05);
-                    for k2 in 0..self.cv.len() {
+                    for k2 in 0..self.ed.mesh.pos.len() {
                         if m.sel.contains(&k2) {
                             continue;
                         }
@@ -291,7 +291,7 @@ impl Blender {
                             dot(e, e).sqrt()
                         }).fold(f32::MAX, f32::min);
                         let tt = (1.0 - dmin / rad).clamp(0.0, 1.0);
-                        self.cv[k2] = add(m.cv[k2], mul(l, tt * tt * (3.0 - 2.0 * tt)));
+                        self.ed.mesh.pos[k2] = add(m.cv[k2], mul(l, tt * tt * (3.0 - 2.0 * tt)));
                     }
                 }
             }
@@ -334,7 +334,7 @@ impl Blender {
                     rv[if m.ax >= 0 { m.ax as usize } else { 2 }] = t * 0.01;
                     rotv(o, rv)
                 };
-                self.cv[*s] = add(cen, nv);
+                self.ed.mesh.pos[*s] = add(cen, nv);
             }
         }
     }
@@ -354,7 +354,7 @@ impl Blender {
                     self.rot = m.rot;
                     self.scl = m.scl;
                 } else {
-                    self.cv = m.cv;
+                    self.ed.mesh.pos = m.cv;
                 }
                 self.say("Cancelled");
                 if m.undo_on_cancel {
@@ -371,13 +371,13 @@ impl Blender {
         let k = (self.gv("brush_str", 0.5) * 4.0 * 0.03).min(0.4);
         let sg = if self.gv("dir", 0.0) > 0.5 { -1.0_f32 } else { 1.0 };
         let mut cen = [0.0_f32; 3];
-        for v in &self.cv {
+        for v in &self.ed.mesh.pos {
             cen = add(cen, *v);
         }
-        cen = mul(cen, 1.0 / self.cv.len().max(1) as f32);
-        let mut nv = self.cv.clone();
-        for i in 0..self.cv.len() {
-            let q = pr.q(self.cube_t(self.cv[i]));
+        cen = mul(cen, 1.0 / self.ed.mesh.pos.len().max(1) as f32);
+        let mut nv = self.ed.mesh.pos.clone();
+        for i in 0..self.ed.mesh.pos.len() {
+            let q = pr.q(self.cube_t(self.ed.mesh.pos[i]));
             if !pr.ok(q) {
                 continue;
             }
@@ -388,29 +388,29 @@ impl Blender {
             }
             let t = 1.0 - dd / rad;
             let f = t * t * (3.0 - 2.0 * t);
-            let o = sub(self.cv[i], cen);
+            let o = sub(self.ed.mesh.pos[i], cen);
             let l = dot(o, o).sqrt().max(1e-4);
             match self.brush {
                 0 | 1 | 8 => {
                     if sg < 0.0 && l < 0.3 {
                         continue;
                     }
-                    nv[i] = add(self.cv[i], mul(o, f * k * sg * 1.5 / l));
+                    nv[i] = add(self.ed.mesh.pos[i], mul(o, f * k * sg * 1.5 / l));
                 }
-                3 => nv[i] = add(self.cv[i], mul(sub(cen, self.cv[i]), (f * k * 2.0).min(1.0))),
+                3 => nv[i] = add(self.ed.mesh.pos[i], mul(sub(cen, self.ed.mesh.pos[i]), (f * k * 2.0).min(1.0))),
                 2 | 6 => {
                     let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
                     let kk = depth / pr.fp;
                     let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
                     let l0 = rotinv(w, self.rot);
                     let lv = [l0[0] / self.scl[0], l0[1] / self.scl[1], l0[2] / self.scl[2]];
-                    nv[i] = add(self.cv[i], mul(lv, f));
+                    nv[i] = add(self.ed.mesh.pos[i], mul(lv, f));
                 }
                 _ => {}
             }
             nv[i] = nv[i].map(|x| x.clamp(-4.0, 4.0));
         }
-        self.cv = nv;
+        self.ed.mesh.pos = nv;
     }
 
     // ── gizmo ──

@@ -9,7 +9,8 @@ pub(crate) use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 pub(crate) use std::collections::{BTreeMap, BTreeSet, HashSet};
-pub(crate) use forge_geometry::{SelectMode, Selection};
+pub(crate) use forge_core::EditSession;
+pub(crate) use forge_geometry::{EditMesh, SelectMode, Selection};
 pub(crate) use std::f32::consts::{PI, TAU};
 pub(crate) use std::time::Instant;
 

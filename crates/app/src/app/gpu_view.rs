@@ -344,10 +344,10 @@ impl Blender {
         self.sel = Some(1);
         self.edit = false;
         self.modal = None;
-        self.pick_sel = Selection::none(cv.len());
-        self.cv = cv;
-        self.cf = cf;
-        self.cc = creases;
+        self.ed.select = Selection::none(cv.len());
+        self.ed.mesh.pos = cv;
+        self.ed.mesh.faces = cf;
+        self.ed.mesh.creases = creases;
         self.world = false;
         self.gpu.imported = None;
         self.gpu.imp_gpu = None;
@@ -397,7 +397,7 @@ impl Blender {
 
     /// Starts the exact limit-patch fit of the current cage on a worker thread.
     fn start_exact_fit(&mut self, gk: &[u32], world: &[Vec3]) {
-        let Some(cage) = make_cage(&self.cf, world, &self.cc, 100, false) else {
+        let Some(cage) = make_cage(&self.ed.mesh.faces, world, &self.ed.mesh.creases, 100, false) else {
             self.gpu.patch_exact_done = true;
             return;
         };
@@ -448,7 +448,7 @@ impl Blender {
             near: NR,
             far: 1000.0,
         };
-        let world: Vec<Vec3> = if cube_vis { self.cv.iter().map(|q| v3(self.cube_t(*q))).collect() } else { vec![] };
+        let world: Vec<Vec3> = if cube_vis { self.ed.mesh.pos.iter().map(|q| v3(self.cube_t(*q))).collect() } else { vec![] };
 
         // Look: the same brightness ranges as the CPU shading modes, plus a mild hemisphere
         // term so faces turned away from the light stay readable.
@@ -478,12 +478,12 @@ impl Blender {
         for p in &world {
             gk.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
         }
-        for ((a, b), w) in &self.cc {
+        for ((a, b), w) in &self.ed.mesh.creases {
             gk.extend([*a as u32, *b as u32, w.to_bits()]);
         }
         // Topology changes (extrude, inset, bevel, loop cut) rebuild the cage even when no corner moved.
         let mut topo: u32 = 0x811c_9dc5;
-        for f in &self.cf {
+        for f in &self.ed.mesh.faces {
             for v in f {
                 topo = (topo ^ *v as u32).wrapping_mul(16_777_619);
             }
@@ -533,7 +533,7 @@ impl Blender {
                 self.gpu.patch_edit_at = Instant::now();
             }
             // A cage that is changing while one is already shown (dragging in Edit Mode) gets the quick preview.
-            let live = geometry_changed && self.gpu.patch_fast && (self.gpu.patch_gpu.is_some() || self.cf.len() > PREVIEW_FIRST_FACES);
+            let live = geometry_changed && self.gpu.patch_fast && (self.gpu.patch_gpu.is_some() || self.ed.mesh.faces.len() > PREVIEW_FIRST_FACES);
             let rebuild = geometry_changed;
             let Some(patch) = self.gpu.patch.as_mut() else { return };
             if rebuild {
@@ -542,7 +542,7 @@ impl Blender {
                 // normal jumps across patch edges stay under about half a degree.
                 // The quick preview skips that refinement and the exact limit-patch fit, which is what made dragging slow.
                 // In the Test world the preview cage sits on the limit points, so it already lies on the exact surface.
-                let cage = make_cage(&self.cf, &world, &self.cc, if live { 24 } else { 100 }, live && self.world);
+                let cage = make_cage(&self.ed.mesh.faces, &world, &self.ed.mesh.creases, if live { 24 } else { 100 }, live && self.world);
                 let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
                 let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
                 match up {
@@ -618,7 +618,7 @@ impl Blender {
 
         // Upload only what changed: the tiny cube whenever it moves, the import once.
         if !world.is_empty() && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
-            let polys: Vec<Vec<u32>> = self.cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
+            let polys: Vec<Vec<u32>> = self.ed.mesh.faces.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
             let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
             if let Ok(m) = Mesh::from_polygons(world, &refs) {
                 self.gpu.cube_gpu = Some((gk, renderer.upload(&m)));
@@ -659,7 +659,7 @@ impl Blender {
 impl Blender {
     /// Polygon counts for the viewport stats, written short (`1.5 million`, `3 trillion`).
     pub(crate) fn polygon_stats(&self) -> String {
-        let cage = if self.visible(1) { self.cf.len() } else { 0 };
+        let cage = if self.visible(1) { self.ed.mesh.faces.len() } else { 0 };
         let imported = self.gpu.imported.as_ref().map(|i| i.mesh.face_count()).unwrap_or(0);
         let mut t = format!("Polygons  {}", short_count((cage + imported) as f64));
         if self.gpu.patch_on {
@@ -673,17 +673,17 @@ impl Blender {
     /// Shift+E in Edit Mode: marks every selected edge as fully sharp, or clears
     /// them when they all already are. Undoable.
     pub(crate) fn toggle_crease(&mut self) {
-        let edges: Vec<(usize, usize)> = self.pick_sel.edges.iter().copied().collect();
+        let edges: Vec<(usize, usize)> = self.ed.select.edges.iter().copied().collect();
         if edges.is_empty() {
             return self.say("Crease: select at least one edge first");
         }
-        let all_sharp = edges.iter().all(|e| self.cc.get(e).is_some_and(|w| *w >= 1.0));
+        let all_sharp = edges.iter().all(|e| self.ed.mesh.creases.get(e).is_some_and(|w| *w >= 1.0));
         self.push_undo();
         for e in &edges {
             if all_sharp {
-                self.cc.remove(e);
+                self.ed.mesh.creases.remove(e);
             } else {
-                self.cc.insert(*e, 1.0);
+                self.ed.mesh.creases.insert(*e, 1.0);
             }
         }
         self.gpu.drop_frame();
