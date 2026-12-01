@@ -15,7 +15,7 @@
 //! state is in the document (README, What next 0b) `snap` disappears and this is just the project.
 
 use crate::edit::EditSession;
-use crate::ops::OpError;
+use crate::ops::{Op, OpError};
 use crate::project::Project;
 
 struct Step<S> {
@@ -24,7 +24,8 @@ struct Step<S> {
 }
 
 /// What an undo or redo asks the caller to do: put `restore` back (when the step recorded app state).
-/// The edit session has already followed the document (`mesh` says whether it did); check
+/// The edit session has already followed the document (`mesh` says whether the step changed the
+/// document: a mesh edit or an object op, see [`Timeline::execute`]); check
 /// [`EditSession::exists`] afterwards.
 pub struct Moved<S> {
     pub restore: Option<S>,
@@ -78,6 +79,19 @@ impl<S> Timeline<S> {
                 Err(e)
             }
         }
+    }
+
+    /// Run a document op (move, hide, delete, add, select: anything in [`crate::ops`], or a `Batch`
+    /// of them) as ONE step on this timeline, in order with the mesh edits and app-state steps.
+    /// `before` is the app state from before the action when it changed that too. An op the document
+    /// refuses records nothing (the document is left as it was, see `Batch`) and the error is
+    /// returned. The step counts as a document step: undo / redo pop `project`'s history for it and
+    /// the edit session follows (check [`EditSession::exists`] afterwards: the op may have deleted
+    /// the edited object).
+    pub fn execute(&mut self, project: &mut Project, label: &str, op: Box<dyn Op>, before: Option<S>) -> Result<(), OpError> {
+        project.execute_boxed(label, op)?;
+        self.push_step(before, true);
+        Ok(())
     }
 
     /// Drop the newest step without undoing it (the action it announced was cancelled and the caller

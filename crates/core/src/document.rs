@@ -1,6 +1,6 @@
 use crate::ids::{MeshId, ObjectId};
 use forge_geometry::Mesh;
-use forge_geometry::glam::{Mat4, Quat, Vec3};
+use forge_geometry::glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,6 +33,25 @@ impl Transform {
 
     pub fn matrix(&self) -> Mat4 {
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+    }
+
+    /// Blender-style XYZ Euler angles in radians: rotate about X first, then Y, then Z (the matrix
+    /// is `Rz * Ry * Rx`). This is the convention of the app's `rotv`, so a prototype `rot: [f32; 3]`
+    /// converts without changing what is drawn.
+    pub fn rotation_from_euler_xyz(euler: Vec3) -> Quat {
+        Quat::from_euler(EulerRot::ZYX, euler.z, euler.y, euler.x)
+    }
+
+    /// The Euler angles (radians, XYZ order as above) of `rotation`. Angles are not unique: this
+    /// returns one set that gives the same rotation (round-trip through the quaternion, not the angles).
+    pub fn euler_xyz(&self) -> Vec3 {
+        let (z, y, x) = self.rotation.to_euler(EulerRot::ZYX);
+        Vec3::new(x, y, z)
+    }
+
+    /// A transform from the three parts the prototype keeps apart (position, Euler rotation, scale).
+    pub fn from_trs_euler(translation: Vec3, euler: Vec3, scale: Vec3) -> Self {
+        Self { translation, rotation: Self::rotation_from_euler_xyz(euler), scale }
     }
 }
 
