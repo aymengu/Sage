@@ -251,7 +251,7 @@ impl Blender {
                 ("O", "Proportional editing (edit)"), ("X / Del", "Delete"), ("H · Alt H · Shift H", "Hide · unhide · hide unselected"),
                 ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera"), (". · Home", "Frame selected · reset view"),
                 ("Shift Z · Alt Z", "Wireframe · X-Ray"), ("Space · Shift Space", "Play · play reverse"), ("[ ]  ·  Up / Down", "Step 1 · jump 10 frames"),
-                ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"),
+                ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"),
                 ("Ctrl S / O / N", "Save / open / new"), ("F12", "Render image"), ("Ctrl PgUp / PgDn", "Switch workspace"), ("F1 · ?", "This window"),
                 ("MMB / Alt+LMB", "Orbit (Shift pan, Ctrl zoom)"), ("Wheel", "Zoom (Ctrl/Shift pan, Alt scrub)"),
             ];

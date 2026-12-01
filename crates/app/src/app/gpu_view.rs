@@ -272,6 +272,7 @@ impl Blender {
         let ctr = (lo + hi) * 0.5;
         let cv: Vec<V3> = imp.mesh.positions().iter().map(|p| [p.x - ctr.x, p.y - ctr.y, p.z - ctr.z]).collect();
         let cf: Vec<Vec<usize>> = imp.mesh.iter_faces().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
+        let creases: BTreeMap<(usize, usize), f32> = imp.mesh.creases().iter().map(|((a, b), w)| ((*a as usize, *b as usize), *w)).collect();
         let name = imp.name.clone();
         self.push_undo();
         self.redo.clear();
@@ -286,6 +287,7 @@ impl Blender {
         self.evs = vec![false; cv.len()];
         self.cv = cv;
         self.cf = cf;
+        self.cc = creases;
         self.gpu.imported = None;
         self.gpu.imp_gpu = None;
         self.gpu.drop_frame();
@@ -369,6 +371,9 @@ impl Blender {
         for p in &world {
             gk.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
         }
+        for ((a, b), w) in &self.cc {
+            gk.extend([*a as u32, *b as u32, w.to_bits()]);
+        }
         let use_patch = self.gpu.patch_on
             && self.gpu.patch.is_some()
             && cube_vis
@@ -399,7 +404,7 @@ impl Blender {
                 // A tiny cage (a cube is 6 quads) is refined first: the limit surface is the same, but each
                 // bicubic patch then covers less of the singular corner area, so the fit is closer and the
                 // normal jumps across patch edges stay under about half a degree.
-                let cage = Mesh::from_polygons(world.clone(), &refs).ok().and_then(|m| Cage::from_mesh(&m).ok()).and_then(|c| c.refine_to(100).ok());
+                let cage = Mesh::from_polygons(world.clone(), &refs).ok().map(|m| with_creases(m, &self.cc)).and_then(|m| Cage::from_mesh(&m).ok()).and_then(|c| c.refine_to(100).ok());
                 match cage.and_then(|c| patch.upload(&c).ok()) {
                     Some(g) => self.gpu.patch_gpu = Some((gk, g)),
                     None => {
@@ -486,4 +491,46 @@ impl Blender {
         }
         self.gpu.key = k;
     }
+}
+
+impl Blender {
+    /// Shift+E in Edit Mode: marks every edge between two selected vertices as fully sharp, or clears
+    /// them when they all already are. Undoable.
+    pub(crate) fn toggle_crease(&mut self) {
+        let mut edges: Vec<(usize, usize)> = vec![];
+        for f in &self.cf {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                if a != b && self.evs.get(a) == Some(&true) && self.evs.get(b) == Some(&true) {
+                    edges.push((a.min(b), a.max(b)));
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        if edges.is_empty() {
+            return self.say("Crease: select the vertices of at least one edge first");
+        }
+        let all_sharp = edges.iter().all(|e| self.cc.get(e).is_some_and(|w| *w >= 1.0));
+        self.push_undo();
+        for e in &edges {
+            if all_sharp {
+                self.cc.remove(e);
+            } else {
+                self.cc.insert(*e, 1.0);
+            }
+        }
+        self.gpu.drop_frame();
+        let n = edges.len();
+        self.say(if all_sharp { format!("Crease cleared on {n} edge(s)") } else { format!("Crease set on {n} edge(s)") });
+    }
+}
+
+/// Copies an object's creases onto a freshly built mesh (the mesh is rebuilt from the display-list
+/// faces, which carry no crease data of their own).
+fn with_creases(mut m: Mesh, cc: &BTreeMap<(usize, usize), f32>) -> Mesh {
+    for ((a, b), w) in cc {
+        m.set_crease(*a as u32, *b as u32, *w);
+    }
+    m
 }

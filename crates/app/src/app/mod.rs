@@ -28,6 +28,8 @@ pub(crate) struct Snap {
     pub(crate) sel: Option<usize>,
     pub(crate) cv: Vec<V3>,
     pub(crate) cf: Vec<Vec<usize>>,
+    /// Edge creases, keyed by (low, high) vertex index; Blender's 0..=1 values.
+    pub(crate) cc: BTreeMap<(usize, usize), f32>,
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
 }
 #[derive(Clone)]
@@ -90,6 +92,7 @@ pub(crate) struct Blender {
     evs: Vec<bool>,
     cv: Vec<V3>,
     cf: Vec<Vec<usize>>,
+    cc: BTreeMap<(usize, usize), f32>,
     sculpt: bool,
     brush: usize,
     undo: Vec<Snap>,
@@ -142,6 +145,7 @@ impl Blender {
             evs: vec![false; CV0.len()],
             cv: CV0.to_vec(),
             cf: CF.iter().map(|f| f.to_vec()).collect(),
+            cc: BTreeMap::new(),
             sculpt: false,
             brush: 0,
             undo: vec![],
