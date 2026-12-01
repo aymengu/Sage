@@ -120,6 +120,134 @@ impl Selection {
     pub fn vert_count(&self) -> usize {
         self.verts.iter().filter(|b| **b).count()
     }
+
+    /// Edge-loop select: every picked edge grows into the full loop it belongs to, and the result is
+    /// the edge-mode selection of those edges.
+    ///
+    /// A loop runs straight through every vertex that has exactly four edges and four faces (the
+    /// usual quad-mesh vertex): at such a vertex it continues along the one edge that shares no face
+    /// with the edge it arrived on. It stops at poles (any other valence), at boundaries, and when it
+    /// closes back on its start. Edges the mesh does not have are ignored.
+    pub fn edge_loops(&self, m: &EditMesh) -> Self {
+        let topo = Topo::new(m);
+        let mut out = BTreeSet::new();
+        for e in &self.edges {
+            if topo.has(*e) {
+                topo.loop_through(*e, &mut out);
+            }
+        }
+        Self::from_edges(m, &out)
+    }
+
+    /// Select linked: everything connected, through shared vertices, to anything selected. Faces
+    /// that only touch at a corner are connected (that is what one object piece is). The result is
+    /// the whole pieces in vertex mode terms, so it is the same in edge and face mode.
+    pub fn select_linked(&self, m: &EditMesh) -> Self {
+        let n = m.pos.len();
+        // Union-find over the vertices of every face.
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        for f in m.faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|v| *v < n)) {
+            for w in f.windows(2) {
+                let (a, b) = (find(&mut parent, w[0]), find(&mut parent, w[1]));
+                parent[a] = b;
+            }
+        }
+        let mut hot = vec![false; n];
+        for v in 0..n {
+            if self.verts.get(v).copied().unwrap_or(false) {
+                let r = find(&mut parent, v);
+                hot[r] = true;
+            }
+        }
+        // Only vertices that belong to a face are pulled in; a loose vertex is linked to nothing.
+        let mut used = vec![false; n];
+        for f in m.faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|v| *v < n)) {
+            for v in f {
+                used[*v] = true;
+            }
+        }
+        let verts: Vec<bool> = (0..n)
+            .map(|v| self.verts.get(v).copied().unwrap_or(false) || (used[v] && hot[find(&mut parent, v)]))
+            .collect();
+        Self::from_verts(m, verts)
+    }
+}
+
+/// Edge and face adjacency of an [`EditMesh`], for walking loops.
+struct Topo<'a> {
+    m: &'a EditMesh,
+    /// Edges at each vertex.
+    at: Vec<BTreeSet<(usize, usize)>>,
+    /// Faces at each vertex (counted once per corner).
+    faces_at: Vec<usize>,
+}
+
+impl<'a> Topo<'a> {
+    fn new(m: &'a EditMesh) -> Self {
+        let n = m.pos.len();
+        let mut at = vec![BTreeSet::new(); n];
+        let mut faces_at = vec![0; n];
+        for f in m.faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|v| *v < n)) {
+            for e in face_edges(f) {
+                at[e.0].insert(e);
+                at[e.1].insert(e);
+            }
+            for v in f {
+                faces_at[*v] += 1;
+            }
+        }
+        Self { m, at, faces_at }
+    }
+
+    fn has(&self, e: (usize, usize)) -> bool {
+        self.at.get(e.0).is_some_and(|s| s.contains(&e))
+    }
+
+    /// The edge a loop continues along when it arrives at `v` on `e`.
+    fn next(&self, e: (usize, usize), v: usize) -> Option<(usize, usize)> {
+        if self.at[v].len() != 4 || self.faces_at[v] != 4 {
+            return None;
+        }
+        // Edges that share a face with `e` at `v`: the neighbours of `v` in each face holding `e`.
+        let mut beside = BTreeSet::new();
+        for f in self.m.faces.iter().filter(|f| f.len() >= 3) {
+            if face_edges(f).any(|x| x == e) {
+                if let Some(k) = f.iter().position(|x| *x == v) {
+                    for w in [f[(k + f.len() - 1) % f.len()], f[(k + 1) % f.len()]] {
+                        beside.insert((v.min(w), v.max(w)));
+                    }
+                }
+            }
+        }
+        let mut free = self.at[v].iter().filter(|x| **x != e && !beside.contains(*x));
+        match (free.next(), free.next()) {
+            (Some(x), None) => Some(*x),
+            _ => None,
+        }
+    }
+
+    fn loop_through(&self, start: (usize, usize), out: &mut BTreeSet<(usize, usize)>) {
+        out.insert(start);
+        for first in [start.1, start.0] {
+            let (mut e, mut v) = (start, first);
+            for _ in 0..=self.m.faces.len() * 4 {
+                let Some(nx) = self.next(e, v) else { break };
+                if nx == start {
+                    break;
+                }
+                out.insert(nx);
+                v = if nx.0 == v { nx.1 } else { nx.0 };
+                e = nx;
+            }
+        }
+    }
 }
 
 /// What a modeling operation works on: plain vertex flags, or a [`Selection`] that remembers exactly
@@ -238,5 +366,97 @@ mod tests {
         let mut flagged = cube();
         flagged.bevel(&s.verts, 0.2).unwrap();
         assert!(flagged.faces.len() > picked.faces.len());
+    }
+
+    /// A flat grid of 3x3 quads (4x4 vertices), vertex (x, y) = y * 4 + x.
+    fn grid() -> EditMesh {
+        let pos = (0..16).map(|i| [(i % 4) as f32, (i / 4) as f32, 0.]).collect();
+        let mut faces = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                let i = y * 4 + x;
+                faces.push(vec![i, i + 1, i + 5, i + 4]);
+            }
+        }
+        EditMesh::new(pos, faces)
+    }
+
+    #[test]
+    fn a_cube_edge_cannot_grow_because_its_vertices_are_poles() {
+        let m = cube();
+        // Every cube vertex has three edges, so a loop stops at once: the edge stays one edge.
+        let s = Selection::none(8).toggle_edge(&m, 0, 4).edge_loops(&m);
+        assert_eq!(counts(&s), (2, 1, 0));
+    }
+
+    #[test]
+    fn loops_on_a_grid_run_straight_and_stop_at_the_border() {
+        let m = grid();
+        // The inner horizontal edge (1,1)-(2,1) runs through interior vertices 5 and 6, then hits the
+        // border, which has three edges and two faces: the loop is the whole row y = 1, edge by edge.
+        let s = Selection::none(16).toggle_edge(&m, 5, 6).edge_loops(&m);
+        assert_eq!(s.edges.iter().copied().collect::<Vec<_>>(), vec![(4, 5), (5, 6), (6, 7)]);
+        // An edge on the border is a loop of its own (border vertices are not four-valent interior).
+        let b = Selection::none(16).toggle_edge(&m, 0, 1).edge_loops(&m);
+        assert_eq!(counts(&b), (2, 1, 0));
+    }
+
+    #[test]
+    fn a_closed_loop_ends_where_it_began() {
+        // A ring of 4 quads round a cylinder-like band (two stacked squares), four-valent in the ring.
+        let pos = vec![
+            [-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.],
+            [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],
+            [-1., -1., 2.], [1., -1., 2.], [1., 1., 2.], [-1., 1., 2.],
+        ];
+        let mut faces = Vec::new();
+        for z in 0..2 {
+            for k in 0..4 {
+                let (a, b) = (z * 4 + k, z * 4 + (k + 1) % 4);
+                faces.push(vec![a, b, b + 4, a + 4]);
+            }
+        }
+        let m = EditMesh::new(pos, faces);
+        // The middle ring (vertices 4..8) is a closed loop.
+        let s = Selection::none(12).toggle_edge(&m, 4, 5).edge_loops(&m);
+        assert_eq!(s.edges.iter().copied().collect::<Vec<_>>(), vec![(4, 5), (4, 7), (5, 6), (6, 7)]);
+    }
+
+    #[test]
+    fn loops_ignore_unknown_edges_and_leave_nothing_selected_alone() {
+        let m = grid();
+        assert_eq!(counts(&Selection::none(16).edge_loops(&m)), (0, 0, 0));
+        let mut s = Selection::none(16);
+        s.edges.insert((0, 15));
+        assert_eq!(counts(&s.edge_loops(&m)), (0, 0, 0));
+    }
+
+    #[test]
+    fn select_linked_takes_the_whole_piece_only() {
+        // Two cubes side by side in one mesh, 16 vertices.
+        let c = cube();
+        let mut pos = c.pos.clone();
+        pos.extend(c.pos.iter().map(|p| [p[0] + 5., p[1], p[2]]));
+        let mut faces = c.faces.clone();
+        faces.extend(c.faces.iter().map(|f| f.iter().map(|v| v + 8).collect()));
+        let m = EditMesh::new(pos, faces);
+        let one = Selection::none(16).toggle_vert(&m, 2);
+        let linked = one.select_linked(&m);
+        assert_eq!(counts(&linked), (8, 12, 6));
+        assert!(linked.verts[..8].iter().all(|b| *b) && linked.verts[8..].iter().all(|b| !*b));
+        // Selecting in both pieces takes both; selecting nothing takes nothing.
+        let both = one.toggle_vert(&m, 9).select_linked(&m);
+        assert_eq!(counts(&both), (16, 24, 12));
+        assert_eq!(counts(&Selection::none(16).select_linked(&m)), (0, 0, 0));
+    }
+
+    #[test]
+    fn select_linked_ignores_loose_vertices() {
+        let mut m = cube();
+        m.pos.push([9., 9., 9.]);
+        let s = Selection::none(9).toggle_vert(&m, 8).select_linked(&m);
+        assert_eq!(counts(&s), (1, 0, 0));
+        let c = Selection::none(9).toggle_vert(&m, 0).select_linked(&m);
+        assert_eq!(counts(&c), (8, 12, 6));
     }
 }

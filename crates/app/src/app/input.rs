@@ -350,6 +350,7 @@ impl Blender {
                 }
                 "b" if !rep && over_vp && self.edit => self.edit_op_start('b'),
                 "r" if !rep && over_vp && self.edit => self.edit_op_start('l'),
+                "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "pagedown" => self.switch_tab((self.tab + 1) % 5),
                 "pageup" => self.switch_tab((self.tab + 4) % 5),
                 _ => {}
@@ -421,6 +422,7 @@ impl Blender {
                 "g" if !rep => self.toggle_gpu_solid(),
                 "p" if !rep => self.toggle_patch_surface(),
                 "e" if !rep && self.edit => self.toggle_crease(),
+                "l" if !rep && self.edit => self.select_loops(),
                 "c" => {
                     self.cursor = [0.0; 3];
                     self.view.t = [0.0; 3];

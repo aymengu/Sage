@@ -4,7 +4,7 @@ use crate::prelude::*;
 pub(crate) enum Cmd {
     New, Save, Open, Quit, Undo, Redo, HideSel, HideUns, Deselect, UnhideAll, Restore, Render, Start, End, Play,
     Wire, Xray, Overlays, Gizmo, ResetView, Frame, Help, ModeObject, ModeEdit, ModeSculpt, Del, ClearLoc,
-    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8),
+    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), SelLoop, SelLinked,
 }
 
 #[derive(Clone, Copy)]

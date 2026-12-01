@@ -185,6 +185,43 @@ impl Blender {
         });
     }
 
+    /// Shift L: grow the picked edges into their full edge loops (edge select mode afterwards).
+    pub(crate) fn select_loops(&mut self) {
+        if !self.edit {
+            return self.say("Loop select works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        if self.sel_mode == SelectMode::Face {
+            return self.say("Loop select needs edge or vertex select (1 / 2)");
+        }
+        if self.pick_sel.edges.is_empty() {
+            return self.say("Select an edge first");
+        }
+        let loops = self.pick_sel.edge_loops(&self.edit_mesh());
+        let n = loops.edges.len();
+        self.pick_sel = loops;
+        self.sel_mode = SelectMode::Edge;
+        self.say(&format!("Edge loop: {n} edges"));
+    }
+
+    /// Ctrl L: select everything connected to the current selection.
+    pub(crate) fn select_linked(&mut self) {
+        if !self.edit {
+            return self.say("Select linked works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        if self.pick_sel.vert_count() == 0 {
+            return self.say("Select something first");
+        }
+        let mesh = self.edit_mesh();
+        self.pick_sel = self.pick_sel.select_linked(&mesh).to_mode(&mesh, self.sel_mode);
+        self.say("Selected linked");
+    }
+
     // ── modal G / R / S ──
     pub(crate) fn modal_start(&mut self, mode: char) {
         let nm = match mode { 'g' => "Move", 'r' => "Rotate", _ => "Scale" };

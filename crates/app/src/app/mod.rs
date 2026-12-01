@@ -36,6 +36,9 @@ pub(crate) struct Snap {
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
     /// The test world is loaded (see `test_world.rs`).
     pub(crate) world: bool,
+    /// Edit-mode selection and select mode, so undo / redo bring back what was picked.
+    pub(crate) pick: Selection,
+    pub(crate) sel_mode: SelectMode,
 }
 #[derive(Clone)]
 pub(crate) struct Modal {
