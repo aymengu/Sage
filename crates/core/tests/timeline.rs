@@ -28,7 +28,7 @@ impl Sim {
 
     /// An object move: app state only, snapshot taken before.
     fn mv(&mut self) {
-        self.tl.push(self.app.clone());
+        self.tl.push(&mut self.p, self.app.clone());
         self.app.x += 1;
     }
 
@@ -145,7 +145,7 @@ fn an_unchanged_edit_makes_no_step() {
 fn cancel_last_drops_an_announced_step() {
     let mut s = Sim::new(64);
     s.mv(); // a modal object move announces itself ...
-    s.tl.cancel_last(); // ... and Esc takes the announcement back
+    s.tl.cancel_last(&mut s.p); // ... and Esc takes the announcement back
     s.app.x = 0;
     assert!(s.tl.is_empty() && !s.tl.can_redo());
 }
@@ -363,5 +363,147 @@ mod object_ops {
         assert_eq!(m.restore, Some(false), "the app state from before comes back");
         assert!(m.mesh, "and the document step was undone");
         assert_eq!(r.at(r.cube), Vec3::ZERO);
+    }
+}
+
+// ───────────── a drag: many live ops, ONE step that closes by itself ─────────────
+
+mod drags {
+    use forge_core::geometry::glam::Vec3;
+    use forge_core::geometry::Mesh;
+    use forge_core::ops::SetTransform;
+    use forge_core::{EditSession, ObjectId, Project, Timeline, Transform};
+
+    struct Rig {
+        p: Project,
+        ed: EditSession,
+        tl: Timeline<i32>,
+        a: ObjectId,
+        app: i32,
+    }
+
+    fn rig() -> Rig {
+        let mut p = Project::new();
+        let a = p.add_mesh_object("A", Mesh::cube(1.0)).unwrap();
+        p.clear_history();
+        let ed = EditSession::open(&p, a).unwrap();
+        Rig { p, ed, tl: Timeline::new(64), a, app: 0 }
+    }
+
+    impl Rig {
+        fn x(&self) -> f32 {
+            self.p.doc().object(self.a).unwrap().transform.translation.x
+        }
+        fn drag_to(&mut self, x: f32) {
+            let t = Transform::from_translation(Vec3::new(x, 0.0, 0.0));
+            self.tl.live(&mut self.p, Box::new(SetTransform { id: self.a, transform: t })).unwrap();
+        }
+        fn undo(&mut self) -> Option<Option<i32>> {
+            let now = self.app;
+            self.tl.undo(&mut self.p, &mut self.ed, move || now).map(|m| m.restore)
+        }
+        fn redo(&mut self) -> bool {
+            let now = self.app;
+            self.tl.redo(&mut self.p, &mut self.ed, move || now).is_some()
+        }
+    }
+
+    #[test]
+    fn a_hundred_live_ops_are_one_step() {
+        let mut r = rig();
+        r.tl.begin(&mut r.p, "Move", r.app);
+        for i in 1..=100 {
+            r.drag_to(i as f32 * 0.1);
+        }
+        assert!((r.x() - 10.0).abs() < 1e-4, "live writes are visible at once");
+        assert!(r.undo().is_some(), "undo closes the group first, then undoes the whole drag");
+        assert_eq!(r.x(), 0.0);
+        assert!(!r.undo().is_some(), "and that was the only step");
+        assert!(r.redo());
+        assert!((r.x() - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_next_step_closes_the_group_and_order_is_kept() {
+        let mut r = rig();
+        r.tl.begin(&mut r.p, "Move", 0);
+        r.drag_to(1.0);
+        r.app = 5;
+        r.tl.begin(&mut r.p, "Move again", 5); // closes the first drag
+        r.drag_to(2.0);
+        r.ed.checkpoint();
+        r.ed.mesh.pos[0][2] = 7.0;
+        r.tl.commit(&mut r.ed, &mut r.p, "Edit", None).unwrap(); // closes the second
+        assert_eq!(r.tl.len(), 3);
+        assert!(r.undo().is_some());
+        assert_eq!(r.x(), 2.0, "the edit is undone, both drags stay");
+        assert_eq!(r.undo(), Some(Some(5)));
+        assert_eq!(r.x(), 1.0);
+        assert_eq!(r.undo(), Some(Some(0)));
+        assert_eq!(r.x(), 0.0);
+        assert!(r.undo().is_none());
+    }
+
+    #[test]
+    fn a_group_with_no_op_is_an_app_state_step_only() {
+        let mut r = rig();
+        let rev = r.p.revision();
+        r.tl.begin(&mut r.p, "Slider", 3);
+        assert_eq!(r.undo(), Some(Some(3)));
+        assert_eq!(r.p.revision(), rev, "the document was never touched");
+    }
+
+    #[test]
+    fn escape_takes_the_drag_back_and_leaves_no_step() {
+        let mut r = rig();
+        r.tl.begin(&mut r.p, "Move", 9);
+        r.drag_to(4.0);
+        assert_eq!(r.tl.cancel_open(&mut r.p), Some(9));
+        assert_eq!(r.x(), 0.0);
+        assert_eq!(r.tl.len(), 0);
+        assert!(!r.p.can_undo(), "nothing was left in the project history either");
+        assert_eq!(r.tl.cancel_open(&mut r.p), None, "nothing open any more");
+    }
+
+    #[test]
+    fn live_without_begin_is_its_own_step() {
+        let mut r = rig();
+        r.drag_to(1.5);
+        assert_eq!(r.tl.len(), 1);
+        assert!(r.undo().is_some());
+        assert_eq!(r.x(), 0.0);
+    }
+}
+
+mod joined {
+    use forge_core::geometry::glam::Vec3;
+    use forge_core::geometry::Mesh;
+    use forge_core::ops::SetTransform;
+    use forge_core::{EditSession, Project, Timeline, Transform};
+
+    #[test]
+    fn commit_joined_makes_app_state_objects_and_mesh_one_step() {
+        let mut p = Project::new();
+        let a = p.add_mesh_object("A", Mesh::cube(1.0)).unwrap();
+        p.clear_history();
+        let mut ed = EditSession::open(&p, a).unwrap();
+        let mut tl: Timeline<i32> = Timeline::new(64);
+        let z0 = ed.mesh.pos[0][2];
+
+        // Like Open scene: app state, an object move and a mesh change are ONE action.
+        tl.begin(&mut p, "Open scene", 1);
+        tl.live(&mut p, Box::new(SetTransform { id: a, transform: Transform::from_translation(Vec3::X) })).unwrap();
+        ed.checkpoint();
+        ed.mesh.pos[0][2] = 8.0;
+        assert!(tl.commit_joined(&mut ed, &mut p, "Open scene").unwrap());
+        assert_eq!(tl.len(), 1, "one step, not two");
+
+        let m = tl.undo(&mut p, &mut ed, || 2).unwrap();
+        assert_eq!(m.restore, Some(1));
+        assert_eq!(p.doc().object(a).unwrap().transform.translation, Vec3::ZERO);
+        assert_eq!(ed.mesh.pos[0][2], z0, "mesh, transform and app state came back together");
+        assert!(!p.can_undo(), "exactly one project step was undone");
+        tl.redo(&mut p, &mut ed, || 1).unwrap();
+        assert_eq!((p.doc().object(a).unwrap().transform.translation, ed.mesh.pos[0][2]), (Vec3::X, 8.0));
     }
 }

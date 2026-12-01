@@ -370,7 +370,7 @@ impl Blender {
             return;
         }
         if m.obj {
-            self.tl.cancel_last();
+            self.tl.cancel_last(&mut self.proj);
             self.pos[m.i] = m.pos;
             self.rot = m.rot;
             self.scl = m.scl;
