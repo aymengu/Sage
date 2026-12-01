@@ -9,7 +9,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), kf: self.kf.clone() }
+        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), cf: self.cf.clone(), kf: self.kf.clone() }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -19,7 +19,9 @@ impl Blender {
         self.hidden = s.hidden;
         self.deleted = s.deleted;
         self.sel = s.sel;
+        self.evs = vec![false; s.cv.len()];
         self.cv = s.cv;
+        self.cf = s.cf;
         self.kf = s.kf;
     }
 

@@ -27,6 +27,7 @@ pub(crate) struct Snap {
     pub(crate) deleted: [bool; 3],
     pub(crate) sel: Option<usize>,
     pub(crate) cv: Vec<V3>,
+    pub(crate) cf: Vec<Vec<usize>>,
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
 }
 #[derive(Clone)]

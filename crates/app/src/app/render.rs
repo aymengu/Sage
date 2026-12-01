@@ -9,6 +9,7 @@ impl Render for Blender {
         if self.poll_import() {
             window.request_animation_frame();
         }
+        self.gpu_prepare();
         let mut dl = self.build(w, h);
         for old in std::mem::take(&mut self.gpu.retired) {
             let _ = window.drop_image(old);
