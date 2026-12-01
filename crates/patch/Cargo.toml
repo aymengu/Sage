@@ -1,0 +1,13 @@
+[package]
+name = "forge-patch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+forge-geometry = { path = "../geometry" }
+glam.workspace = true
+
+[dev-dependencies]
+# Same naga as wgpu 30, so the tests validate exactly what the device will compile.
+naga = { version = "30", features = ["wgsl-in"] }

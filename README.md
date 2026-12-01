@@ -58,3 +58,4 @@ app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   ca
 
 Note: on Linux, `gpui 0.2.2` pulls `xattr 0.2.3`, which fails against the newest `libc`
 (`ENOATTR`). Windows/macOS are unaffected.
+- [ ] 6. `forge-patch`: GPU-driven patch rendering ported from infinimesh (culling, adaptive LOD, Hi-Z). Step 6a (done): quad cage from any mesh via Catmull-Clark, shader buffer layout, shaders validated with naga. Next: wgpu 30 pipeline (6b), viewport integration over the edit cage (6c).
