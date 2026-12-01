@@ -406,7 +406,7 @@ impl Blender {
                 "r" => self.clear_xf(1),
                 "s" => self.clear_xf(2),
                 "z" => self.view.xray = !self.view.xray,
-                "a" if self.edit => self.evs = vec![false; self.cv.len()],
+                "a" if self.edit => self.pick_sel = Selection::none(self.cv.len()),
                 _ => {}
             }
             return;
@@ -452,7 +452,11 @@ impl Blender {
                 self.sv("prop_on", 1.0 - v);
                 self.say(if v > 0.5 { "Proportional Editing Off" } else { "Proportional Editing On" });
             }
-            "a" if self.edit => self.evs = vec![true; self.cv.len()],
+            "a" if self.edit => self.pick_sel = Selection::from_verts(&self.edit_mesh(), vec![true; self.cv.len()]),
+            // Edit Mode: 1 / 2 / 3 pick the select mode (also as typed unshifted on AZERTY: & é ").
+            "1" | "&" if self.edit && !rep => self.set_select_mode(SelectMode::Vertex),
+            "2" | "é" if self.edit && !rep => self.set_select_mode(SelectMode::Edge),
+            "3" | "\"" if self.edit && !rep => self.set_select_mode(SelectMode::Face),
             "1" => self.snap_view([0., -1., 0.]),
             "3" => self.snap_view([1., 0., 0.]),
             "7" => self.snap_view([0., 0., 1.]),

@@ -67,7 +67,7 @@ impl Blender {
         self.edit = false;
         self.sculpt = false;
         self.modal = None;
-        self.evs = vec![false; cv.len()];
+        self.pick_sel = Selection::none(cv.len());
         self.cv = cv;
         self.cf = cf;
         self.cc.clear();

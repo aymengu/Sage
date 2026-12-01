@@ -8,7 +8,8 @@ pub(crate) use gpui::{
     MouseUpEvent, PathBuilder, Pixels, Point, Render, ScrollWheelEvent, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
-pub(crate) use std::collections::{BTreeMap, HashSet};
+pub(crate) use std::collections::{BTreeMap, BTreeSet, HashSet};
+pub(crate) use forge_geometry::{SelectMode, Selection};
 pub(crate) use std::f32::consts::{PI, TAU};
 pub(crate) use std::time::Instant;
 

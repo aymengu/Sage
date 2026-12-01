@@ -1,12 +1,14 @@
 //! Basic modeling operations on a plain polygon mesh: extrude, inset, bevel and loop cut.
 //!
 //! The operations work on [`EditMesh`], the same shape of data the editor keeps (positions, polygon
-//! corner lists, per-edge creases), so they are headless and unit tested. Each one takes the vertex
-//! selection as flags, changes the mesh in place only when it succeeds, and returns the vertices that
+//! corner lists, per-edge creases), so they are headless and unit tested. Each one takes the
+//! selection ([`Picked`]: vertex flags or a [`Selection`](crate::select::Selection)), changes the mesh in place only when it succeeds, and returns the vertices that
 //! should be selected afterwards. Faces keep their counter-clockwise winding, so a closed mesh stays a
 //! closed, consistently oriented mesh.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+use crate::select::Picked;
 
 type V3 = [f32; 3];
 
@@ -264,10 +266,10 @@ impl EditMesh {
     /// Duplicates the boundary of the selected faces and joins it to the originals with a ring of
     /// quads, so the region can be pulled out. Without selected faces, selected boundary edges are
     /// extruded into new quads instead. Returns the new vertices; the caller moves them.
-    pub fn extrude(&mut self, sel: &[bool]) -> Result<Vec<usize>, String> {
-        let faces = self.selected_faces(sel);
+    pub fn extrude<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<Vec<usize>, String> {
+        let faces = sel.faces_in(self);
         if faces.is_empty() {
-            return self.extrude_edges(sel);
+            return self.extrude_edges(sel.edges_in(self));
         }
         let region: HashSet<usize> = faces.iter().copied().collect();
         let sp = self.split_region(&region);
@@ -277,8 +279,7 @@ impl EditMesh {
         Ok(new)
     }
 
-    fn extrude_edges(&mut self, sel: &[bool]) -> Result<Vec<usize>, String> {
-        let edges = self.selected_edges(sel);
+    fn extrude_edges(&mut self, edges: Vec<(usize, usize)>) -> Result<Vec<usize>, String> {
         if edges.is_empty() {
             return Err("Extrude: select faces or edges".into());
         }
@@ -315,8 +316,8 @@ impl EditMesh {
 
     /// Insets the selected faces: the boundary of the region is copied and pulled `t` (0..1) of the
     /// way towards the centres of the faces it belongs to, and a ring of quads fills the gap.
-    pub fn inset(&mut self, sel: &[bool], t: f32) -> Result<Vec<usize>, String> {
-        let faces = self.selected_faces(sel);
+    pub fn inset<S: Picked + ?Sized>(&mut self, sel: &S, t: f32) -> Result<Vec<usize>, String> {
+        let faces = sel.faces_in(self);
         if faces.is_empty() {
             return Err("Inset: select at least one face".into());
         }
@@ -338,8 +339,8 @@ impl EditMesh {
     /// Cuts a loop across the ring of quads that each selected edge belongs to. `cuts` new loops are
     /// added; with one cut, `factor` (0..1) places it along the edges (0.5 is the middle). Returns the
     /// new vertices.
-    pub fn loop_cut(&mut self, sel: &[bool], cuts: usize, factor: f32) -> Result<Vec<usize>, String> {
-        let edges = self.selected_edges(sel);
+    pub fn loop_cut<S: Picked + ?Sized>(&mut self, sel: &S, cuts: usize, factor: f32) -> Result<Vec<usize>, String> {
+        let edges = sel.edges_in(self);
         if edges.is_empty() {
             return Err("Loop cut: select an edge".into());
         }
@@ -454,8 +455,8 @@ impl EditMesh {
     /// Replaces each selected edge with a flat chamfer `width` wide, measured along the neighbouring
     /// edges. The selected edges must each have exactly two faces, and every vertex they touch must be
     /// an ordinary closed corner. Returns the vertices that were created.
-    pub fn bevel(&mut self, sel: &[bool], width: f32) -> Result<Vec<usize>, String> {
-        let sel_edges: HashSet<(usize, usize)> = self.selected_edges(sel).into_iter().collect();
+    pub fn bevel<S: Picked + ?Sized>(&mut self, sel: &S, width: f32) -> Result<Vec<usize>, String> {
+        let sel_edges: HashSet<(usize, usize)> = sel.edges_in(self).into_iter().collect();
         if sel_edges.is_empty() {
             return Err("Bevel: select at least one edge".into());
         }
