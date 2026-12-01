@@ -35,8 +35,9 @@ const IMPORT_EXTENT: f32 = 2.0;
 const PATCH_REST: Duration = Duration::from_millis(200);
 /// The Test world's cage only changes in discrete jumps (the window re-centres), not while dragging: start the exact fit at once.
 const PATCH_REST_WORLD: Duration = Duration::ZERO;
-/// Cages with more faces than this get their exact fit on a worker thread (about 0.6 s of CPU for the Test world).
-const ASYNC_FIT_FACES: usize = 500;
+/// Cages with more faces than this show the quick preview even the first time they appear (the exact fit of the
+/// Test world is about 0.6 s of CPU). Smaller ones are fitted at once on first show.
+const PREVIEW_FIRST_FACES: usize = 500;
 /// Where an imported model is placed (next to the cube, on the ground).
 const IMPORT_CENTER: [f32; 2] = [4.0, 0.0];
 
@@ -206,6 +207,9 @@ impl Blender {
     /// Side panel / View menu: quick preview while the cage is being edited, on or off.
     pub(crate) fn toggle_patch_fast(&mut self) {
         self.gpu.patch_fast = !self.gpu.patch_fast;
+        // Rebuild in the new mode: a preview left on screen would otherwise stay, labelled as exact.
+        self.gpu.patch_gpu = None;
+        self.gpu.exact_job = None;
         self.gpu.patch_exact_done = true;
         self.gpu.drop_frame();
         self.say(if self.gpu.patch_fast { "Fast edit preview: on" } else { "Fast edit preview: off (exact surface every frame, slower)" });
@@ -368,8 +372,9 @@ impl Blender {
             Ok(done) => done,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
+                // The worker died: keep this cage's preview instead of retrying forever.
+                self.gpu.patch_exact_done |= job.key == gk;
                 self.gpu.exact_job = None;
-                self.gpu.patch_exact_done = true; // the worker died: keep the preview instead of retrying forever
                 return false;
             }
         };
@@ -506,19 +511,17 @@ impl Blender {
         let preview_pending = use_patch && self.gpu.patch_fast && !self.gpu.patch_exact_done && same_cage;
         let rest = if self.world { PATCH_REST_WORLD } else { PATCH_REST };
         let rested = preview_pending && self.gpu.patch_edit_at.elapsed() >= rest;
-        // A big cage gets its exact surface from a worker thread (the UI never stalls): start the fit once the
-        // cage rests, and swap the result in when it is done. Small cages are fitted right here.
-        let big = self.cf.len() > ASYNC_FIT_FACES;
+        // The exact surface that replaces a preview is fitted on a worker thread (the UI never stalls): start the
+        // fit once the cage rests, and swap the result in when it is done.
         let mut landed = false;
-        if use_patch && big {
+        if use_patch {
             landed = self.poll_exact_fit(&gk);
             if rested && !landed && self.gpu.exact_job.as_ref().is_none_or(|j| j.key != gk) {
                 self.start_exact_fit(&gk, &world);
             }
         }
-        let upgrade_now = rested && !big;
-        if self.gpu.frame.is_some() && self.gpu.key == k && !upgrade_now && !landed {
-            // Keep the frame loop alive until the upgrade is due.
+        if self.gpu.frame.is_some() && self.gpu.key == k && !landed {
+            // Keep the frame loop alive until the exact surface is in.
             self.gpu.settling = preview_pending;
             return;
         }
@@ -530,8 +533,8 @@ impl Blender {
                 self.gpu.patch_edit_at = Instant::now();
             }
             // A cage that is changing while one is already shown (dragging in Edit Mode) gets the quick preview.
-            let live = geometry_changed && self.gpu.patch_fast && (self.gpu.patch_gpu.is_some() || self.cf.len() > 500);
-            let rebuild = geometry_changed || upgrade_now;
+            let live = geometry_changed && self.gpu.patch_fast && (self.gpu.patch_gpu.is_some() || self.cf.len() > PREVIEW_FIRST_FACES);
+            let rebuild = geometry_changed;
             let Some(patch) = self.gpu.patch.as_mut() else { return };
             if rebuild {
                 // A tiny cage (a cube is 6 quads) is refined first: the limit surface is the same, but each
