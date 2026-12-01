@@ -1,4 +1,4 @@
-//! Optional GPU-rendered solid for the 3D viewport (toggle: Shift+G), plus OBJ import.
+//! GPU-rendered solid for the 3D viewport (on by default, toggle: Shift+G), plus OBJ import.
 //!
 //! The cube and an optional imported mesh are rendered by `forge-render` with *exactly*
 //! the camera the CPU path uses (`Blender::proj`), then shown as one image under the CPU
@@ -18,6 +18,8 @@ use std::sync::Arc;
 const MAX_PIXELS: f32 = 2_100_000.0;
 /// Largest import accepted (triangles after fan triangulation).
 const MAX_IMPORT_TRIS: usize = 3_000_000;
+/// Largest model that can become the editable object (edit mode and sculpting work per vertex on the CPU).
+const MAX_EDIT_FACES: usize = 5_000;
 /// Longest side of an imported model, in world units (the cube is 2 wide).
 const IMPORT_EXTENT: f32 = 2.0;
 /// Where an imported model is placed (next to the cube, on the ground).
@@ -59,7 +61,7 @@ pub(crate) struct GpuView {
 impl GpuView {
     pub(crate) fn new() -> Self {
         Self {
-            on: false,
+            on: true,
             renderer: None,
             failed: false,
             key: vec![],
@@ -106,6 +108,14 @@ impl Blender {
             }
         }
         self.gpu.renderer.is_some()
+    }
+
+    /// Called every frame: creates the renderer on first use. If there is no usable GPU the
+    /// solid is switched off (the viewport then shows edges only) and the reason is announced.
+    pub(crate) fn gpu_prepare(&mut self) {
+        if self.gpu.on && !self.ensure_renderer() {
+            self.gpu.on = false;
+        }
     }
 
     pub(crate) fn toggle_gpu_solid(&mut self) {
@@ -201,6 +211,38 @@ impl Blender {
         }
     }
 
+    /// File ▸ Edit Imported Model: turns the imported mesh into the editable "Cube" object,
+    /// so selecting, moving and sculpting vertices work on it. Undoable.
+    pub(crate) fn edit_imported(&mut self) {
+        let Some(imp) = &self.gpu.imported else { return self.say("Import an OBJ first") };
+        let faces = imp.mesh.face_count();
+        if faces > MAX_EDIT_FACES {
+            return self.say(format!("Too big to edit: {faces} faces (limit {MAX_EDIT_FACES})"));
+        }
+        let Some((lo, hi)) = imp.mesh.bounds() else { return self.say("The imported model is empty") };
+        let ctr = (lo + hi) * 0.5;
+        let cv: Vec<V3> = imp.mesh.positions().iter().map(|p| [p.x - ctr.x, p.y - ctr.y, p.z - ctr.z]).collect();
+        let cf: Vec<Vec<usize>> = imp.mesh.iter_faces().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
+        let name = imp.name.clone();
+        self.push_undo();
+        self.redo.clear();
+        self.pos[1] = [ctr.x, ctr.y, ctr.z];
+        self.rot = [0.0; 3];
+        self.scl = [1.0; 3];
+        self.hidden[1] = false;
+        self.deleted[1] = false;
+        self.sel = Some(1);
+        self.edit = false;
+        self.modal = None;
+        self.evs = vec![false; cv.len()];
+        self.cv = cv;
+        self.cf = cf;
+        self.gpu.imported = None;
+        self.gpu.imp_gpu = None;
+        self.gpu.drop_frame();
+        self.say(format!("{name} is now the editable object (Ctrl Z restores the cube)"));
+    }
+
     pub(crate) fn clear_import(&mut self) {
         if self.gpu.imported.take().is_some() {
             self.gpu.imp_gpu = None;
@@ -213,7 +255,7 @@ impl Blender {
 
     // ───────────────────────── GPU solid ─────────────────────────
 
-    /// Whether the GPU image should be drawn instead of CPU face fills.
+    /// Whether the GPU image is being drawn (the solid shading of the viewport).
     pub(crate) fn gpu_solid_active(&self) -> bool {
         self.gpu.on && self.gpu.frame.is_some() && self.view.shading != 0
     }

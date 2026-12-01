@@ -92,6 +92,7 @@ impl Blender {
             Cmd::Quit => cx.quit(),
             Cmd::ImportObj => self.import_obj_dialog(cx),
             Cmd::ClearImport => self.clear_import(),
+            Cmd::EditImported => self.edit_imported(),
             Cmd::Undo => self.undo_step(),
             Cmd::Redo => self.redo_step(),
             Cmd::HideSel => {

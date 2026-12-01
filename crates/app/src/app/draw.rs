@@ -125,36 +125,7 @@ impl Blender {
         }
         faces.sort_by(|a, b| b.1.total_cmp(&a.1));
         let orange = c(0xf5792a);
-        if self.gpu_solid_active() {
-            // The solid is already on screen: drawn as one GPU image in `draw_scene`.
-        } else if v.shading != 0 {
-            let mc = [self.gv("mr", 1.0), self.gv("mg", 0.62), self.gv("mb", 0.4)];
-            for (i, _) in &faces {
-                let n = wn[*i];
-                let sh = dot([dot(n, pr.b.r), dot(n, pr.b.u), -dot(n, pr.b.f)], LV).max(0.0);
-                let mut fc = match v.shading {
-                    2 => {
-                        let g = 178.0 + 58.0 * sh;
-                        cf(g, g, g + 5.0)
-                    }
-                    3 => {
-                        let g = 170.0 + 70.0 * sh;
-                        cf(g * mc[0], g * mc[1], g * mc[2])
-                    }
-                    _ => {
-                        let g = 96.0 + 66.0 * sh;
-                        cf(g, g, g)
-                    }
-                };
-                if v.xray {
-                    fc.a = 0.28;
-                }
-                let pts: Vec<V3> = self.cf[*i].iter().map(|k| verts[*k]).collect();
-                if let Some(poly) = pr.poly(&pts) {
-                    d.poly(&poly, fc);
-                }
-            }
-        }
+        // The shaded faces come from the GPU image drawn in `draw_scene`; only edges are drawn here.
         let mut seen = HashSet::new();
         let mut edges = vec![];
         for (i, _) in &faces {
