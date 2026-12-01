@@ -12,9 +12,11 @@ pub mod attribute;
 pub mod curves;
 pub mod geometry_set;
 pub mod mesh;
+pub mod obj;
 
 pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};
 pub use curves::Curves;
 pub use geometry_set::GeometrySet;
 pub use glam;
 pub use mesh::{Mesh, MeshError, POSITION};
+pub use obj::{parse_obj, ObjError};
