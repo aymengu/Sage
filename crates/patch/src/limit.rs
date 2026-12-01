@@ -166,16 +166,13 @@ fn edge_curve(samples: &[DVec3], from: u32, to: u32) -> [DVec3; 4] {
     }
 }
 
-/// Build one bicubic limit patch per quad of `cage`, or `None` if the cage is too big for the
-/// refinement budget.
-pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
-    let levels = levels_for(cage.quads.len())?;
-    let m = 1usize << levels;
-    let w = m + 1;
-
-    // Refine, remembering where every refined quad sits inside its original quad. `subdivide`
-    // emits the four children of quad i at 4i..4i+4: child j keeps corner j of the parent, then
-    // the next edge point, the face point and the previous edge point.
+/// Refine `levels` Catmull-Clark steps, remembering where every refined quad sits inside its
+/// original quad. `subdivide` emits the four children of quad i at 4i..4i+4: child j keeps
+/// corner j of the parent, then the next edge point, the face point and the previous edge point.
+/// Returns positions, quads, the original quad of each, and each corner's (u, v) in units of
+/// 1 / 2^levels.
+#[allow(clippy::type_complexity)]
+fn refine_tracked(cage: &Cage, levels: u32) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<u32>, Vec<[[u32; 2]; 4]>) {
     let mut pos = cage.pos.clone();
     let mut quads = cage.quads.clone();
     let mut face_of: Vec<u32> = (0..quads.len() as u32).collect();
@@ -199,6 +196,34 @@ pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
         uv = nuv;
         face_of = nface;
     }
+    (pos, quads, face_of, uv)
+}
+
+/// Per-patch worst distance between the patch surface and the exact limit points of a
+/// `levels`-step refinement (a check of [`build`]'s fit, independent of the fit's own samples).
+pub fn reference_error(cage: &Cage, patches: &[PatchCtrl], levels: u32) -> Vec<f32> {
+    let (pos, quads, face_of, uv) = refine_tracked(cage, levels);
+    let lim = limit_positions(&pos, &quads);
+    let m = (1u32 << levels) as f32;
+    let mut err = vec![0.0f32; patches.len()];
+    for (qi, q) in quads.iter().enumerate() {
+        let f = face_of[qi] as usize;
+        for k in 0..4 {
+            let e = (eval(&patches[f], uv[qi][k][0] as f32 / m, uv[qi][k][1] as f32 / m) - lim[q[k] as usize]).length();
+            err[f] = err[f].max(e);
+        }
+    }
+    err
+}
+
+/// Build one bicubic limit patch per quad of `cage`, or `None` if the cage is too big for the
+/// refinement budget.
+pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
+    let levels = levels_for(cage.quads.len())?;
+    let m = 1usize << levels;
+    let w = m + 1;
+
+    let (pos, quads, face_of, uv) = refine_tracked(cage, levels);
     let lim = limit_positions(&pos, &quads);
 
     // grid[face][i * w + j] = refined vertex at (u, v) = (i/m, j/m) of that face.
