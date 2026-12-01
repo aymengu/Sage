@@ -120,6 +120,25 @@ pub(crate) fn build_bounds(cage: &Cage) -> Vec<PBGpu> {
         .collect()
 }
 
+/// Bounding sphere per patch from the exact Bezier control points (a Bezier patch lies inside the
+/// convex hull of its control points, so the sphere around them contains the surface). The normal
+/// cone is left fully open (`sin = 1`), so exact patches are never back-face culled: a cone from
+/// the vertex normals does not bound the true surface and would let faces vanish at some angles.
+pub(crate) fn build_bounds_exact(ctrl: &[crate::limit::PatchCtrl]) -> Vec<PBGpu> {
+    ctrl.iter()
+        .map(|p| {
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for c in p {
+                lo = lo.min(*c);
+                hi = hi.max(*c);
+            }
+            let c = (lo + hi) * 0.5;
+            let rad = p.iter().map(|q| (*q - c).length()).fold(0.0f32, f32::max) * 1.01 + 1e-30;
+            PBGpu { c: [c.x, c.y, c.z, rad], cone: [0.0, 0.0, 0.0, 1.0] }
+        })
+        .collect()
+}
+
 /// Coarse bounding spheres, one per 64 patches (`cbs` buffer, tested before the patch sphere).
 pub(crate) fn build_coarse(pb: &[PBGpu]) -> Vec<[f32; 4]> {
     pb.chunks(64)
@@ -775,10 +794,26 @@ impl PatchRenderer {
             b
         };
         let st = wgpu::BufferUsages::STORAGE;
-        let pb = build_bounds(cage);
+        // Exact limit patches ride behind the quad indices in the `quads` buffer (no extra
+        // bindings). A cage too big for them keeps the old evaluator.
+        let mut quad_words = cage.quad_buffer();
+        let mut exact = crate::limit::build(cage);
+        if let Some(ctrl) = &exact {
+            let words = ctrl.len() as u64 * 48 + quad_words.len() as u64;
+            if words * 4 > maxb {
+                exact = None;
+            }
+        }
+        let pb = match &exact {
+            Some(ctrl) => {
+                quad_words.extend(crate::limit::ctrl_floats(ctrl).into_iter().map(f32::to_bits));
+                build_bounds_exact(ctrl)
+            }
+            None => build_bounds(cage),
+        };
         let coarse = build_coarse(&pb);
         let verts = make("verts", bytemuck::cast_slice(&cage.vertex_buffer()), st);
-        let quads = make("quads", bytemuck::cast_slice(&cage.quad_buffer()), st);
+        let quads = make("quads", bytemuck::cast_slice(&quad_words), st);
         let pbs = make("pbs", bytemuck::cast_slice(&pb), st);
         let cbs = make("cbs", bytemuck::cast_slice(&coarse), st);
         let dmax = make("dmax", &vec![0u8; pc as usize * 4], st);
@@ -1407,6 +1442,53 @@ mod tests {
         );
         assert!(f.stats.drawn_quads > 0.0);
         assert!(f.stats.tiles_per_level.iter().sum::<u32>() > 0);
+    }
+
+    #[test]
+    fn cube_renders_as_the_catmull_clark_limit_from_every_direction() {
+        let Some(mut r) = gpu() else { return };
+        // The raw 6-quad cube: every patch has four extraordinary corners.
+        let gc = r.upload(&cube_cage()).unwrap();
+        let params = PatchParams { occlusion: false, lmax: 5, base_color: [1.0; 3], ..Default::default() };
+        let (size, dist) = (128u32, 3.5f32);
+        // Silhouette area of a sphere of radius `rad` at `dist` for the default 45 degree fov.
+        let area = |rad: f32| {
+            let tan_a = rad / (dist * dist - rad * rad).sqrt();
+            let px = tan_a * size as f32 / (2.0 * (std::f32::consts::FRAC_PI_4 / 2.0).tan());
+            std::f32::consts::PI * px * px
+        };
+        let (lo, hi) = (area(0.82), area(0.89)); // true limit radius is 0.84 .. 0.87
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    let dir = vec3(dx as f32, dy as f32, dz as f32).normalize();
+                    let mut view = PatchView::looking_at(dir * dist, Vec3::ZERO);
+                    if dx == 0 && dz == 0 {
+                        view.up = Vec3::Z;
+                    }
+                    let f = r.render(&gc, &view, &params, size, size);
+                    let mut covered = 0u32;
+                    for y in 0..size {
+                        for x in 0..size {
+                            if !is_bg(px(&f, x, y), params.background) {
+                                covered += 1;
+                            }
+                        }
+                    }
+                    let (c, m) = (size / 2, 3);
+                    for y in c - m..=c + m {
+                        for x in c - m..=c + m {
+                            assert!(!is_bg(px(&f, x, y), params.background), "hole at the centre seen from {dir:?}");
+                        }
+                    }
+                    let cov = covered as f32;
+                    assert!(cov > lo && cov < hi, "silhouette of {cov} px from {dir:?}, expected {lo:.0} .. {hi:.0}");
+                }
+            }
+        }
     }
 
     #[test]

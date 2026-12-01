@@ -141,7 +141,7 @@ fn vertex_normals(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
 /// then one point per face, then one point per edge; every polygon of k sides becomes k quads
 /// with the winding of the input kept. Edges that do not have exactly two faces are treated as
 /// boundary (midpoint edge points, cubic B-spline rule for vertices on two such edges).
-fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u32; 4]>) {
+pub(crate) fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u32; 4]>) {
     let faces: Vec<&Vec<u32>> = faces.iter().filter(|f| f.len() >= 3).collect();
     let nv = pos.len();
 

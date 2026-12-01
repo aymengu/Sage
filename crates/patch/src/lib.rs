@@ -13,6 +13,7 @@
 //! * [`shaders`]: the WGSL sources, assembled the way the pipeline will compile them.
 
 pub mod cage;
+pub mod limit;
 pub mod renderer;
 pub mod shaders;
 
