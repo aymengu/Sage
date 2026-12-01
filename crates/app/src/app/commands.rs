@@ -154,6 +154,8 @@ impl Blender {
             Cmd::Inset => self.edit_op_start('i'),
             Cmd::Bevel => self.edit_op_start('b'),
             Cmd::LoopCut => self.edit_op_start('l'),
+            Cmd::PatchSurface => self.toggle_patch_surface(),
+            Cmd::PatchFast => self.toggle_patch_fast(),
         }
     }
 

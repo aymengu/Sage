@@ -16,6 +16,8 @@ pub mod cage;
 pub mod limit;
 pub mod renderer;
 pub mod shaders;
+pub mod stats;
 
 pub use cage::{Cage, CageError};
+pub use stats::short_count;
 pub use renderer::{auto_subdiv_level, FrameStats, GpuCage, PatchParams, PatchProjection, PatchRenderer, PatchView, RenderError};
