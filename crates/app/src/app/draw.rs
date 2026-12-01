@@ -48,10 +48,11 @@ impl Blender {
         if self.visible(1) {
             obs.push((if self.editing() { -1e9 } else { pr.q(self.pos[1])[2] }, 1));
         }
-        if v.overlays && !v.cam && self.visible(0) {
+        // The Test world hides the camera and light: they are not part of it.
+        if v.overlays && !v.cam && !self.world && self.visible(0) {
             obs.push((pr.q(self.pos[0])[2], 0));
         }
-        if v.overlays && self.visible(2) {
+        if v.overlays && !self.world && self.visible(2) {
             obs.push((pr.q(self.pos[2])[2], 2));
         }
         obs.sort_by(|a, b| b.0.total_cmp(&a.0));

@@ -19,6 +19,9 @@ const WORLD_ZOOM_MAX: f32 = 5000.0;
 const EYE: f32 = 1.7;
 /// The camera sits this far behind the eyes (the orbit distance; it also tells the patch LOD where you look).
 const CAM_BACK: f32 = 0.3;
+/// Starting zoom: about 72 degrees across. Anything much narrower puts the horizon above the top of the view
+/// (the camera starts pitched 8 degrees down), so only the ground at your feet shows.
+const WORLD_ZOOM_START: f32 = 0.5;
 /// The window is re-centred when the player is this far from its middle on either axis.
 const RECENTER: f32 = 8.0 * WORLD_CELL;
 /// How fast the arrow keys turn the view, radians per second.
@@ -34,6 +37,8 @@ pub(crate) struct WorldState {
     /// Keys held right now (as typed: `z`, `space`, `left`, ...).
     keys: HashSet<String>,
     run: bool,
+    /// The camera from before the world was entered; leaving it (undo, open) goes back there.
+    pub(crate) view_before: Option<View>,
 }
 
 impl WorldState {
@@ -42,7 +47,7 @@ impl WorldState {
     }
 
     pub(crate) fn new() -> Self {
-        Self { origin: [0, 0], heights: vec![], walker: Walker::new(Vec3::ZERO), keys: HashSet::new(), run: false }
+        Self { origin: [0, 0], heights: vec![], walker: Walker::new(Vec3::ZERO), keys: HashSet::new(), run: false, view_before: None }
     }
 }
 
@@ -56,6 +61,8 @@ impl Blender {
         let (points, heights) = window_points([0, 0]);
         let cv: Vec<V3> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
         let cf: Vec<Vec<usize>> = window_faces().iter().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
+        // Loading again from inside the world keeps the camera from before the first load.
+        let view_before = if self.world { self.wld.view_before.take() } else { Some(self.view.clone()) };
         self.push_undo();
         self.redo.clear();
         self.pos[1] = [0.0; 3];
@@ -75,8 +82,8 @@ impl Blender {
         self.gpu.clear_for_world();
         // Start a little above the ground so the first thing you see is gravity.
         let ground = surface_height(&heights, 0.0, 0.0).unwrap_or(0.0);
-        self.wld = WorldState { origin: [0, 0], heights, walker: Walker::new(Vec3::new(0.0, 0.0, ground + 6.0)), keys: HashSet::new(), run: false };
-        self.view = View { yaw: 40.0 * D2R, pit: 8.0 * D2R, dist: CAM_BACK, zoom: 1.5, ..View::new() };
+        self.wld = WorldState { origin: [0, 0], heights, walker: Walker::new(Vec3::new(0.0, 0.0, ground + 6.0)), keys: HashSet::new(), run: false, view_before };
+        self.view = View { yaw: 40.0 * D2R, pit: 8.0 * D2R, dist: CAM_BACK, zoom: WORLD_ZOOM_START, ..View::new() };
         self.sync_walk_view();
         if !self.gpu.patch_on {
             self.toggle_patch_surface();

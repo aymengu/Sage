@@ -13,6 +13,12 @@ impl Blender {
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
+        // Leaving the Test world: its camera sits at walking height, which would be inside the restored object.
+        if self.world && !s.world {
+            if let Some(v) = self.wld.view_before.clone() {
+                self.view = v;
+            }
+        }
         self.pos = s.pos;
         self.rot = s.rot;
         self.scl = s.scl;
