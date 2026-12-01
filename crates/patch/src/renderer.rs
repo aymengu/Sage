@@ -280,6 +280,8 @@ pub struct PatchParams {
     pub occlusion: bool,
     /// 0 = solid, 1 = LOD heat tint, 2 = LOD heat only.
     pub shading: u32,
+    /// Surface colour (linear RGB); all zero keeps the shader's dark default.
+    pub base_color: [f32; 3],
     pub background: [f32; 4],
 }
 
@@ -291,6 +293,7 @@ impl Default for PatchParams {
             lod: true,
             occlusion: true,
             shading: 0,
+            base_color: [0.0; 3],
             background: [0.1, 0.1, 0.12, 1.0],
         }
     }
@@ -964,7 +967,7 @@ impl PatchRenderer {
             cfg3: [cage.list_cap as f32, TILE_LEVEL as f32, 0.0, 0.0],
             vpr: [0.0, 0.0, 1.0, 1.0],
             // eval_pos patch blend (0.75, see infinimesh `blend_for`).
-            cfg4: [0.75, 0.0, 0.0, 0.0],
+            cfg4: [0.75, params.base_color[0], params.base_color[1], params.base_color[2]],
         };
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uni));
@@ -1325,6 +1328,18 @@ mod tests {
         );
         assert!(f.stats.drawn_quads > 0.0);
         assert!(f.stats.tiles_per_level.iter().sum::<u32>() > 0);
+    }
+
+    #[test]
+    fn base_color_sets_the_surface_brightness() {
+        let Some(mut r) = gpu() else { return };
+        let gc = r.upload(&cube_cage().refine_to(24).unwrap()).unwrap();
+        let view = PatchView::looking_at(vec3(3.0, 2.5, 4.0), Vec3::ZERO);
+        let dark = PatchParams { occlusion: false, ..Default::default() };
+        let bright = PatchParams { base_color: [1.0; 3], ..dark };
+        let a = px(&r.render(&gc, &view, &dark, 64, 64), 32, 32);
+        let b = px(&r.render(&gc, &view, &bright, 64, 64), 32, 32);
+        assert!(b[0] > a[0] + 40, "dark {a:?} vs bright {b:?}");
     }
 
     #[test]
