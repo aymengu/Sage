@@ -231,3 +231,137 @@ fn a_refused_commit_throws_the_work_away_and_still_records_the_app_step() {
     assert!(s.undo());
     assert!(!s.app.world);
 }
+
+// ───────────── object ops (README What next 0b): the document is the state, no `Snap` ─────────────
+
+mod object_ops {
+    use forge_core::geometry::glam::Vec3;
+    use forge_core::geometry::Mesh;
+    use forge_core::ops::{Batch, RemoveObject, SetTransform, SetVisible};
+    use forge_core::{EditSession, ObjectId, OpError, Project, Timeline, Transform};
+
+    struct Rig {
+        p: Project,
+        ed: EditSession,
+        tl: Timeline<bool>,
+        cube: ObjectId,
+        other: ObjectId,
+    }
+
+    fn rig() -> Rig {
+        let mut p = Project::new();
+        let other = p.add_mesh_object("Other", Mesh::cube(1.0)).unwrap();
+        let cube = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
+        p.clear_history();
+        let ed = EditSession::open(&p, cube).unwrap();
+        Rig { p, ed, tl: Timeline::new(64), cube, other }
+    }
+
+    impl Rig {
+        fn at(&self, id: ObjectId) -> Vec3 {
+            self.p.doc().object(id).unwrap().transform.translation
+        }
+        fn go(&mut self, id: ObjectId, x: f32) {
+            let t = Transform::from_translation(Vec3::new(x, 0.0, 0.0));
+            self.tl.execute(&mut self.p, "Move", Box::new(SetTransform { id, transform: t }), None).unwrap();
+        }
+        fn edit(&mut self, z: f32) {
+            self.ed.checkpoint();
+            self.ed.mesh.pos[0][2] = z;
+            self.tl.commit(&mut self.ed, &mut self.p, "Edit", None).unwrap();
+        }
+        fn undo(&mut self) -> bool {
+            self.tl.undo(&mut self.p, &mut self.ed, || false).is_some()
+        }
+        fn redo(&mut self) -> bool {
+            self.tl.redo(&mut self.p, &mut self.ed, || false).is_some()
+        }
+    }
+
+    #[test]
+    fn object_moves_and_mesh_edits_share_one_timeline() {
+        let mut r = rig();
+        r.go(r.cube, 1.0);
+        r.edit(5.0);
+        r.go(r.other, 2.0);
+        assert_eq!(r.tl.len(), 3);
+        // Undo in the order they happened: the move of the other object, the edit, the first move.
+        assert!(r.undo());
+        assert_eq!(r.at(r.other), Vec3::ZERO);
+        assert_eq!(r.ed.mesh.pos[0][2], 5.0, "the edit is still there");
+        assert!(r.undo());
+        assert_ne!(r.ed.mesh.pos[0][2], 5.0, "the edit is undone, the working copy followed");
+        assert_eq!(r.at(r.cube).x, 1.0);
+        assert!(r.undo());
+        assert_eq!(r.at(r.cube), Vec3::ZERO);
+        assert!(!r.undo());
+        for _ in 0..3 {
+            assert!(r.redo());
+        }
+        assert_eq!((r.at(r.cube).x, r.at(r.other).x, r.ed.mesh.pos[0][2]), (1.0, 2.0, 5.0));
+    }
+
+    #[test]
+    fn a_batch_of_object_ops_is_one_step() {
+        let mut r = rig();
+        let t = Transform::from_translation(Vec3::new(0.0, 3.0, 0.0));
+        let ops: Vec<Box<dyn forge_core::Op>> = vec![
+            Box::new(SetTransform { id: r.cube, transform: t }),
+            Box::new(SetTransform { id: r.other, transform: t }),
+            Box::new(SetVisible { id: r.other, visible: false }),
+        ];
+        r.tl.execute(&mut r.p, "Move both", Box::new(Batch::new(ops)), None).unwrap();
+        assert_eq!(r.tl.len(), 1);
+        assert!(r.undo());
+        assert_eq!((r.at(r.cube), r.at(r.other)), (Vec3::ZERO, Vec3::ZERO));
+        assert!(r.p.doc().object(r.other).unwrap().visible);
+        assert!(r.redo());
+        assert_eq!(r.at(r.cube).y, 3.0);
+        assert!(!r.p.doc().object(r.other).unwrap().visible);
+    }
+
+    #[test]
+    fn deleting_the_edited_object_is_undoable_and_the_session_follows() {
+        let mut r = rig();
+        r.p.execute("Select", forge_core::ops::SetSelection { ids: vec![r.cube] }).unwrap();
+        r.p.clear_history();
+        r.tl.execute(&mut r.p, "Delete", Box::new(RemoveObject { id: r.cube }), None).unwrap();
+        assert!(!r.ed.exists(&r.p), "the edited object is gone: the app leaves edit mode");
+        assert!(r.undo());
+        assert!(r.ed.exists(&r.p), "undo brings it back under the same id");
+        assert_eq!(r.p.doc().selection(), &[r.cube], "and the selection with it");
+        assert!(r.redo());
+        assert!(r.p.doc().object(r.cube).is_none());
+    }
+
+    #[test]
+    fn a_refused_op_records_nothing() {
+        let mut r = rig();
+        let (rev, len) = (r.p.revision(), r.tl.len());
+        let ghost = ObjectId(9999);
+        let e = r.tl.execute(&mut r.p, "Move", Box::new(SetTransform { id: ghost, transform: Transform::IDENTITY }), Some(true));
+        assert_eq!(e, Err(OpError::MissingObject(ghost)));
+        assert_eq!((r.p.revision(), r.tl.len()), (rev, len), "no step, not even for the app state that came with it");
+        // A batch that fails half way rolls the first op back.
+        let t = Transform::from_translation(Vec3::X);
+        let ops: Vec<Box<dyn forge_core::Op>> = vec![
+            Box::new(SetTransform { id: r.cube, transform: t }),
+            Box::new(SetTransform { id: ghost, transform: t }),
+        ];
+        assert!(r.tl.execute(&mut r.p, "Move", Box::new(Batch::new(ops)), None).is_err());
+        assert_eq!(r.at(r.cube), Vec3::ZERO);
+        assert_eq!(r.tl.len(), len);
+    }
+
+    #[test]
+    fn app_state_that_came_with_the_op_undoes_with_it() {
+        let mut r = rig();
+        r.tl
+            .execute(&mut r.p, "Move", Box::new(SetTransform { id: r.cube, transform: Transform::from_translation(Vec3::Y) }), Some(false))
+            .unwrap();
+        let m = r.tl.undo(&mut r.p, &mut r.ed, || true).unwrap();
+        assert_eq!(m.restore, Some(false), "the app state from before comes back");
+        assert!(m.mesh, "and the document step was undone");
+        assert_eq!(r.at(r.cube), Vec3::ZERO);
+    }
+}

@@ -48,6 +48,15 @@ pub(crate) struct Saved {
     pub(crate) select: Selection,
     pub(crate) mode: SelectMode,
 }
+/// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
+/// a project file, README What next 0c).
+#[derive(Clone)]
+pub(crate) struct Saved {
+    pub(crate) snap: Snap,
+    pub(crate) mesh: EditMesh,
+    pub(crate) select: Selection,
+    pub(crate) mode: SelectMode,
+}
 #[derive(Clone)]
 pub(crate) struct Modal {
     pub(crate) obj: bool,
