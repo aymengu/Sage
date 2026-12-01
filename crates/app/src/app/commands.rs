@@ -157,6 +157,8 @@ impl Blender {
             Cmd::PatchSurface => self.toggle_patch_surface(),
             Cmd::PatchFast => self.toggle_patch_fast(),
             Cmd::TestWorld => self.load_test_world(),
+            Cmd::SelLoop => self.select_loops(),
+            Cmd::SelLinked => self.select_linked(),
             Cmd::SelMode(i) => self.set_select_mode(match i { 0 => SelectMode::Vertex, 1 => SelectMode::Edge, _ => SelectMode::Face }),
         }
     }

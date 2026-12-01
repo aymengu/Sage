@@ -251,7 +251,7 @@ impl Blender {
                 ("O", "Proportional editing (edit)"), ("X / Del", "Delete"), ("H · Alt H · Shift H", "Hide · unhide · hide unselected"),
                 ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera (1 3: not in edit)"), (". · Home", "Frame selected · reset view"),
                 ("Shift Z · Alt Z", "Wireframe · X-Ray"), ("Space · Shift Space", "Play · play reverse"), ("[ ]  ·  Up / Down", "Step 1 · jump 10 frames"),
-                ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"), ("E · I · Ctrl B · Ctrl R", "Extrude · inset · bevel · loop cut (edit)"),
+                ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"), ("E · I · Ctrl B · Ctrl R", "Extrude · inset · bevel · loop cut (edit)"), ("Shift L · Ctrl L", "Select edge loop · select linked (edit)"),
                 ("Ctrl S / O / N", "Save / open / new"), ("F12", "Render image"), ("Ctrl PgUp / PgDn", "Switch workspace"), ("F1 · ?", "This window"),
                 ("MMB / Alt+LMB", "Orbit (Shift pan, Ctrl zoom)"), ("Wheel", "Zoom (Ctrl/Shift pan, Alt scrub)"),
             ];
@@ -279,7 +279,7 @@ impl Blender {
 pub(crate) fn menu_items(id: usize) -> Vec<(&'static str, &'static str, Cmd)> {
     match id {
         0 => vec![("New / Reset Scene", "Ctrl N", Cmd::New), ("Save", "Ctrl S", Cmd::Save), ("Open Saved", "Ctrl O", Cmd::Open), ("Import OBJ / JSON...", "", Cmd::ImportObj), ("Edit Imported Model", "", Cmd::EditImported), ("Test World (patches)", "", Cmd::TestWorld), ("Clear Imported", "", Cmd::ClearImport), ("Quit", "", Cmd::Quit)],
-        1 => vec![("Undo", "Ctrl Z", Cmd::Undo), ("Redo", "Ctrl Shift Z", Cmd::Redo), ("Hide Selected", "H", Cmd::HideSel), ("Hide Unselected", "Shift H", Cmd::HideUns), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Deselect All", "Alt A", Cmd::Deselect), ("Restore Deleted", "", Cmd::Restore), ("Extrude", "E", Cmd::Extrude), ("Inset Faces", "I", Cmd::Inset), ("Bevel Edges", "Ctrl B", Cmd::Bevel), ("Loop Cut", "Ctrl R", Cmd::LoopCut)],
+        1 => vec![("Undo", "Ctrl Z", Cmd::Undo), ("Redo", "Ctrl Shift Z", Cmd::Redo), ("Hide Selected", "H", Cmd::HideSel), ("Hide Unselected", "Shift H", Cmd::HideUns), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Deselect All", "Alt A", Cmd::Deselect), ("Select Edge Loop", "Shift L", Cmd::SelLoop), ("Select Linked", "Ctrl L", Cmd::SelLinked), ("Restore Deleted", "", Cmd::Restore), ("Extrude", "E", Cmd::Extrude), ("Inset Faces", "I", Cmd::Inset), ("Bevel Edges", "Ctrl B", Cmd::Bevel), ("Loop Cut", "Ctrl R", Cmd::LoopCut)],
         2 => vec![("Render Image", "F12", Cmd::Render), ("Jump to Start", "", Cmd::Start), ("Jump to End", "", Cmd::End), ("Play / Pause", "Space", Cmd::Play)],
         3 => vec![("Wireframe", "Shift Z", Cmd::Wire), ("X-Ray", "Alt Z", Cmd::Xray), ("Overlays", "Shift Alt Z", Cmd::Overlays), ("Gizmo", "", Cmd::Gizmo), ("Patch Surface", "Shift P", Cmd::PatchSurface), ("Reset View", "Home", Cmd::ResetView)],
         4 => vec![("Keyboard Shortcuts", "F1", Cmd::Help)],

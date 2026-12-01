@@ -9,7 +9,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), cf: self.cf.clone(), cc: self.cc.clone(), kf: self.kf.clone(), world: self.world }
+        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), cf: self.cf.clone(), cc: self.cc.clone(), kf: self.kf.clone(), world: self.world, pick: self.pick_sel.clone(), sel_mode: self.sel_mode }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -25,7 +25,9 @@ impl Blender {
         self.hidden = s.hidden;
         self.deleted = s.deleted;
         self.sel = s.sel;
-        self.pick_sel = Selection::none(s.cv.len());
+        // The picked selection comes back with the mesh it was made on; one of another size is stale.
+        self.pick_sel = if s.pick.verts.len() == s.cv.len() { s.pick } else { Selection::none(s.cv.len()) };
+        self.sel_mode = s.sel_mode;
         self.cv = s.cv;
         self.cf = s.cf;
         self.cc = s.cc;
