@@ -8,7 +8,7 @@
 
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
-use forge_geometry::{parse_obj, place_on_ground, Mesh};
+use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
 use forge_patch::{Cage, GpuCage, PatchParams, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
@@ -196,7 +196,7 @@ impl Blender {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import OBJ".into()),
+            prompt: Some("Import OBJ or Blender crease JSON".into()),
         });
         self.gpu.pending = Some(Box::new(move || match rx.try_recv() {
             Ok(None) => Pick::Waiting,
@@ -227,7 +227,10 @@ impl Blender {
             Ok(t) => t,
             Err(e) => return self.say(format!("Import failed: {e}")),
         };
-        let mut mesh = match parse_obj(&text) {
+        // A `.json` file is a Blender cage export (Z-up, with edge creases); anything else is an OBJ (Y-up).
+        let is_json = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        let parsed = if is_json { parse_crease_json(&text).map_err(|e| e.to_string()) } else { parse_obj(&text).map_err(|e| e.to_string()) };
+        let mut mesh = match parsed {
             Ok(m) => m,
             Err(e) => return self.say(format!("Import failed: {e}")),
         };
@@ -238,7 +241,8 @@ impl Blender {
         if tris > MAX_IMPORT_TRIS {
             return self.say(format!("Import failed: {tris} triangles is over the {MAX_IMPORT_TRIS} limit"));
         }
-        if !place_on_ground(&mut mesh, IMPORT_EXTENT, IMPORT_CENTER) {
+        let placed = if is_json { place_on_ground_zup(&mut mesh, IMPORT_EXTENT, IMPORT_CENTER) } else { place_on_ground(&mut mesh, IMPORT_EXTENT, IMPORT_CENTER) };
+        if !placed {
             return self.say("Import failed: the model has no size");
         }
         let (verts, faces) = (mesh.point_count(), mesh.face_count());
@@ -533,4 +537,21 @@ fn with_creases(mut m: Mesh, cc: &BTreeMap<(usize, usize), f32>) -> Mesh {
         m.set_crease(*a as u32, *b as u32, *w);
     }
     m
+}
+
+/// Like `place_on_ground` for a model that is already Z-up (Blender exports): scales the longest side to
+/// `extent`, centres it on `center_xy` and rests it on the floor, with no axis change.
+fn place_on_ground_zup(mesh: &mut Mesh, extent: f32, center_xy: [f32; 2]) -> bool {
+    let Some((lo, hi)) = mesh.bounds() else { return false };
+    let size = hi - lo;
+    let longest = size.x.max(size.y).max(size.z);
+    if !longest.is_finite() || longest <= 0.0 || extent <= 0.0 {
+        return false;
+    }
+    let k = extent / longest;
+    let mid = (lo + hi) * 0.5;
+    for p in mesh.positions_mut() {
+        *p = Vec3::new((p.x - mid.x) * k + center_xy[0], (p.y - mid.y) * k + center_xy[1], (p.z - lo.z) * k);
+    }
+    true
 }

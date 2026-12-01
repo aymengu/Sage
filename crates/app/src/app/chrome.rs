@@ -278,7 +278,7 @@ impl Blender {
 
 pub(crate) fn menu_items(id: usize) -> Vec<(&'static str, &'static str, Cmd)> {
     match id {
-        0 => vec![("New / Reset Scene", "Ctrl N", Cmd::New), ("Save", "Ctrl S", Cmd::Save), ("Open Saved", "Ctrl O", Cmd::Open), ("Import OBJ...", "", Cmd::ImportObj), ("Edit Imported Model", "", Cmd::EditImported), ("Clear Imported", "", Cmd::ClearImport), ("Quit", "", Cmd::Quit)],
+        0 => vec![("New / Reset Scene", "Ctrl N", Cmd::New), ("Save", "Ctrl S", Cmd::Save), ("Open Saved", "Ctrl O", Cmd::Open), ("Import OBJ / JSON...", "", Cmd::ImportObj), ("Edit Imported Model", "", Cmd::EditImported), ("Clear Imported", "", Cmd::ClearImport), ("Quit", "", Cmd::Quit)],
         1 => vec![("Undo", "Ctrl Z", Cmd::Undo), ("Redo", "Ctrl Shift Z", Cmd::Redo), ("Hide Selected", "H", Cmd::HideSel), ("Hide Unselected", "Shift H", Cmd::HideUns), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Deselect All", "Alt A", Cmd::Deselect), ("Restore Deleted", "", Cmd::Restore)],
         2 => vec![("Render Image", "F12", Cmd::Render), ("Jump to Start", "", Cmd::Start), ("Jump to End", "", Cmd::End), ("Play / Pause", "Space", Cmd::Play)],
         3 => vec![("Wireframe", "Shift Z", Cmd::Wire), ("X-Ray", "Alt Z", Cmd::Xray), ("Overlays", "Shift Alt Z", Cmd::Overlays), ("Gizmo", "", Cmd::Gizmo), ("Reset View", "Home", Cmd::ResetView)],
