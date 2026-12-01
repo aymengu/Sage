@@ -9,7 +9,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), cf: self.cf.clone(), cc: self.cc.clone(), kf: self.kf.clone() }
+        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, cv: self.cv.clone(), cf: self.cf.clone(), cc: self.cc.clone(), kf: self.kf.clone(), world: self.world }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -24,6 +24,7 @@ impl Blender {
         self.cf = s.cf;
         self.cc = s.cc;
         self.kf = s.kf;
+        self.world = s.world;
     }
 
     pub(crate) fn push_undo(&mut self) {
@@ -71,6 +72,7 @@ impl Blender {
         self.cv = CV0.to_vec();
         self.cf = CF.iter().map(|f| f.to_vec()).collect();
         self.cc.clear();
+        self.world = false;
         self.kf = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
         self.kf_frame = 0;
         self.sel = Some(1);

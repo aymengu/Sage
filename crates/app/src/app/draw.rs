@@ -111,6 +111,10 @@ impl Blender {
 
     pub(crate) fn draw_cube(&self, d: &mut Dl, pr: &Proj) {
         let v = &self.view;
+        // The test world's 1500+ cage quads would only cover the surface with black lines.
+        if self.world && v.shading != 0 && !self.editing() {
+            return;
+        }
         let verts: Vec<V3> = self.cv.iter().map(|q| self.cube_t(*q)).collect();
         let sel = self.sel == Some(1);
         let wn = self.world_normals(&verts);

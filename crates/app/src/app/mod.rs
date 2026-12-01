@@ -12,6 +12,7 @@ mod input;
 mod render;
 mod gpu_view;
 mod modeling;
+mod test_world;
 use modeling::EditPre;
 
 pub(crate) use chrome::menu_items;
@@ -33,6 +34,8 @@ pub(crate) struct Snap {
     /// Edge creases, keyed by (low, high) vertex index; Blender's 0..=1 values.
     pub(crate) cc: BTreeMap<(usize, usize), f32>,
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
+    /// The test world is loaded (see `test_world.rs`).
+    pub(crate) world: bool,
 }
 #[derive(Clone)]
 pub(crate) struct Modal {
@@ -110,6 +113,8 @@ pub(crate) struct Blender {
     ann: Vec<Vec<[f32; 2]>>,
     meas: Vec<V3>,
     snap: bool,
+    /// The "Test" world is the editable object: hides the cage wireframe, enables fly keys and a deeper zoom.
+    pub(crate) world: bool,
     shelf: usize,
     toast: Option<(String, Instant)>,
     help: bool,
@@ -163,6 +168,7 @@ impl Blender {
             ann: vec![],
             meas: vec![],
             snap: false,
+            world: false,
             shelf: 0,
             toast: Some(("Welcome — press F1 for shortcuts".to_string(), Instant::now())),
             help: false,

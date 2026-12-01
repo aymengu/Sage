@@ -15,6 +15,7 @@ pub mod edit_ops;
 pub mod geometry_set;
 pub mod mesh;
 pub mod obj;
+pub mod test_world;
 
 pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};
 pub use crease_json::{parse_crease_json, CreaseJsonError};
@@ -24,3 +25,4 @@ pub use geometry_set::GeometrySet;
 pub use glam;
 pub use mesh::{Mesh, MeshError, POSITION};
 pub use obj::{parse_obj, place_on_ground, ObjError};
+pub use test_world::{terrain_height, test_world};

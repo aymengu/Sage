@@ -156,6 +156,7 @@ impl Blender {
             Cmd::LoopCut => self.edit_op_start('l'),
             Cmd::PatchSurface => self.toggle_patch_surface(),
             Cmd::PatchFast => self.toggle_patch_fast(),
+            Cmd::TestWorld => self.load_test_world(),
         }
     }
 
