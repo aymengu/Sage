@@ -9,14 +9,14 @@ pub(crate) use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 pub(crate) use std::collections::{BTreeMap, BTreeSet, HashSet};
-pub(crate) use forge_core::EditSession;
+pub(crate) use forge_core::{EditSession, ObjectId, Project, Timeline};
 pub(crate) use forge_geometry::{EditMesh, SelectMode, Selection};
 pub(crate) use std::f32::consts::{PI, TAU};
 pub(crate) use std::time::Instant;
 
 pub(crate) use crate::{
     actions::*,
-    app::{menu_items, tool_icon, Blender, Drag, GAx, Modal, Snap},
+    app::{menu_items, tool_icon, Blender, Drag, GAx, Modal, Saved, Snap},
     clip::*,
     consts::*,
     display_list::*,

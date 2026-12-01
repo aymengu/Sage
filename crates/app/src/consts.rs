@@ -20,6 +20,8 @@ pub(crate) const FILTERS: &[&str] = &["Blackman-Harris", "Box", "Gaussian"];
 pub(crate) const LOOKS: &[&str] = &["None", "High Contrast"];
 pub(crate) const METHODS: &[&str] = &["Probe", "Screen-Trace"];
 
+/// Most steps the undo timeline keeps.
+pub(crate) const UNDO_LIMIT: usize = 64;
 pub(crate) const CV0: [V3; 8] = [
     [-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.],
     [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],

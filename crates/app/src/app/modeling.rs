@@ -53,7 +53,8 @@ impl Blender {
     }
 
     /// E: pulls the selected faces (or open-boundary edges) out as new geometry and starts a move,
-    /// along the face normal when it lines up with an axis. Esc takes the extrusion back too.
+    /// along the face normal when it lines up with an axis. Extrude and move are ONE undo step,
+    /// committed when the move is confirmed; Esc takes the extrusion back too.
     pub(crate) fn extrude_sel(&mut self) {
         if !self.edit {
             return self.say("Extrude works in Edit Mode");
@@ -72,13 +73,18 @@ impl Blender {
         match m.extrude(&self.ed.select) {
             Err(e) => self.say(e),
             Ok(new) => {
-                self.push_undo();
+                self.ed.checkpoint();
+                let back = Box::new((self.ed.mesh.clone(), self.ed.select.clone(), self.ed.mode));
                 self.put_edit_mesh(m, &new, &kept);
-                self.modal_start('g');
+                self.modal_begin('g');
+                if self.modal.is_none() {
+                    // No move could start (nothing left selected): the extrusion alone is the step.
+                    return self.commit_edit("Extrude", None);
+                }
                 let wn = rotv(n, self.rot);
                 let l = dot(wn, wn).sqrt();
                 if let Some(mo) = self.modal.as_mut() {
-                    mo.undo_on_cancel = true;
+                    mo.back = Some(back);
                     if l > 1e-9 {
                         if let Some(a) = (0..3).find(|a| (wn[*a] / l).abs() > 0.9) {
                             mo.ax = a as i32;
@@ -115,7 +121,7 @@ impl Blender {
         if let Err(e) = tried {
             return self.say(e);
         }
-        self.push_undo();
+        self.ed.checkpoint();
         let chosen: Vec<usize> = (0..self.ed.mesh.pos.len()).filter(|k| self.ed.select.verts[*k]).collect();
         self.modal = Some(Modal {
             obj: false,
@@ -129,7 +135,7 @@ impl Blender {
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
             pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new() })),
-            undo_on_cancel: false,
+            back: None,
         });
         self.edit_op_update();
     }

@@ -24,7 +24,8 @@ impl Blender {
             self.say("Select the Cube first");
             return;
         }
-        self.modal = None;
+        // Leaving a running move / tool keeps what it did, so it is committed like a confirm.
+        self.modal_end(true);
         self.edit = m == 1;
         self.sculpt = m == 2;
         self.say(["Object Mode", "Edit Mode - 1 / 2 / 3 vertex / edge / face, G grab, A select all", "Sculpt Mode - X Draw, C Clay, S Smooth, G Grab"][m as usize]);

@@ -21,6 +21,9 @@ pub(crate) use draw::tool_icon;
 use crate::prelude::*;
 
 // ───────────────────────── app state ─────────────────────────
+/// App state that does not live in the `Project` yet (README, What next 0b): object transforms,
+/// visibility, keyframes. The mesh and its edit selection are NOT here: they are the `Project` mesh
+/// and `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
 #[derive(Clone)]
 pub(crate) struct Snap {
     pub(crate) pos: [V3; 3],
@@ -29,16 +32,18 @@ pub(crate) struct Snap {
     pub(crate) hidden: [bool; 3],
     pub(crate) deleted: [bool; 3],
     pub(crate) sel: Option<usize>,
-    pub(crate) cv: Vec<V3>,
-    pub(crate) cf: Vec<Vec<usize>>,
-    /// Edge creases, keyed by (low, high) vertex index; Blender's 0..=1 values.
-    pub(crate) cc: BTreeMap<(usize, usize), f32>,
     pub(crate) kf: [BTreeMap<i32, V3>; 3],
     /// The test world is loaded (see `test_world.rs`).
     pub(crate) world: bool,
-    /// Edit-mode selection and select mode, so undo / redo bring back what was picked.
-    pub(crate) pick: Selection,
-    pub(crate) sel_mode: SelectMode,
+}
+/// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
+/// a project file, README What next 0c).
+#[derive(Clone)]
+pub(crate) struct Saved {
+    pub(crate) snap: Snap,
+    pub(crate) mesh: EditMesh,
+    pub(crate) select: Selection,
+    pub(crate) mode: SelectMode,
 }
 #[derive(Clone)]
 pub(crate) struct Modal {
@@ -54,8 +59,9 @@ pub(crate) struct Modal {
     pub(crate) sel: Vec<usize>,
     /// Set while an inset / bevel / loop cut runs (it rebuilds its result from this).
     pub(crate) pre: Option<Box<EditPre>>,
-    /// Esc also undoes the edit that started this move (extrude).
-    pub(crate) undo_on_cancel: bool,
+    /// Esc puts this back instead of only undoing the move: the mesh, selection and select mode from
+    /// before the extrusion that started it (extrude + move are one step).
+    pub(crate) back: Option<Box<(EditMesh, Selection, SelectMode)>>,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Drag {
@@ -99,17 +105,19 @@ pub(crate) struct Blender {
     kf: [BTreeMap<i32, V3>; 3],
     kf_frame: i32,
     modal: Option<Modal>,
-    saved: Option<Snap>,
+    saved: Option<Saved>,
     edit: bool,
-    /// Edit-mode selection (vertices, edges and faces) and which of the three a click picks.
+    /// The document: today it holds the editable object as one mesh object (more in What next 0b).
+    /// Only `EditSession::commit` writes to it, through `tl`.
+    proj: Project,
     /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
-    /// which of vertex / edge / face a click picks (`ed.mode`). Detached from the document until the
-    /// mesh becomes a document object (README, What next 0).
+    /// which of vertex / edge / face a click picks (`ed.mode`). Tools change the working copy freely;
+    /// `commit_edit` makes a tool one undo step in `proj`.
     ed: EditSession,
     sculpt: bool,
     brush: usize,
-    undo: Vec<Snap>,
-    redo: Vec<Snap>,
+    /// The ONE undo timeline: app state steps and `proj` mesh steps in the order they happened.
+    tl: Timeline<Snap>,
     pv: BTreeMap<String, f32>,
     sec: BTreeMap<&'static str, bool>,
     prop_tab: usize,
@@ -138,6 +146,7 @@ pub(crate) struct Blender {
 
 impl Blender {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let (proj, ed) = scene::cube_project();
         Self {
             focus: cx.focus_handle(),
             tab: 0,
@@ -159,11 +168,11 @@ impl Blender {
             modal: None,
             saved: None,
             edit: false,
-            ed: EditSession::detached(EditMesh { pos: CV0.to_vec(), faces: CF.iter().map(|f| f.to_vec()).collect(), creases: BTreeMap::new() }),
+            ed,
+            proj,
             sculpt: false,
             brush: 0,
-            undo: vec![],
-            redo: vec![],
+            tl: Timeline::new(UNDO_LIMIT),
             pv: BTreeMap::new(),
             sec: BTreeMap::new(),
             prop_tab: 1,

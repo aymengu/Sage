@@ -334,8 +334,8 @@ impl Blender {
         let cf: Vec<Vec<usize>> = imp.mesh.iter_faces().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
         let creases: BTreeMap<(usize, usize), f32> = imp.mesh.creases().iter().map(|((a, b), w)| ((*a as usize, *b as usize), *w)).collect();
         let name = imp.name.clone();
-        self.push_undo();
-        self.redo.clear();
+        let before = self.snapshot();
+        self.ed.checkpoint();
         self.pos[1] = [ctr.x, ctr.y, ctr.z];
         self.rot = [0.0; 3];
         self.scl = [1.0; 3];
@@ -349,6 +349,7 @@ impl Blender {
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases = creases;
         self.world = false;
+        self.commit_edit("Import model", Some(before));
         self.gpu.imported = None;
         self.gpu.imp_gpu = None;
         self.gpu.drop_frame();
@@ -678,7 +679,7 @@ impl Blender {
             return self.say("Crease: select at least one edge first");
         }
         let all_sharp = edges.iter().all(|e| self.ed.mesh.creases.get(e).is_some_and(|w| *w >= 1.0));
-        self.push_undo();
+        self.ed.checkpoint();
         for e in &edges {
             if all_sharp {
                 self.ed.mesh.creases.remove(e);
@@ -686,6 +687,7 @@ impl Blender {
                 self.ed.mesh.creases.insert(*e, 1.0);
             }
         }
+        self.commit_edit("Crease", None);
         self.gpu.drop_frame();
         let n = edges.len();
         self.say(if all_sharp { format!("Crease cleared on {n} edge(s)") } else { format!("Crease set on {n} edge(s)") });
