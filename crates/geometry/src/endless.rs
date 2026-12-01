@@ -232,6 +232,31 @@ fn bumps(x: f64, y: f64, cell: f64, k: &Bumps) -> f64 {
     sum
 }
 
+/// Height of the land as a lattice cell of width `cell` should show it: the **average of the full-detail
+/// land over the cell's footprint**, taken on a small grid of sample points (1 for the near cells, up
+/// to 4x4 for the widest). Averaging keeps the *mass* of every feature at every distance: a far
+/// mountain is a broad low shape that is really there and simply sharpens as you walk to it, and a
+/// boulder or spire you leave behind blurs into the ground instead of switching off. (Dropping detail by
+/// cell size, as `world_height`'s own `cell` argument does, loses features and even flips ridged
+/// mountains to a plateau, which is why the window does not use it.) With `cell <= 5` it is exactly
+/// `world_height(x, y, 2.5)`, so the walking surface in the uniform middle is unchanged.
+pub fn world_height_filtered(x: f64, y: f64, cell: f64) -> f32 {
+    const NEAR: f64 = 2.5;
+    let n = ((cell / 5.0).ceil() as usize).clamp(1, 4);
+    if n == 1 {
+        return world_height(x, y, NEAR);
+    }
+    let step = cell / n as f64;
+    let start = -0.5 * cell + 0.5 * step;
+    let mut sum = 0.0f64;
+    for j in 0..n {
+        for i in 0..n {
+            sum += world_height(x + start + i as f64 * step, y + start + j as f64 * step, NEAR) as f64;
+        }
+    }
+    (sum / (n * n) as f64) as f32
+}
+
 // ───────────────────────── the window ─────────────────────────
 
 /// Distance from the window's middle of lattice line `k` (`-N/2 ..= N/2`), in world units.
@@ -286,7 +311,7 @@ pub fn window_points(origin: [i64; 2]) -> (Vec<Vec3>, Vec<f32>) {
                 2 => 0.7,
                 _ => 1.0,
             };
-            heights[j * n1 + i] = world_height(gx, gy, cell) * fade;
+            heights[j * n1 + i] = world_height_filtered(gx, gy, cell) * fade;
         }
     }
     let mut pts = Vec::with_capacity(2 * n1 * n1);
@@ -620,13 +645,13 @@ mod tests {
 
     #[test]
     fn far_land_keeps_the_big_shapes() {
-        // Coarse cells keep the mountains and basins: heights at cell 2.5 and cell 40 agree to within
-        // the detail that is smaller than 40 units, which is a fraction of the relief.
+        // Coarse cells keep the mountains and basins: the filtered heights at cell 2.5 and cell 40 agree to
+        // within the detail that is smaller than 40 units, which is a fraction of the relief.
         let (mut err, mut var, mut n) = (0.0f64, 0.0f64, 0);
         for j in 0..80 {
             for i in 0..80 {
                 let (x, y) = (i as f64 * 150.0 - 6000.0, j as f64 * 150.0 - 6000.0);
-                let (a, b) = (world_height(x, y, 2.5) as f64, world_height(x, y, 40.0) as f64);
+                let (a, b) = (world_height(x, y, 2.5) as f64, world_height_filtered(x, y, 40.0) as f64);
                 err += (a - b).powi(2);
                 var += a * a;
                 n += 1;
@@ -751,6 +776,52 @@ mod tests {
             }
             eprintln!("window_points for a shift of {shift:?}: {ms:.2} ms");
         }
+    }
+
+    #[test]
+    fn what_is_far_away_is_still_there_when_you_arrive() {
+        // Cell size at the window's far end is about 215 units. The filtered far land must keep the
+        // big shapes: compare it with a brute-force 24x24 average of the same land, and check that the
+        // far view of a mountain range is high where the near view is high (never a flat plateau).
+        let cell = 200.0;
+        let mut worst = 0.0f32;
+        let (mut hi_far, mut hi_near, mut n) = (0, 0, 0);
+        for j in 0..40 {
+            for i in 0..40 {
+                let (x, y) = (i as f64 * 1300.0 - 26_000.0, j as f64 * 1300.0 - 26_000.0);
+                let far = world_height_filtered(x, y, cell);
+                let mut sum = 0.0f64;
+                for b in 0..24 {
+                    for a in 0..24 {
+                        sum += world_height(x + (a as f64 + 0.5) * cell / 24.0 - cell / 2.0, y + (b as f64 + 0.5) * cell / 24.0 - cell / 2.0, 2.5) as f64;
+                    }
+                }
+                let truth = (sum / 576.0) as f32;
+                worst = worst.max((far - truth).abs());
+                hi_far += (far > 30.0) as i32;
+                hi_near += (truth > 30.0) as i32;
+                n += 1;
+            }
+        }
+        assert!(worst < 14.0, "far height off by {worst} from the true average");
+        assert!((hi_far - hi_near).abs() <= n / 25 + 1, "mountain share far {hi_far} vs real {hi_near} of {n}");
+    }
+
+    #[test]
+    fn near_cells_are_the_exact_land() {
+        for &(x, y) in &[(0.0, 0.0), (123.4, -56.7), (5e6, -3e6)] {
+            assert_eq!(world_height_filtered(x, y, 2.5), world_height(x, y, 2.5));
+            assert_eq!(world_height_filtered(x, y, 5.0), world_height(x, y, 2.5));
+        }
+    }
+
+    #[test]
+    fn a_window_far_away_costs_little_to_build() {
+        let t = std::time::Instant::now();
+        let _ = window_points([123_456_789, 55]);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!("window_points (filtered): {ms:.1} ms");
+        assert!(ms < 2000.0, "{ms} ms");
     }
 
     // ── walking ──

@@ -23,7 +23,7 @@ pub use crease_json::{parse_crease_json, CreaseJsonError};
 pub use curves::Curves;
 pub use edit_ops::EditMesh;
 pub use endless::{
-    lattice_offset, surface_height, window_faces, window_points, world_height, world_horizon, world_window, WalkInput, Walker, WORLD_CELL, WORLD_FLOOR, WORLD_N, WORLD_UNI,
+    lattice_offset, surface_height, window_faces, window_points, world_height, world_height_filtered, world_horizon, world_window, WalkInput, Walker, WORLD_CELL, WORLD_FLOOR, WORLD_N, WORLD_UNI,
 };
 pub use geometry_set::GeometrySet;
 pub use glam;
