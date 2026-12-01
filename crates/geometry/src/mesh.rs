@@ -38,6 +38,10 @@ pub struct Mesh {
     faces: AttributeSet,
     face_offsets: Vec<u32>,
     corner_points: Vec<u32>,
+    /// Edge creases in Blender's 0..=1 range, keyed by (low, high) point index, sorted, only
+    /// values > 0. Sparse because almost every edge is smooth.
+    #[serde(default)]
+    creases: Vec<((u32, u32), f32)>,
 }
 
 impl Default for Mesh {
@@ -66,7 +70,7 @@ impl Mesh {
         }
         let mut points = AttributeSet::new(n);
         points.insert(POSITION, AttrData::Vec3(positions)).expect("length matches");
-        Ok(Self { points, faces: AttributeSet::new(polys.len()), face_offsets, corner_points })
+        Ok(Self { points, faces: AttributeSet::new(polys.len()), face_offsets, corner_points, creases: Vec::new() })
     }
 
     /// Axis-aligned cube spanning `-h..h` on each axis, outward CCW winding.
@@ -105,6 +109,44 @@ impl Mesh {
     }
     pub fn faces_mut(&mut self) -> &mut AttributeSet {
         &mut self.faces
+    }
+
+    /// True when `a`-`b` is an edge of some face.
+    pub fn has_edge(&self, a: u32, b: u32) -> bool {
+        self.iter_faces().any(|f| (0..f.len()).any(|k| {
+            let (x, y) = (f[k], f[(k + 1) % f.len()]);
+            (x == a && y == b) || (x == b && y == a)
+        }))
+    }
+
+    /// Set the crease of edge `a`-`b` (Blender's 0..=1: 0 smooth, 1 infinitely sharp, values in
+    /// between are semi-sharp). Returns false, changing nothing, when `a`-`b` is not an edge.
+    pub fn set_crease(&mut self, a: u32, b: u32, value: f32) -> bool {
+        if !self.has_edge(a, b) {
+            return false;
+        }
+        let key = (a.min(b), a.max(b));
+        let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        match self.creases.binary_search_by_key(&key, |c| c.0) {
+            Ok(i) if v > 0.0 => self.creases[i].1 = v,
+            Ok(i) => {
+                self.creases.remove(i);
+            }
+            Err(i) if v > 0.0 => self.creases.insert(i, (key, v)),
+            Err(_) => {}
+        }
+        true
+    }
+
+    /// Crease of edge `a`-`b` (0 when smooth or not an edge).
+    pub fn crease(&self, a: u32, b: u32) -> f32 {
+        let key = (a.min(b), a.max(b));
+        self.creases.binary_search_by_key(&key, |c| c.0).map_or(0.0, |i| self.creases[i].1)
+    }
+
+    /// All creased edges, sorted, as ((low, high), crease in 0..=1).
+    pub fn creases(&self) -> &[((u32, u32), f32)] {
+        &self.creases
     }
 
     pub fn positions(&self) -> &[Vec3] {
@@ -190,6 +232,23 @@ mod tests {
         m.points_mut().ensure("mask", AttrKind::F32).unwrap();
         assert_eq!(m.points().f32s("mask").unwrap().len(), 8);
         assert!(m.points_mut().ensure("mask", AttrKind::Vec3).is_err());
+    }
+
+    #[test]
+    fn creases_are_stored_sparsely_and_only_on_real_edges() {
+        let mut m = Mesh::cube(1.0);
+        assert!(m.creases().is_empty());
+        assert!(m.set_crease(1, 0, 0.5)); // either order
+        assert!(m.set_crease(2, 3, 2.0)); // clamped to 1
+        assert!(!m.set_crease(0, 2, 1.0)); // a face diagonal, not an edge
+        assert_eq!(m.crease(0, 1), 0.5);
+        assert_eq!(m.crease(3, 2), 1.0);
+        assert_eq!(m.crease(0, 2), 0.0);
+        assert_eq!(m.creases().len(), 2);
+        assert!(m.set_crease(0, 1, 0.0)); // 0 clears it
+        assert_eq!(m.creases(), &[((2, 3), 1.0)]);
+        let again: Mesh = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(again, m);
     }
 
     #[test]

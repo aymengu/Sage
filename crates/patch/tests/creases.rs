@@ -201,3 +201,35 @@ fn creased_patches_stay_crack_free() {
         );
     }
 }
+
+#[test]
+fn the_mesh_path_gives_the_same_cage_as_building_it_by_hand() {
+    for case in CASES {
+        let mesh = forge_geometry::parse_crease_json(&fixture(&format!("{case}.json"))).unwrap();
+        let from_mesh = Cage::from_mesh(&mesh).unwrap();
+        let by_hand = load_cage(case);
+        assert_eq!(from_mesh.pos, by_hand.pos, "{case}");
+        assert_eq!(from_mesh.quads, by_hand.quads, "{case}");
+        assert_eq!(from_mesh.creases, by_hand.creases, "{case}");
+        // And so do the patches the app would draw.
+        let (a, b) = (from_mesh.refine_to(100).unwrap(), by_hand.refine_to(100).unwrap());
+        assert_eq!(limit::build(&a), limit::build(&b), "{case}");
+    }
+}
+
+#[test]
+fn creases_survive_the_triangle_to_quad_step() {
+    use forge_geometry::Mesh;
+    let pos = vec![Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0)];
+    let tris: [&[u32]; 4] = [&[0, 1, 2], &[0, 3, 1], &[0, 2, 3], &[1, 3, 2]];
+    let mut m = Mesh::from_polygons(pos, &tris).unwrap();
+    assert!(m.set_crease(0, 1, 1.0));
+    let infinite = Cage::from_mesh(&m).unwrap();
+    assert_eq!(infinite.creases.len(), 2, "the creased edge is split in two");
+    assert!(infinite.creases.iter().all(|&(_, s)| s == SHARPNESS_INFINITE));
+    m.set_crease(0, 1, 0.5); // sharpness 2.5, one step used by the triangle split
+    let half = Cage::from_mesh(&m).unwrap();
+    assert!(half.creases.iter().all(|&(_, s)| (s - 1.5).abs() < 1e-6));
+    m.set_crease(0, 1, 0.0);
+    assert!(Cage::from_mesh(&m).unwrap().creases.is_empty());
+}
