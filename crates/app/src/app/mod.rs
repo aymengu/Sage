@@ -11,6 +11,8 @@ mod editors;
 mod input;
 mod render;
 mod gpu_view;
+mod modeling;
+use modeling::EditPre;
 
 pub(crate) use chrome::menu_items;
 pub(crate) use draw::tool_icon;
@@ -44,6 +46,10 @@ pub(crate) struct Modal {
     pub(crate) scl: V3,
     pub(crate) cv: Vec<V3>,
     pub(crate) sel: Vec<usize>,
+    /// Set while an inset / bevel / loop cut runs (it rebuilds its result from this).
+    pub(crate) pre: Option<Box<EditPre>>,
+    /// Esc also undoes the edit that started this move (extrude).
+    pub(crate) undo_on_cancel: bool,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Drag {

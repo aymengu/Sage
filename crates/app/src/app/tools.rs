@@ -119,7 +119,7 @@ impl Blender {
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel, pre: None, undo_on_cancel: false });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -130,13 +130,16 @@ impl Blender {
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel: vec![] });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.cv.clone(), sel: vec![], pre: None, undo_on_cancel: false });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
 
     pub(crate) fn modal_update(&mut self) {
         let (Some(m), Some(area)) = (self.modal.clone(), self.vp) else { return };
+        if m.pre.is_some() {
+            return self.edit_op_update();
+        }
         let d = [self.mouse[0] - m.start[0], self.mouse[1] - m.start[1]];
         let pr = self.proj(area);
         let t = d[0] - d[1];
@@ -225,7 +228,13 @@ impl Blender {
 
     pub(crate) fn modal_end(&mut self, ok: bool) {
         if let Some(m) = self.modal.take() {
-            if !ok {
+            if !ok && m.pre.is_some() {
+                self.undo.pop();
+                if let Some(p) = m.pre.as_deref() {
+                    self.edit_op_restore(p);
+                }
+                self.say("Cancelled");
+            } else if !ok {
                 self.undo.pop();
                 if m.obj {
                     self.pos[m.i] = m.pos;
@@ -235,6 +244,9 @@ impl Blender {
                     self.cv = m.cv;
                 }
                 self.say("Cancelled");
+                if m.undo_on_cancel {
+                    self.undo_step();
+                }
             }
         }
     }

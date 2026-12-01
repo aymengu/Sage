@@ -1,0 +1,913 @@
+//! Basic modeling operations on a plain polygon mesh: extrude, inset, bevel and loop cut.
+//!
+//! The operations work on [`EditMesh`], the same shape of data the editor keeps (positions, polygon
+//! corner lists, per-edge creases), so they are headless and unit tested. Each one takes the vertex
+//! selection as flags, changes the mesh in place only when it succeeds, and returns the vertices that
+//! should be selected afterwards. Faces keep their counter-clockwise winding, so a closed mesh stays a
+//! closed, consistently oriented mesh.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+type V3 = [f32; 3];
+
+/// New points made while bevelling: cut points on edges and shared corner points.
+struct BevelPoints<'a> {
+    src: &'a [V3],
+    sel_edges: &'a HashSet<(usize, usize)>,
+    width: f32,
+    pos: Vec<V3>,
+    cut: HashMap<(usize, usize), usize>,
+    qs: HashMap<(usize, usize), usize>,
+    created: Vec<usize>,
+}
+
+impl BevelPoints<'_> {
+    /// The point on edge v-w at `width` from v (at most just under half way).
+    fn cut_point(&mut self, v: usize, w: usize) -> usize {
+        if let Some(id) = self.cut.get(&(v, w)) {
+            return *id;
+        }
+        let d = sub(self.src[w], self.src[v]);
+        let l = len(d).max(1e-12);
+        self.pos.push(add(self.src[v], mul(d, self.width.min(0.49 * l) / l)));
+        let id = self.pos.len() - 1;
+        self.created.push(id);
+        self.cut.insert((v, w), id);
+        id
+    }
+
+    /// What replaces vertex `v` in the face corner `c` whose neighbours are `p` (before) and `n` (after).
+    fn corner(&mut self, v: usize, p: usize, n: usize, c: (usize, usize)) -> Vec<usize> {
+        let (sp, sn) = (self.sel_edges.contains(&key(v, p)), self.sel_edges.contains(&key(v, n)));
+        match (sp, sn) {
+            (true, true) => {
+                if let Some(id) = self.qs.get(&c) {
+                    return vec![*id];
+                }
+                let (up, un) = (sub(self.src[p], self.src[v]), sub(self.src[n], self.src[v]));
+                let (lp, ln) = (len(up).max(1e-12), len(un).max(1e-12));
+                let (up, un) = (mul(up, 1.0 / lp), mul(un, 1.0 / ln));
+                let d = self.width.min(0.45 * lp.min(ln));
+                self.pos.push(add(self.src[v], mul(add(up, un), d / (1.0 + dot(up, un)).max(0.05))));
+                let id = self.pos.len() - 1;
+                self.created.push(id);
+                self.qs.insert(c, id);
+                vec![id]
+            }
+            (true, false) => vec![self.cut_point(v, n)],
+            (false, true) => vec![self.cut_point(v, p)],
+            (false, false) => vec![self.cut_point(v, p), self.cut_point(v, n)],
+        }
+    }
+}
+
+/// How a face region splits for extrude and inset.
+struct RegionSplit {
+    /// The region's faces, in order.
+    faces: Vec<usize>,
+    /// For each new vertex, the original vertex it copies.
+    groups: Vec<usize>,
+    /// Which new vertex each (face, corner) of the region takes, where one is needed.
+    corner_group: HashMap<(usize, usize), usize>,
+    /// Region edges with only one region face, as (face, corner) walking corner -> corner + 1.
+    boundary: Vec<(usize, usize)>,
+}
+
+/// A polygon mesh as the editor stores it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditMesh {
+    pub pos: Vec<V3>,
+    pub faces: Vec<Vec<usize>>,
+    /// Edge creases keyed by (low, high) vertex index, Blender's 0..=1 values.
+    pub creases: BTreeMap<(usize, usize), f32>,
+}
+
+fn key(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: V3, s: f32) -> V3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn len(a: V3) -> f32 {
+    dot(a, a).sqrt()
+}
+fn lerp(a: V3, b: V3, t: f32) -> V3 {
+    add(a, mul(sub(b, a), t))
+}
+
+impl EditMesh {
+    pub fn new(pos: Vec<V3>, faces: Vec<Vec<usize>>) -> Self {
+        Self { pos, faces, creases: BTreeMap::new() }
+    }
+
+    /// Faces whose every corner is selected.
+    pub fn selected_faces(&self, sel: &[bool]) -> Vec<usize> {
+        let on = |v: usize| sel.get(v).copied().unwrap_or(false);
+        (0..self.faces.len()).filter(|i| self.faces[*i].len() >= 3 && self.faces[*i].iter().all(|v| on(*v))).collect()
+    }
+
+    /// Edges whose two ends are both selected, each once as (low, high).
+    pub fn selected_edges(&self, sel: &[bool]) -> Vec<(usize, usize)> {
+        let on = |v: usize| sel.get(v).copied().unwrap_or(false);
+        let mut out = BTreeSet::new();
+        for f in &self.faces {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                if a != b && on(a) && on(b) {
+                    out.insert(key(a, b));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    fn edge_faces(&self) -> HashMap<(usize, usize), Vec<usize>> {
+        let mut m: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (i, f) in self.faces.iter().enumerate() {
+            for k in 0..f.len() {
+                m.entry(key(f[k], f[(k + 1) % f.len()])).or_default().push(i);
+            }
+        }
+        m
+    }
+
+    fn centroid(&self, f: &[usize]) -> V3 {
+        let mut c = [0.0; 3];
+        for v in f {
+            c = add(c, self.pos[*v]);
+        }
+        mul(c, 1.0 / f.len().max(1) as f32)
+    }
+
+    /// Splits a face region into the pieces that need their own copy of a vertex. A vertex on the
+    /// region's edge gets one copy per connected wedge of region faces around it, so two parts of
+    /// the region that only touch at a corner do not share a copy.
+    fn split_region(&self, region: &HashSet<usize>) -> RegionSplit {
+        let mut count: HashMap<(usize, usize), u32> = HashMap::new();
+        for i in region {
+            let f = &self.faces[*i];
+            for k in 0..f.len() {
+                *count.entry(key(f[k], f[(k + 1) % f.len()])).or_default() += 1;
+            }
+        }
+        let mut outside = HashSet::new();
+        for (i, f) in self.faces.iter().enumerate() {
+            if !region.contains(&i) {
+                outside.extend(f.iter().copied());
+            }
+        }
+        let mut boundary = vec![];
+        let mut touched: HashSet<usize> = HashSet::new();
+        let mut sorted: Vec<usize> = region.iter().copied().collect();
+        sorted.sort_unstable();
+        for fi in &sorted {
+            let f = &self.faces[*fi];
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                if count[&key(a, b)] == 1 {
+                    boundary.push((*fi, k));
+                    touched.insert(a);
+                    touched.insert(b);
+                }
+            }
+            for v in f {
+                if outside.contains(v) {
+                    touched.insert(*v);
+                }
+            }
+        }
+        // Corners of region faces at vertices that need copies, joined when they share an edge there.
+        let mut corners: Vec<(usize, usize)> = vec![];
+        for fi in &sorted {
+            for (k, v) in self.faces[*fi].iter().enumerate() {
+                if touched.contains(v) {
+                    corners.push((*fi, k));
+                }
+            }
+        }
+        let mut parent: Vec<usize> = (0..corners.len()).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        let mut by_edge: HashMap<(usize, usize), usize> = HashMap::new();
+        for (i, (fi, k)) in corners.iter().enumerate() {
+            let f = &self.faces[*fi];
+            let v = f[*k];
+            for w in [f[(k + f.len() - 1) % f.len()], f[(k + 1) % f.len()]] {
+                if let Some(j) = by_edge.insert((v, w), i) {
+                    let (ra, rb) = (find(&mut parent, i), find(&mut parent, j));
+                    parent[ra] = rb;
+                }
+            }
+        }
+        let mut group_of_root: HashMap<usize, usize> = HashMap::new();
+        let mut groups: Vec<usize> = vec![];
+        let mut corner_group = HashMap::new();
+        for (i, c) in corners.iter().enumerate() {
+            let r = find(&mut parent, i);
+            let g = *group_of_root.entry(r).or_insert_with(|| {
+                groups.push(self.faces[c.0][c.1]);
+                groups.len() - 1
+            });
+            corner_group.insert(*c, g);
+        }
+        RegionSplit { faces: sorted, groups, corner_group, boundary }
+    }
+
+    /// Writes the split into `out`: a new vertex per group (placed by `place`), the region faces
+    /// re-pointed to them and a quad along every boundary edge. Returns the new vertices plus the
+    /// region's untouched interior vertices.
+    fn apply_split(&self, out: &mut EditMesh, sp: &RegionSplit, mut place: impl FnMut(usize, &[usize]) -> V3) -> Vec<usize> {
+        let mut group_faces: Vec<Vec<usize>> = vec![vec![]; sp.groups.len()];
+        for ((fi, _), g) in &sp.corner_group {
+            group_faces[*g].push(*fi);
+        }
+        let first = out.pos.len();
+        for (g, v) in sp.groups.iter().enumerate() {
+            group_faces[g].sort_unstable();
+            group_faces[g].dedup();
+            out.pos.push(place(*v, &group_faces[g]));
+        }
+        for fi in &sp.faces {
+            for k in 0..out.faces[*fi].len() {
+                if let Some(g) = sp.corner_group.get(&(*fi, k)) {
+                    out.faces[*fi][k] = first + g;
+                }
+            }
+        }
+        for (fi, k) in &sp.boundary {
+            let f = &self.faces[*fi];
+            let kn = (k + 1) % f.len();
+            let (a, b) = (f[*k], f[kn]);
+            out.faces.push(vec![a, b, first + sp.corner_group[&(*fi, kn)], first + sp.corner_group[&(*fi, *k)]]);
+        }
+        let mut sel: BTreeSet<usize> = (first..first + sp.groups.len()).collect();
+        for fi in &sp.faces {
+            sel.extend(out.faces[*fi].iter().copied());
+        }
+        sel.into_iter().collect()
+    }
+
+    /// Duplicates the boundary of the selected faces and joins it to the originals with a ring of
+    /// quads, so the region can be pulled out. Without selected faces, selected boundary edges are
+    /// extruded into new quads instead. Returns the new vertices; the caller moves them.
+    pub fn extrude(&mut self, sel: &[bool]) -> Result<Vec<usize>, String> {
+        let faces = self.selected_faces(sel);
+        if faces.is_empty() {
+            return self.extrude_edges(sel);
+        }
+        let region: HashSet<usize> = faces.iter().copied().collect();
+        let sp = self.split_region(&region);
+        let mut out = self.clone();
+        let new = self.apply_split(&mut out, &sp, |v, _| self.pos[v]);
+        *self = out;
+        Ok(new)
+    }
+
+    fn extrude_edges(&mut self, sel: &[bool]) -> Result<Vec<usize>, String> {
+        let edges = self.selected_edges(sel);
+        if edges.is_empty() {
+            return Err("Extrude: select faces or edges".into());
+        }
+        let ef = self.edge_faces();
+        let mut dir: Vec<(usize, usize)> = vec![];
+        for (a, b) in &edges {
+            let fs = &ef[&key(*a, *b)];
+            if fs.len() != 1 {
+                return Err("Extrude: select faces, or edges on the open boundary".into());
+            }
+            let f = &self.faces[fs[0]];
+            let k = (0..f.len()).find(|k| key(f[*k], f[(*k + 1) % f.len()]) == (*a, *b)).unwrap_or(0);
+            dir.push((f[k], f[(k + 1) % f.len()]));
+        }
+        let mut out = self.clone();
+        let mut copy: HashMap<usize, usize> = HashMap::new();
+        for (a, b) in &dir {
+            for v in [a, b] {
+                copy.entry(*v).or_insert_with(|| {
+                    out.pos.push(self.pos[*v]);
+                    out.pos.len() - 1
+                });
+            }
+        }
+        for (a, b) in &dir {
+            // The face walks a -> b, so the new quad walks b -> a.
+            out.faces.push(vec![*b, *a, copy[a], copy[b]]);
+        }
+        let mut new: Vec<usize> = copy.values().copied().collect();
+        new.sort_unstable();
+        *self = out;
+        Ok(new)
+    }
+
+    /// Insets the selected faces: the boundary of the region is copied and pulled `t` (0..1) of the
+    /// way towards the centres of the faces it belongs to, and a ring of quads fills the gap.
+    pub fn inset(&mut self, sel: &[bool], t: f32) -> Result<Vec<usize>, String> {
+        let faces = self.selected_faces(sel);
+        if faces.is_empty() {
+            return Err("Inset: select at least one face".into());
+        }
+        let region: HashSet<usize> = faces.iter().copied().collect();
+        let sp = self.split_region(&region);
+        let t = t.clamp(0.0, 0.98);
+        let mut out = self.clone();
+        let new = self.apply_split(&mut out, &sp, |v, fs| {
+            let mut sum = [0.0; 3];
+            for f in fs {
+                sum = add(sum, self.centroid(&self.faces[*f]));
+            }
+            lerp(self.pos[v], mul(sum, 1.0 / fs.len().max(1) as f32), t)
+        });
+        *self = out;
+        Ok(new)
+    }
+
+    /// Cuts a loop across the ring of quads that each selected edge belongs to. `cuts` new loops are
+    /// added; with one cut, `factor` (0..1) places it along the edges (0.5 is the middle). Returns the
+    /// new vertices.
+    pub fn loop_cut(&mut self, sel: &[bool], cuts: usize, factor: f32) -> Result<Vec<usize>, String> {
+        let edges = self.selected_edges(sel);
+        if edges.is_empty() {
+            return Err("Loop cut: select an edge".into());
+        }
+        let cuts = cuts.clamp(1, 64);
+        let mut new: Vec<usize> = vec![];
+        let mut any = false;
+        for (a, b) in edges {
+            // An edge that an earlier ring of this call already split is no longer an edge.
+            if !self.faces.iter().any(|f| (0..f.len()).any(|k| key(f[k], f[(k + 1) % f.len()]) == (a, b))) {
+                continue;
+            }
+            new.extend(self.cut_ring(a, b, cuts, factor)?);
+            any = true;
+        }
+        if !any {
+            return Err("Loop cut: select an edge".into());
+        }
+        new.sort_unstable();
+        new.dedup();
+        Ok(new)
+    }
+
+    fn cut_ring(&mut self, a: usize, b: usize, cuts: usize, factor: f32) -> Result<Vec<usize>, String> {
+        let ef = self.edge_faces();
+        // Ring edges with the direction they are walked in; a quad passes the direction on to its
+        // opposite edge (corner 0 pairs with corner 3, corner 1 with corner 2).
+        let mut ring: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+        let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
+        ring.insert(key(a, b), (a, b));
+        queue.push_back((a, b));
+        while let Some((x, y)) = queue.pop_front() {
+            for fi in ef.get(&key(x, y)).into_iter().flatten() {
+                let f = &self.faces[*fi];
+                if f.len() != 4 {
+                    continue;
+                }
+                let Some(k) = (0..4).find(|k| key(f[*k], f[(*k + 1) % 4]) == key(x, y)) else { continue };
+                let opp = if f[k] == x { (f[(k + 3) % 4], f[(k + 2) % 4]) } else { (f[(k + 2) % 4], f[(k + 3) % 4]) };
+                if !ring.contains_key(&key(opp.0, opp.1)) {
+                    ring.insert(key(opp.0, opp.1), opp);
+                    queue.push_back(opp);
+                }
+            }
+        }
+        let mut out = self.clone();
+        let mut mids: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        let mut ring_edges: Vec<_> = ring.iter().map(|(k, o)| (*k, *o)).collect();
+        ring_edges.sort_unstable();
+        let mut created = vec![];
+        for (k, (from, to)) in ring_edges {
+            let mut chain = vec![from];
+            for i in 1..=cuts {
+                let t = if cuts == 1 { factor.clamp(0.02, 0.98) } else { i as f32 / (cuts + 1) as f32 };
+                out.pos.push(lerp(self.pos[from], self.pos[to], t));
+                let id = out.pos.len() - 1;
+                chain.push(id);
+                created.push(id);
+            }
+            chain.push(to);
+            if let Some(c) = self.creases.get(&k).copied() {
+                out.creases.remove(&k);
+                for w in chain.windows(2) {
+                    out.creases.insert(key(w[0], w[1]), c);
+                }
+            }
+            mids.insert(k, chain[1..chain.len() - 1].to_vec());
+        }
+        // The new vertices of edge x -> y, in that order.
+        let along = |x: usize, y: usize| -> Vec<usize> {
+            let k = key(x, y);
+            let mut v = mids[&k].clone();
+            if ring[&k].0 != x {
+                v.reverse();
+            }
+            v
+        };
+        let mut faces: Vec<Vec<usize>> = vec![];
+        for f in &self.faces {
+            let split = if f.len() == 4 {
+                (0..4).find(|k| ring.contains_key(&key(f[*k], f[(*k + 1) % 4])) && ring.contains_key(&key(f[(*k + 2) % 4], f[(*k + 3) % 4])))
+            } else {
+                None
+            };
+            if let Some(k) = split {
+                let (p0, p1, p2, p3) = (f[k], f[(k + 1) % 4], f[(k + 2) % 4], f[(k + 3) % 4]);
+                let mut top = vec![p0];
+                top.extend(along(p0, p1));
+                top.push(p1);
+                let mut bot = vec![p3];
+                bot.extend(along(p3, p2));
+                bot.push(p2);
+                for i in 0..=cuts {
+                    faces.push(vec![top[i], top[i + 1], bot[i + 1], bot[i]]);
+                }
+            } else {
+                let mut g = vec![];
+                for k in 0..f.len() {
+                    let (x, y) = (f[k], f[(k + 1) % f.len()]);
+                    g.push(x);
+                    if ring.contains_key(&key(x, y)) {
+                        g.extend(along(x, y));
+                    }
+                }
+                faces.push(g);
+            }
+        }
+        out.faces = faces;
+        *self = out;
+        Ok(created)
+    }
+
+    /// Replaces each selected edge with a flat chamfer `width` wide, measured along the neighbouring
+    /// edges. The selected edges must each have exactly two faces, and every vertex they touch must be
+    /// an ordinary closed corner. Returns the vertices that were created.
+    pub fn bevel(&mut self, sel: &[bool], width: f32) -> Result<Vec<usize>, String> {
+        let sel_edges: HashSet<(usize, usize)> = self.selected_edges(sel).into_iter().collect();
+        if sel_edges.is_empty() {
+            return Err("Bevel: select at least one edge".into());
+        }
+        if width <= 0.0 {
+            return Err("Bevel: width must be above zero".into());
+        }
+        let ef = self.edge_faces();
+        for e in &sel_edges {
+            if ef[e].len() != 2 || ef[e][0] == ef[e][1] {
+                return Err("Bevel: edges must be shared by exactly two faces".into());
+            }
+        }
+        let beveled: HashSet<usize> = sel_edges.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        // Face corners around each beveled vertex, in order, and a check that they close up.
+        let mut corners_at: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            for (k, v) in f.iter().enumerate() {
+                if beveled.contains(v) {
+                    corners_at.entry(*v).or_default().push((fi, k));
+                }
+            }
+        }
+        let prev_of = |c: (usize, usize)| {
+            let f = &self.faces[c.0];
+            f[(c.1 + f.len() - 1) % f.len()]
+        };
+        let next_of = |c: (usize, usize)| {
+            let f = &self.faces[c.0];
+            f[(c.1 + 1) % f.len()]
+        };
+        let mut fans: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+        for (v, cs) in &corners_at {
+            let mut by_prev: HashMap<usize, (usize, usize)> = HashMap::new();
+            for c in cs {
+                if by_prev.insert(prev_of(*c), *c).is_some() {
+                    return Err("Bevel: a vertex joins faces in a non-manifold way".into());
+                }
+            }
+            let mut seq = vec![cs[0]];
+            loop {
+                let Some(nx) = by_prev.get(&next_of(*seq.last().unwrap())).copied() else {
+                    return Err("Bevel: a vertex lies on an open boundary".into());
+                };
+                if nx == seq[0] {
+                    break;
+                }
+                if seq.len() > cs.len() {
+                    return Err("Bevel: a vertex joins faces in a non-manifold way".into());
+                }
+                seq.push(nx);
+            }
+            if seq.len() != cs.len() {
+                return Err("Bevel: a vertex joins faces in a non-manifold way".into());
+            }
+            fans.insert(*v, seq);
+        }
+
+        let mut bd = BevelPoints { src: &self.pos, sel_edges: &sel_edges, width, pos: self.pos.clone(), cut: HashMap::new(), qs: HashMap::new(), created: vec![] };
+        let corner_list = |bd: &mut BevelPoints, c: (usize, usize)| -> Vec<usize> {
+            let v = self.faces[c.0][c.1];
+            bd.corner(v, prev_of(c), next_of(c), c)
+        };
+
+        let mut faces: Vec<Vec<usize>> = vec![];
+        for (fi, f) in self.faces.iter().enumerate() {
+            let mut g = vec![];
+            for (k, v) in f.iter().enumerate() {
+                if beveled.contains(v) {
+                    g.extend(corner_list(&mut bd, (fi, k)));
+                } else {
+                    g.push(*v);
+                }
+            }
+            faces.push(g);
+        }
+        // One strip of quads along every beveled edge.
+        let mut sorted: Vec<_> = sel_edges.iter().copied().collect();
+        sorted.sort_unstable();
+        for (v, w) in sorted {
+            let [f1, f2] = [ef[&(v, w)][0], ef[&(v, w)][1]];
+            let walks = |fi: usize, x: usize, y: usize| {
+                let f = &self.faces[fi];
+                (0..f.len()).find(|k| f[*k] == x && f[(*k + 1) % f.len()] == y)
+            };
+            let (fa, ka, fb, kb) = match (walks(f1, v, w), walks(f2, v, w)) {
+                (Some(k), None) => (f1, k, f2, walks(f2, w, v)),
+                (None, Some(k)) => (f2, k, f1, walks(f1, w, v)),
+                _ => return Err("Bevel: inconsistent face winding".into()),
+            };
+            let Some(kb) = kb else { return Err("Bevel: inconsistent face winding".into()) };
+            let n = self.faces[fa].len();
+            let m = self.faces[fb].len();
+            let one = |l: Vec<usize>| if l.len() == 1 { Some(l[0]) } else { None };
+            let a_v = one(corner_list(&mut bd, (fa, ka)));
+            let a_w = one(corner_list(&mut bd, (fa, (ka + 1) % n)));
+            let b_w = one(corner_list(&mut bd, (fb, kb)));
+            let b_v = one(corner_list(&mut bd, (fb, (kb + 1) % m)));
+            let (Some(a_v), Some(a_w), Some(b_w), Some(b_v)) = (a_v, a_w, b_w, b_v) else {
+                return Err("Bevel: unsupported edge layout".into());
+            };
+            faces.push(vec![a_w, a_v, b_v, b_w]);
+        }
+        // A face closing the hole left at each vertex where three or more new points meet.
+        let mut vs: Vec<usize> = beveled.iter().copied().collect();
+        vs.sort_unstable();
+        for v in vs {
+            let mut s: Vec<usize> = vec![];
+            for c in &fans[&v] {
+                for id in corner_list(&mut bd, *c) {
+                    if s.last() != Some(&id) {
+                        s.push(id);
+                    }
+                }
+            }
+            while s.len() > 1 && s.first() == s.last() {
+                s.pop();
+            }
+            if s.len() >= 3 {
+                s.reverse();
+                faces.push(s);
+            }
+        }
+
+        // Creases follow the edges that survive, moved onto the shortened ends.
+        let mut creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for ((a, b), c) in &self.creases {
+            let map = |x: usize, y: usize| if beveled.contains(&x) { bd.cut.get(&(x, y)).copied() } else { Some(x) };
+            if let (Some(a2), Some(b2)) = (map(*a, *b), map(*b, *a)) {
+                creases.insert(key(a2, b2), *c);
+            }
+        }
+        let created = bd.created.clone();
+        let mut out = EditMesh { pos: bd.pos, faces, creases };
+        let sel_new = out.compact(&created);
+        *self = out;
+        Ok(sel_new)
+    }
+
+    /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
+    /// are left out).
+    fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
+        let mut used = vec![false; self.pos.len()];
+        for f in &self.faces {
+            for v in f {
+                used[*v] = true;
+            }
+        }
+        let mut map = vec![usize::MAX; self.pos.len()];
+        let mut pos = vec![];
+        for (i, u) in used.iter().enumerate() {
+            if *u {
+                map[i] = pos.len();
+                pos.push(self.pos[i]);
+            }
+        }
+        for f in &mut self.faces {
+            for v in f.iter_mut() {
+                *v = map[*v];
+            }
+        }
+        self.creases = self
+            .creases
+            .iter()
+            .filter(|((a, b), _)| map[*a] != usize::MAX && map[*b] != usize::MAX)
+            .map(|((a, b), c)| (key(map[*a], map[*b]), *c))
+            .collect();
+        self.pos = pos;
+        let mut out: Vec<usize> = keep.iter().filter(|v| map[**v] != usize::MAX).map(|v| map[*v]).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cube() -> EditMesh {
+        let pos = vec![
+            [-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.],
+            [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],
+        ];
+        let faces = [[3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4], [7, 6, 2, 3], [1, 2, 6, 5], [4, 7, 3, 0]];
+        EditMesh::new(pos, faces.iter().map(|f| f.to_vec()).collect())
+    }
+
+    fn flags(n: usize, on: &[usize]) -> Vec<bool> {
+        (0..n).map(|i| on.contains(&i)).collect()
+    }
+
+    /// Closed, consistently oriented, outward-facing, and a sphere topologically.
+    fn assert_sound(m: &EditMesh, what: &str) {
+        let mut dir: HashMap<(usize, usize), u32> = HashMap::new();
+        for f in &m.faces {
+            assert!(f.len() >= 3, "{what}: degenerate face {f:?}");
+            let uniq: HashSet<_> = f.iter().collect();
+            assert_eq!(uniq.len(), f.len(), "{what}: repeated vertex in {f:?}");
+            for k in 0..f.len() {
+                *dir.entry((f[k], f[(k + 1) % f.len()])).or_default() += 1;
+            }
+        }
+        for ((a, b), n) in &dir {
+            assert_eq!(*n, 1, "{what}: edge {a}->{b} walked {n} times");
+            assert!(dir.contains_key(&(*b, *a)), "{what}: edge {a}->{b} has no partner (hole or flipped face)");
+        }
+        let used: HashSet<usize> = m.faces.iter().flatten().copied().collect();
+        assert_eq!(used.len(), m.pos.len(), "{what}: unused vertices left");
+        let (v, e, f) = (m.pos.len() as i64, dir.len() as i64 / 2, m.faces.len() as i64);
+        assert_eq!(v - e + f, 2, "{what}: Euler characteristic V{v} E{e} F{f}");
+        let mut vol = 0.0;
+        for fc in &m.faces {
+            for k in 1..fc.len() - 1 {
+                let (a, b, c) = (m.pos[fc[0]], m.pos[fc[k]], m.pos[fc[k + 1]]);
+                vol += dot(a, [b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]]) / 6.0;
+            }
+        }
+        assert!(vol > 0.0, "{what}: normals point inwards (volume {vol})");
+    }
+
+    #[test]
+    fn cube_is_sound() {
+        assert_sound(&cube(), "cube");
+    }
+
+    #[test]
+    fn extrude_a_face_adds_a_ring_and_moves_with_it() {
+        let mut m = cube();
+        let top = flags(8, &[4, 5, 6, 7]);
+        let new = m.extrude(&top).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (12, 10, 4));
+        for v in &new {
+            m.pos[*v][2] += 1.0;
+        }
+        assert_sound(&m, "extruded cube");
+        assert!(new.iter().all(|v| m.pos[*v][2] == 2.0));
+    }
+
+    #[test]
+    fn extrude_two_adjacent_faces_as_one_region() {
+        let mut m = cube();
+        // top and front share an edge; the region has 6 boundary edges and interior edge 4-5.
+        let sel = flags(8, &[0, 1, 4, 5, 6, 7]);
+        let faces = m.selected_faces(&sel);
+        assert_eq!(faces.len(), 2);
+        m.extrude(&sel).unwrap();
+        assert_sound(&m, "region extrude");
+    }
+
+    #[test]
+    fn extrude_the_whole_closed_mesh_just_duplicates_it() {
+        let mut m = cube();
+        let new = m.extrude(&vec![true; 8]).unwrap();
+        assert_eq!(new.len(), 8);
+        assert_eq!(m.faces.len(), 6);
+    }
+
+    #[test]
+    fn extrude_boundary_edges_of_an_open_mesh() {
+        let mut m = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]], vec![vec![0, 1, 2, 3]]);
+        let new = m.extrude(&flags(4, &[0, 1])).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (6, 2, 2));
+        // An interior edge is refused and nothing changes.
+        let mut c = cube();
+        let before = c.clone();
+        assert!(c.extrude(&flags(8, &[0, 1])).is_err());
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn inset_a_face_keeps_the_mesh_closed() {
+        let mut m = cube();
+        let new = m.inset(&flags(8, &[4, 5, 6, 7]), 0.5).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (12, 10, 4));
+        assert_sound(&m, "inset");
+        // Each inner corner sits halfway to the face centre (0, 0, 1).
+        for v in &new {
+            let p = m.pos[*v];
+            assert!((p[0].abs() - 0.5).abs() < 1e-6 && (p[1].abs() - 0.5).abs() < 1e-6 && p[2] == 1.0, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn inset_a_region_leaves_its_interior_vertices_alone() {
+        // 3x3 grid of quads on a closed box would be large; use an open 2x2 patch instead.
+        let mut pos = vec![];
+        for y in 0..3 {
+            for x in 0..3 {
+                pos.push([x as f32, y as f32, 0.0]);
+            }
+        }
+        let mut faces = vec![];
+        for y in 0..2 {
+            for x in 0..2 {
+                let i = y * 3 + x;
+                faces.push(vec![i, i + 1, i + 4, i + 3]);
+            }
+        }
+        let mut m = EditMesh::new(pos, faces);
+        let all = vec![true; 9];
+        m.inset(&all, 0.2).unwrap();
+        assert_eq!(m.pos[4], [1.0, 1.0, 0.0], "the centre vertex must not move");
+        assert_eq!(m.pos.len(), 9 + 8, "only the eight boundary vertices are copied");
+    }
+
+    #[test]
+    fn loop_cut_around_a_cube() {
+        let mut m = cube();
+        let new = m.loop_cut(&flags(8, &[0, 4]), 1, 0.5).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (12, 10, 4));
+        assert_sound(&m, "loop cut");
+        for v in &new {
+            assert!(m.pos[*v][2].abs() < 1e-6, "the loop is at the middle height: {:?}", m.pos[*v]);
+        }
+    }
+
+    #[test]
+    fn several_cuts_and_sliding() {
+        let mut m = cube();
+        let new = m.loop_cut(&flags(8, &[0, 4]), 3, 0.5).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (8 + 12, 6 + 12, 12));
+        assert_sound(&m, "three cuts");
+        let mut s = cube();
+        let new = s.loop_cut(&flags(8, &[0, 4]), 1, 0.25).unwrap();
+        // Walked from the selected edge's own direction: a quarter of the way, at height -0.5 or 0.5.
+        assert!(new.iter().all(|v| (s.pos[*v][2].abs() - 0.5).abs() < 1e-6));
+        assert_sound(&s, "slid cut");
+    }
+
+    #[test]
+    fn two_rings_cut_one_after_the_other() {
+        let mut m = cube();
+        // One vertical edge and one horizontal edge of the front face are different rings.
+        m.loop_cut(&flags(8, &[0, 4, 1]), 1, 0.5).unwrap();
+        assert_sound(&m, "two rings");
+        let mut n = cube();
+        n.loop_cut(&flags(8, &[0, 1, 4, 5]), 1, 0.5).unwrap();
+        assert_sound(&n, "a whole face selected");
+    }
+
+    #[test]
+    fn loop_cut_halves_keep_the_crease() {
+        let mut m = cube();
+        m.creases.insert((0, 4), 1.0);
+        m.loop_cut(&flags(8, &[0, 4]), 1, 0.5).unwrap();
+        assert!(!m.creases.contains_key(&(0, 4)));
+        assert_eq!(m.creases.len(), 2);
+        assert!(m.creases.values().all(|c| *c == 1.0));
+    }
+
+    #[test]
+    fn bevel_one_edge() {
+        let mut m = cube();
+        let new = m.bevel(&flags(8, &[0, 4]), 0.3).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (10, 7, 4));
+        assert_sound(&m, "one bevelled edge");
+    }
+
+    #[test]
+    fn bevel_a_chain_of_edges_and_a_whole_face_outline() {
+        let mut m = cube();
+        m.bevel(&flags(8, &[0, 1, 4]), 0.2).unwrap(); // edges 0-1 and 0-4 meet at vertex 0
+        assert_sound(&m, "two edges meeting");
+        let mut n = cube();
+        n.bevel(&flags(8, &[4, 5, 6, 7]), 0.2).unwrap(); // the top face outline: a closed loop of 4 edges
+        assert_sound(&n, "a loop of edges");
+    }
+
+    #[test]
+    fn bevel_every_edge() {
+        let mut m = cube();
+        m.bevel(&vec![true; 8], 0.25).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len()), (24, 26));
+        assert_sound(&m, "every edge");
+    }
+
+    #[test]
+    fn bevel_width_is_clamped_below_half_the_edge() {
+        let mut m = cube();
+        m.bevel(&flags(8, &[0, 4]), 50.0).unwrap();
+        assert_sound(&m, "huge width");
+    }
+
+    #[test]
+    fn bevel_refuses_open_boundaries_and_changes_nothing() {
+        let mut m = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]], vec![vec![0, 1, 2, 3]]);
+        let before = m.clone();
+        assert!(m.bevel(&flags(4, &[0, 1]), 0.1).is_err());
+        assert_eq!(m, before);
+        assert!(cube().bevel(&flags(8, &[]), 0.1).is_err());
+    }
+
+    #[test]
+    fn bevel_keeps_creases_on_edges_that_survive() {
+        let mut m = cube();
+        m.creases.insert((1, 5), 1.0); // a vertical edge that is not bevelled
+        m.bevel(&flags(8, &[0, 1]), 0.2).unwrap(); // bevel the bottom-front edge, which ends at vertex 1
+        assert_eq!(m.creases.len(), 1, "{:?}", m.creases);
+        let (a, b) = *m.creases.keys().next().unwrap();
+        // Its lower end moved up the edge to the cut point, so it is now shorter than the full edge.
+        let l = len(sub(m.pos[a], m.pos[b]));
+        assert!(l < 2.0 - 0.1, "{l}");
+    }
+
+    /// Random selections on a mesh with n-gon-free but irregular topology: every operation either
+    /// refuses cleanly or leaves a sound mesh, and never panics.
+    #[test]
+    fn random_selections_never_break_the_mesh() {
+        let mut base = cube();
+        base.loop_cut(&flags(8, &[0, 4]), 2, 0.5).unwrap();
+        base.loop_cut(&flags(8, &[0, 1]), 1, 0.4).unwrap();
+        base.bevel(&flags(base.pos.len(), &[0, 1]), 0.1).ok();
+        assert_sound(&base, "base");
+        let n = base.pos.len();
+        let mut seed = 0x2545F491u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut ok, mut refused) = (0, 0);
+        for round in 0..400 {
+            let density = 0.15 + rnd() * 0.7;
+            let sel: Vec<bool> = (0..n).map(|_| rnd() < density).collect();
+            for op in 0..4 {
+                let mut m = base.clone();
+                let r = match op {
+                    0 => m.bevel(&sel, 0.02 + rnd() * 0.3),
+                    1 => m.inset(&sel, rnd() * 0.9),
+                    2 => m.loop_cut(&sel, 1 + (rnd() * 3.0) as usize, rnd()),
+                    _ => m.extrude(&sel),
+                };
+                match r {
+                    Ok(new) => {
+                        ok += 1;
+                        assert!(new.iter().all(|v| *v < m.pos.len()), "round {round} op {op}: selection out of range");
+                        if op == 3 {
+                            // Extruding a whole closed region leaves the originals unused; everything else is sound.
+                            let used: HashSet<usize> = m.faces.iter().flatten().copied().collect();
+                            if used.len() == m.pos.len() {
+                                assert_sound(&m, "extrude");
+                            }
+                        } else {
+                            assert_sound(&m, &format!("round {round} op {op}"));
+                        }
+                    }
+                    Err(_) => {
+                        refused += 1;
+                        assert_eq!(m, base, "a refused operation must not change the mesh");
+                    }
+                }
+            }
+        }
+        assert!(ok > 200, "too few operations ran: {ok} ok, {refused} refused");
+    }
+}

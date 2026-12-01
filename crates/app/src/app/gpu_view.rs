@@ -378,6 +378,15 @@ impl Blender {
         for ((a, b), w) in &self.cc {
             gk.extend([*a as u32, *b as u32, w.to_bits()]);
         }
+        // Topology changes (extrude, inset, bevel, loop cut) rebuild the cage even when no corner moved.
+        let mut topo: u32 = 0x811c_9dc5;
+        for f in &self.cf {
+            for v in f {
+                topo = (topo ^ *v as u32).wrapping_mul(16_777_619);
+            }
+            topo = (topo ^ 0xffff).wrapping_mul(16_777_619);
+        }
+        gk.push(topo);
         let use_patch = self.gpu.patch_on
             && self.gpu.patch.is_some()
             && cube_vis
