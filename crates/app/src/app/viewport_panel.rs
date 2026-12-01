@@ -46,7 +46,8 @@ impl Blender {
         if self.gpu.on {
             let (gw, gh) = self.gpu.size;
             let imp = self.gpu.import_name().map(|n| format!("  |  {n}")).unwrap_or_default();
-            d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}", self.gpu.ms), 10.0, c(0x8cc63e), 0);
+            let patch = if self.gpu.patch_on && !self.gpu.patch_info.is_empty() { format!("  |  Patch  {}", self.gpu.patch_info) } else { String::new() };
+            d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}{patch}", self.gpu.ms), 10.0, c(0x8cc63e), 0);
         }
         let sn = self.sel.map(|i| NAMES[i]).unwrap_or("");
         d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);

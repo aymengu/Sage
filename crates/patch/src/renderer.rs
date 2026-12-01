@@ -213,6 +213,61 @@ impl PatchView {
     }
 }
 
+/// A ready-made camera: the matrix and the few numbers the shaders derive from it.
+/// Use this when the host's camera is not a plain look-at (off-centre, Z-up, pixel focal length).
+#[derive(Debug, Clone, Copy)]
+pub struct PatchProjection {
+    /// World to clip, reverse-Z with an infinite far plane (depth = near / distance).
+    pub view_proj: Mat4,
+    pub eye: Vec3,
+    pub near: f32,
+    /// `view_proj`'s x and y scale at unit distance (`2 * focal_px / width`, `2 * focal_px / height`).
+    pub p00: f32,
+    pub p11: f32,
+}
+
+impl PatchProjection {
+    /// From a camera basis and a pinhole in pixels: `focal_px` is the focal length and
+    /// `center_px` the principal point measured from the top-left of a `width` x `height` image.
+    /// `forward` is the viewing direction; `right`, `up` and `forward` must be orthonormal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_screen(
+        eye: Vec3,
+        right: Vec3,
+        up: Vec3,
+        forward: Vec3,
+        focal_px: f32,
+        center_px: [f32; 2],
+        width: f32,
+        height: f32,
+        near: f32,
+    ) -> Self {
+        let sx = 2.0 * focal_px / width;
+        let sy = 2.0 * focal_px / height;
+        let row0 = right * sx + forward * (2.0 * center_px[0] / width - 1.0);
+        let row1 = up * sy + forward * (1.0 - 2.0 * center_px[1] / height);
+        let row = |v: Vec3| Vec4::new(v.x, v.y, v.z, -v.dot(eye));
+        let rows = [row(row0), row(row1), Vec4::new(0.0, 0.0, 0.0, near), row(forward)];
+        let col = |f: fn(&Vec4) -> f32| Vec4::new(f(&rows[0]), f(&rows[1]), f(&rows[2]), f(&rows[3]));
+        let view_proj = Mat4::from_cols(col(|r| r.x), col(|r| r.y), col(|r| r.z), col(|r| r.w));
+        Self { view_proj, eye, near, p00: sx, p11: sy }
+    }
+}
+
+impl PatchView {
+    /// The symmetric perspective projection of this look-at camera.
+    pub fn projection(&self, width: f32, height: f32) -> PatchProjection {
+        let proj = Mat4::perspective_infinite_reverse_rh(self.fov_y, width / height, self.near);
+        PatchProjection {
+            view_proj: proj * Mat4::look_at_rh(self.eye, self.target, self.up),
+            eye: self.eye,
+            near: self.near,
+            p00: proj.x_axis.x,
+            p11: proj.y_axis.y,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PatchParams {
     /// Target tile-edge length in pixels per segment (smaller = finer).
@@ -848,6 +903,19 @@ impl PatchRenderer {
         width: u32,
         height: u32,
     ) -> Frame {
+        let camera = view.projection(width.max(2) as f32, height.max(2) as f32);
+        self.render_with(cage, &camera, params, width, height)
+    }
+
+    /// Like [`render`](Self::render) with an explicit camera.
+    pub fn render_with(
+        &mut self,
+        cage: &GpuCage,
+        view: &PatchProjection,
+        params: &PatchParams,
+        width: u32,
+        height: u32,
+    ) -> Frame {
         let (width, height) = (width.max(2), height.max(2));
         if self.target.as_ref().map(|t| (t.w, t.h)) != Some((width, height)) {
             self.target = Some(self.make_target(width, height));
@@ -856,9 +924,8 @@ impl PatchRenderer {
         let t = self.target.as_ref().expect("target");
 
         let (w, h) = (width as f32, height as f32);
-        let proj = Mat4::perspective_infinite_reverse_rh(view.fov_y, w / h, view.near);
-        let vp = proj * Mat4::look_at_rh(view.eye, view.target, view.up);
-        let (p00, p11) = (proj.x_axis.x, proj.y_axis.y);
+        let vp = view.view_proj;
+        let (p00, p11) = (view.p00, view.p11);
         let planes = frustum_planes(&vp);
         let mut pl = [[0.0f32; 4]; 5];
         for (i, p) in planes.iter().enumerate() {
@@ -1158,6 +1225,44 @@ mod tests {
         assert!(inside(Vec3::ZERO));
         assert!(!inside(vec3(100.0, 0.0, 0.0)));
         assert!(!inside(vec3(0.0, 0.0, 50.0)), "behind the camera");
+    }
+
+    #[test]
+    fn from_screen_projects_like_a_pinhole() {
+        // Camera on +Z looking at -Z, 200x100 image, focal 100 px, principal point off-centre.
+        let (eye, right, up, fwd) = (vec3(0.0, 0.0, 5.0), Vec3::X, Vec3::Y, -Vec3::Z);
+        let cam = PatchProjection::from_screen(eye, right, up, fwd, 100.0, [120.0, 40.0], 200.0, 100.0, 0.01);
+        let px = |p: Vec3| {
+            let c = cam.view_proj * p.extend(1.0);
+            [(c.x / c.w * 0.5 + 0.5) * 200.0, (1.0 - (c.y / c.w * 0.5 + 0.5)) * 100.0]
+        };
+        // On the axis: lands on the principal point.
+        let a = px(Vec3::ZERO);
+        assert!((a[0] - 120.0).abs() < 1e-3 && (a[1] - 40.0).abs() < 1e-3, "{a:?}");
+        // 1 unit right and up at distance 5: 100 * 1 / 5 = 20 px right, 20 px up (y is down).
+        let b = px(vec3(1.0, 1.0, 0.0));
+        assert!((b[0] - 140.0).abs() < 1e-3 && (b[1] - 20.0).abs() < 1e-3, "{b:?}");
+        // Reverse-Z: depth is near / distance, bigger when closer.
+        let z = |p: Vec3| {
+            let c = cam.view_proj * p.extend(1.0);
+            c.z / c.w
+        };
+        assert!((z(Vec3::ZERO) - 0.01 / 5.0).abs() < 1e-7);
+        assert!(z(vec3(0.0, 0.0, 2.0)) > z(Vec3::ZERO));
+        assert_eq!((cam.p00, cam.p11), (1.0, 2.0));
+    }
+
+    #[test]
+    fn look_at_projection_matches_from_screen_for_a_centred_pinhole() {
+        let v = PatchView::looking_at(vec3(0.0, 0.0, 5.0), Vec3::ZERO);
+        let a = v.projection(200.0, 100.0);
+        let focal = 0.5 * 100.0 * a.p11;
+        let b = PatchProjection::from_screen(v.eye, Vec3::X, Vec3::Y, -Vec3::Z, focal, [100.0, 50.0], 200.0, 100.0, v.near);
+        let p = vec3(0.7, -0.3, 1.0).extend(1.0);
+        let (ca, cb) = (a.view_proj * p, b.view_proj * p);
+        for (x, y) in [(ca.x, cb.x), (ca.y, cb.y), (ca.z, cb.z), (ca.w, cb.w)] {
+            assert!((x - y).abs() < 1e-4, "{x} vs {y}");
+        }
     }
 
     #[test]
