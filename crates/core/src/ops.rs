@@ -1,5 +1,7 @@
+use crate::animation::Animation;
 use crate::document::{Document, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
+use forge_geometry::glam::Vec3;
 use forge_geometry::{Mesh, MeshError};
 use std::fmt;
 use std::sync::Arc;
@@ -118,13 +120,16 @@ impl Op for RemoveObject {
             return Err(OpError::HasChildren(self.id));
         }
         let old_sel = doc.selection().to_vec();
+        let animation = doc.set_animation(self.id, None);
         let object = doc.remove_object(self.id).expect("checked above");
         doc.set_selection(old_sel.iter().copied().filter(|s| *s != self.id).collect());
-        // Undo = put the object back under the same id, then restore selection.
-        Ok(Box::new(Batch::new(vec![
-            Box::new(AddObject { id: self.id, object }),
-            Box::new(SetSelection { ids: old_sel }),
-        ])))
+        // Undo = put the object back under the same id, its keys with it, then restore selection.
+        let mut undo: Vec<Box<dyn Op>> = vec![Box::new(AddObject { id: self.id, object })];
+        if animation.is_some() {
+            undo.push(Box::new(SetAnimation { id: self.id, animation }));
+        }
+        undo.push(Box::new(SetSelection { ids: old_sel }));
+        Ok(Box::new(Batch::new(undo)))
     }
 }
 
@@ -233,5 +238,42 @@ impl Op for SetMesh {
         }
         let old = doc.insert_mesh(self.id, self.mesh.clone()).expect("checked above");
         Ok(Box::new(SetMesh { id: self.id, mesh: old }))
+    }
+}
+
+// ───────────────────────── animation ─────────────────────────
+
+/// Set (`Some`) or remove (`None`) the position key of an object at a frame.
+#[derive(Debug)]
+pub struct SetKey {
+    pub id: ObjectId,
+    pub frame: i32,
+    pub value: Option<Vec3>,
+}
+
+impl Op for SetKey {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.object(self.id).is_none() {
+            return Err(OpError::MissingObject(self.id));
+        }
+        let old = doc.set_position_key(self.id, self.frame, self.value);
+        Ok(Box::new(SetKey { id: self.id, frame: self.frame, value: old }))
+    }
+}
+
+/// Replace all the keys of an object (`None`: no keys). Used to put keys back, and for bulk edits.
+#[derive(Debug)]
+pub struct SetAnimation {
+    pub id: ObjectId,
+    pub animation: Option<Animation>,
+}
+
+impl Op for SetAnimation {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.object(self.id).is_none() {
+            return Err(OpError::MissingObject(self.id));
+        }
+        let old = doc.set_animation(self.id, self.animation.clone());
+        Ok(Box::new(SetAnimation { id: self.id, animation: old }))
     }
 }

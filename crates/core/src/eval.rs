@@ -26,6 +26,22 @@ pub fn evaluate_object(doc: &Document, id: ObjectId) -> Option<EvaluatedObject> 
     Some(EvaluatedObject { id, world: doc.world_matrix(id)?, geometry })
 }
 
+/// Like [`evaluate_object`], with the object and its parents at their pose for `frame` (animation
+/// applied). Playing the timeline is calling this with a new frame: nothing in the document changes.
+pub fn evaluate_object_at(doc: &Document, id: ObjectId, frame: i32) -> Option<EvaluatedObject> {
+    let mut e = evaluate_object(doc, id)?;
+    e.world = doc.world_matrix_at(id, frame)?;
+    Some(e)
+}
+
+/// All visible objects, evaluated at `frame`.
+pub fn evaluate_scene_at(doc: &Document, frame: i32) -> Vec<EvaluatedObject> {
+    doc.objects()
+        .filter(|(_, o)| o.visible)
+        .filter_map(|(id, _)| evaluate_object_at(doc, id, frame))
+        .collect()
+}
+
 /// All visible objects, evaluated.
 pub fn evaluate_scene(doc: &Document) -> Vec<EvaluatedObject> {
     doc.objects()
