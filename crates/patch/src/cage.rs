@@ -35,12 +35,29 @@ impl fmt::Display for CageError {
 
 impl std::error::Error for CageError {}
 
-/// Quad patches with per-vertex normals.
+/// Sharpness at or above this value is infinite: the crease never softens, however deep the
+/// refinement (OpenSubdiv's `SHARPNESS_INFINITE`; Blender's crease 1.0 maps to exactly this).
+pub const SHARPNESS_INFINITE: f32 = 10.0;
+
+/// Sharpness (subdivision steps a crease survives) for a Blender edge crease value in 0..=1.
+/// Blender stores `crease` but hands OpenSubdiv `crease² * 10`: crease 1.0 is infinitely sharp,
+/// crease 0.5 stays sharp for 2.5 steps.
+pub fn blender_crease_to_sharpness(crease: f32) -> f32 {
+    let c = crease.clamp(0.0, 1.0);
+    c * c * SHARPNESS_INFINITE
+}
+
+/// A semi-sharp crease: the edge's two vertex indices (low, high) and its sharpness.
+pub type Crease = ((u32, u32), f32);
+
+/// Quad patches with per-vertex normals and optional semi-sharp creases on edges.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cage {
     pub pos: Vec<Vec3>,
     pub nrm: Vec<Vec3>,
     pub quads: Vec<[u32; 4]>,
+    /// Edges with sharpness > 0, sorted by vertex pair (deterministic). Empty for a smooth cage.
+    pub creases: Vec<Crease>,
 }
 
 impl Cage {
@@ -58,7 +75,38 @@ impl Cage {
             }
         }
         let nrm = vertex_normals(&pos, &quads);
-        Ok(Self { pos, nrm, quads })
+        Ok(Self { pos, nrm, quads, creases: vec![] })
+    }
+
+    /// The same cage with semi-sharp creases. Each item is an edge (either vertex order) and its
+    /// sharpness (0 = smooth, [`SHARPNESS_INFINITE`] = never softens; use
+    /// [`blender_crease_to_sharpness`] for Blender's values). Edges that are not in the cage are
+    /// ignored, repeated edges keep the largest sharpness.
+    pub fn with_creases(mut self, edges: impl IntoIterator<Item = ((u32, u32), f32)>) -> Self {
+        let mut have: HashMap<(u32, u32), ()> = HashMap::new();
+        for q in &self.quads {
+            for j in 0..4 {
+                let (a, b) = (q[j], q[(j + 1) % 4]);
+                have.insert((a.min(b), a.max(b)), ());
+            }
+        }
+        let mut map: HashMap<(u32, u32), f32> = HashMap::new();
+        for ((a, b), sharp) in edges {
+            let key = (a.min(b), a.max(b));
+            if sharp > 0.0 && have.contains_key(&key) {
+                let e = map.entry(key).or_insert(0.0);
+                *e = e.max(sharp.min(SHARPNESS_INFINITE));
+            }
+        }
+        let mut v: Vec<Crease> = map.into_iter().collect();
+        v.sort_by_key(|c| c.0);
+        self.creases = v;
+        self
+    }
+
+    /// Creases as a lookup table.
+    pub fn crease_map(&self) -> HashMap<(u32, u32), f32> {
+        self.creases.iter().copied().collect()
     }
 
     /// Cage of a polygon mesh: all-quad meshes are taken as they are, anything else gets one
@@ -80,8 +128,8 @@ impl Cage {
     /// One more Catmull-Clark step (4x the patches).
     pub fn refine(&self) -> Result<Self, CageError> {
         let faces: Vec<Vec<u32>> = self.quads.iter().map(|q| q.to_vec()).collect();
-        let (pos, quads) = subdivide(&self.pos, &faces);
-        Self::from_quads(pos, quads)
+        let (pos, quads, creases) = subdivide_creased(&self.pos, &faces, &self.crease_map());
+        Ok(Self::from_quads(pos, quads)?.with_creases(creases))
     }
 
     /// Refine until there are at least `min_quads` patches (a cage already that big is unchanged).
@@ -142,6 +190,25 @@ fn vertex_normals(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
 /// with the winding of the input kept. Edges that do not have exactly two faces are treated as
 /// boundary (midpoint edge points, cubic B-spline rule for vertices on two such edges).
 pub(crate) fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u32; 4]>) {
+    let (p, q, _) = subdivide_creased(pos, faces, &HashMap::new());
+    (p, q)
+}
+
+/// [`subdivide`] with semi-sharp creases (DeRose et al., OpenSubdiv's uniform rules). Returns the
+/// creases of the refined mesh too: each crease edge splits in two and loses one unit of
+/// sharpness; infinite creases stay infinite.
+///
+/// * Edge point: `(1 - s) * smooth + s * midpoint`, `s = min(sharpness, 1)`.
+/// * A vertex with fewer than two sharp edges follows the smooth rule. With two it is a crease
+///   vertex (`(6v + a + b) / 8`), with more a corner (stays put).
+/// * While at least two of its sharp edges stay sharp the vertex uses that rule fully. When the
+///   sharpness runs out inside the step it blends smooth and sharp rules by the average
+///   `min(sharpness, 1)` of its sharp edges.
+pub(crate) fn subdivide_creased(
+    pos: &[Vec3],
+    faces: &[Vec<u32>],
+    creases: &HashMap<(u32, u32), f32>,
+) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<Crease>) {
     let faces: Vec<&Vec<u32>> = faces.iter().filter(|f| f.len() >= 3).collect();
     let nv = pos.len();
 
@@ -178,11 +245,17 @@ pub(crate) fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u3
     }
 
     let mid = |e: &Edge| (pos[e.a as usize] + pos[e.b as usize]) * 0.5;
+    // Sharpness of every edge; only edges shared by exactly two faces can carry a crease.
+    let sharp: Vec<f32> =
+        edges.iter().map(|e| if e.count == 2 { creases.get(&(e.a, e.b)).copied().unwrap_or(0.0) } else { 0.0 }).collect();
     let edge_pt: Vec<Vec3> = edges
         .iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(ei, e)| {
             if e.count == 2 {
-                (pos[e.a as usize] + pos[e.b as usize] + face_pt[e.faces[0]] + face_pt[e.faces[1]]) * 0.25
+                let smooth = (pos[e.a as usize] + pos[e.b as usize] + face_pt[e.faces[0]] + face_pt[e.faces[1]]) * 0.25;
+                let s = sharp[ei].min(1.0);
+                if s > 0.0 { smooth * (1.0 - s) + mid(e) * s } else { smooth }
             } else {
                 mid(e)
             }
@@ -215,7 +288,21 @@ pub(crate) fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u3
             } else {
                 let f_avg = v_faces[v].iter().map(|&f| face_pt[f]).sum::<Vec3>() / v_faces[v].len() as f32;
                 let r_avg = v_edges[v].iter().map(|&e| mid(&edges[e])).sum::<Vec3>() / n as f32;
-                (f_avg + 2.0 * r_avg + (n as f32 - 3.0) * p) / n as f32
+                let smooth = (f_avg + 2.0 * r_avg + (n as f32 - 3.0) * p) / n as f32;
+                let sh: Vec<usize> = v_edges[v].iter().copied().filter(|&e| sharp[e] > 0.0).collect();
+                if sh.len() < 2 {
+                    smooth
+                } else {
+                    let other = |e: usize| {
+                        let e = &edges[e];
+                        pos[(if e.a as usize == v { e.b } else { e.a }) as usize]
+                    };
+                    let rule = if sh.len() == 2 { (6.0 * p + other(sh[0]) + other(sh[1])) / 8.0 } else { p };
+                    let w = sh.iter().map(|&e| sharp[e].min(1.0)).sum::<f32>() / sh.len() as f32;
+                    // Sharpness above 1 (or infinite) is still there after this step.
+                    let still = sh.iter().filter(|&&e| sharp[e] > 1.0).count();
+                    if still >= 2 { rule } else { smooth * (1.0 - w) + rule * w }
+                }
             }
         } else if boundary.len() == 2 {
             let other = |e: usize| {
@@ -242,7 +329,19 @@ pub(crate) fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u3
             quads.push([f[j], next, face_base + fi as u32, prev]);
         }
     }
-    (out_pos, quads)
+    // Each crease edge becomes the two edges (end, edge point); sharpness drops by one step.
+    let mut child: Vec<Crease> = vec![];
+    for (ei, e) in edges.iter().enumerate() {
+        let s = sharp[ei];
+        let c = if s >= SHARPNESS_INFINITE { s } else { s - 1.0 };
+        if c > 0.0 {
+            let m = edge_base + ei as u32;
+            child.push(((e.a.min(m), e.a.max(m)), c));
+            child.push(((e.b.min(m), e.b.max(m)), c));
+        }
+    }
+    child.sort_by_key(|c| c.0);
+    (out_pos, quads, child)
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
 
-use crate::cage::{subdivide, Cage};
+use crate::cage::{subdivide_creased, Cage};
 
 /// Refined quads allowed in total (the work and memory of the refinement).
 pub const REFINED_QUAD_BUDGET: usize = 1_200_000;
@@ -47,6 +47,15 @@ pub fn levels_for(quads: usize) -> Option<u32> {
 /// vertices of valence n >= 3 use (n²v + 4Σe + Σd) / (n(n+5)); a vertex on exactly two
 /// boundary edges uses the cubic B-spline limit (4v + a + b) / 6; anything else stays put.
 pub fn limit_positions(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
+    limit_positions_creased(pos, quads, &HashMap::new())
+}
+
+/// [`limit_positions`] with creases that are sharp for good (every `sharpness > 0` entry is
+/// treated as infinitely sharp; [`settled_limit`] first refines away the finite part). A vertex
+/// on exactly two sharp edges is a crease vertex with the cubic B-spline limit
+/// `(4v + a + b) / 6`, on three or more a corner that stays put, on one a dart that keeps the
+/// smooth mask (a close approximation, not exact).
+pub fn limit_positions_creased(pos: &[Vec3], quads: &[[u32; 4]], creases: &HashMap<(u32, u32), f32>) -> Vec<Vec3> {
     let n = pos.len();
     let mut edge_faces: HashMap<(u32, u32), u32> = HashMap::with_capacity(quads.len() * 2);
     for q in quads {
@@ -82,7 +91,20 @@ pub fn limit_positions(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
                 && boundary[v].is_empty()
                 && faces[v] as usize == valence
                 && nbrs[v].iter().all(|&o| edge_faces[&(o.min(v as u32), o.max(v as u32))] == 2);
-            let out = if manifold_interior {
+            let sharp: Vec<u32> = if manifold_interior && !creases.is_empty() {
+                nbrs[v]
+                    .iter()
+                    .copied()
+                    .filter(|&o| creases.get(&(o.min(v as u32), o.max(v as u32))).is_some_and(|&s| s > 0.0))
+                    .collect()
+            } else {
+                vec![]
+            };
+            let out = if sharp.len() == 2 {
+                (4.0 * p + pos[sharp[0] as usize].as_dvec3() + pos[sharp[1] as usize].as_dvec3()) / 6.0
+            } else if sharp.len() > 2 {
+                p
+            } else if manifold_interior {
                 let nf = valence as f64;
                 let se: DVec3 = nbrs[v].iter().map(|&o| pos[o as usize].as_dvec3()).sum();
                 (nf * nf * p + 4.0 * se + diag_sum[v]) / (nf * (nf + 5.0))
@@ -95,6 +117,36 @@ pub fn limit_positions(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
             out.as_vec3()
         })
         .collect()
+}
+
+/// Most extra steps [`settled_limit`] spends on finite creases, and the refined-quad count it
+/// will not go beyond.
+const SETTLE_MAX_STEPS: u32 = 3;
+const SETTLE_QUAD_BUDGET: usize = 4_000_000;
+
+/// Limit positions of a mesh whose creases may still be finite. The mesh is refined (creases
+/// decay one step each) until no finite crease is left, so the limit masks only ever meet
+/// infinite creases or none; vertices keep their index through a step, so the first `pos.len()`
+/// refined limit positions belong to the original vertices. Finite creases that outlast the
+/// step budget are treated as infinite.
+pub fn settled_limit(pos: &[Vec3], quads: &[[u32; 4]], creases: &HashMap<(u32, u32), f32>) -> Vec<Vec3> {
+    let nv = pos.len();
+    let (mut p, mut q, mut c) = (pos.to_vec(), quads.to_vec(), creases.clone());
+    let mut steps = 0;
+    while c.values().any(|&s| s > 0.0 && s < crate::cage::SHARPNESS_INFINITE)
+        && steps < SETTLE_MAX_STEPS
+        && q.len() * 4 <= SETTLE_QUAD_BUDGET
+    {
+        let faces: Vec<Vec<u32>> = q.iter().map(|f| f.to_vec()).collect();
+        let (np, nq, nc) = subdivide_creased(&p, &faces, &c);
+        p = np;
+        q = nq;
+        c = nc.into_iter().collect();
+        steps += 1;
+    }
+    let mut lim = limit_positions_creased(&p, &q, &c);
+    lim.truncate(nv);
+    lim
 }
 
 /// Exact limit tangent-plane normal of every manifold interior vertex (Halstead's tangent masks);
@@ -330,14 +382,19 @@ fn edge_curve(samples: &[DVec3], from: u32, to: u32, nf: Option<DVec3>, nt: Opti
 /// Returns positions, quads, the original quad of each, and each corner's (u, v) in units of
 /// 1 / 2^levels.
 #[allow(clippy::type_complexity)]
-fn refine_tracked(cage: &Cage, levels: u32) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<u32>, Vec<[[u32; 2]; 4]>) {
+fn refine_tracked(
+    cage: &Cage,
+    levels: u32,
+) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<u32>, Vec<[[u32; 2]; 4]>, HashMap<(u32, u32), f32>) {
+    let mut creases = cage.crease_map();
     let mut pos = cage.pos.clone();
     let mut quads = cage.quads.clone();
     let mut face_of: Vec<u32> = (0..quads.len() as u32).collect();
     let mut uv: Vec<[[u32; 2]; 4]> = vec![[[0, 0], [1, 0], [1, 1], [0, 1]]; quads.len()];
     for _ in 0..levels {
         let faces: Vec<Vec<u32>> = quads.iter().map(|q| q.to_vec()).collect();
-        let (np, nq) = subdivide(&pos, &faces);
+        let (np, nq, nc) = subdivide_creased(&pos, &faces, &creases);
+        creases = nc.into_iter().collect();
         debug_assert_eq!(nq.len(), quads.len() * 4);
         let mut nuv = Vec::with_capacity(nq.len());
         let mut nface = Vec::with_capacity(nq.len());
@@ -354,14 +411,14 @@ fn refine_tracked(cage: &Cage, levels: u32) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<u3
         uv = nuv;
         face_of = nface;
     }
-    (pos, quads, face_of, uv)
+    (pos, quads, face_of, uv, creases)
 }
 
 /// Per-patch worst distance between the patch surface and the exact limit points of a
 /// `levels`-step refinement (a check of [`build`]'s fit, independent of the fit's own samples).
 pub fn reference_error(cage: &Cage, patches: &[PatchCtrl], levels: u32) -> Vec<f32> {
-    let (pos, quads, face_of, uv) = refine_tracked(cage, levels);
-    let lim = limit_positions(&pos, &quads);
+    let (pos, quads, face_of, uv, creases) = refine_tracked(cage, levels);
+    let lim = settled_limit(&pos, &quads, &creases);
     let m = (1u32 << levels) as f32;
     let mut err = vec![0.0f32; patches.len()];
     for (qi, q) in quads.iter().enumerate() {
@@ -381,9 +438,17 @@ pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
     let m = 1usize << levels;
     let w = m + 1;
 
-    let (pos, quads, face_of, uv) = refine_tracked(cage, levels);
-    let lim = limit_positions(&pos, &quads);
-    let normals: Vec<Option<DVec3>> = limit_normals(&cage.pos, &cage.quads).into_iter().map(|n| n.map(|v| v.as_dvec3())).collect();
+    let (pos, quads, face_of, uv, creases) = refine_tracked(cage, levels);
+    let lim = settled_limit(&pos, &quads, &creases);
+    let mut normals: Vec<Option<DVec3>> = limit_normals(&cage.pos, &cage.quads).into_iter().map(|n| n.map(|v| v.as_dvec3())).collect();
+    // A vertex on a crease has no single tangent plane (each side of the crease has its own), so
+    // its patches are not pinned to one.
+    for &((a, b), sharp) in &cage.creases {
+        if sharp > 0.0 {
+            normals[a as usize] = None;
+            normals[b as usize] = None;
+        }
+    }
 
     // grid[face][i * w + j] = refined vertex at (u, v) = (i/m, j/m) of that face.
     let mut grid = vec![u32::MAX; cage.quads.len() * w * w];
@@ -619,7 +684,7 @@ mod tests {
             let mut uv: Vec<[[u32; 2]; 4]> = vec![[[0, 0], [1, 0], [1, 1], [0, 1]]; quads.len()];
             for _ in 0..6 {
                 let faces: Vec<Vec<u32>> = quads.iter().map(|q| q.to_vec()).collect();
-                let (np, nq) = subdivide(&pos, &faces);
+                let (np, nq, _) = subdivide_creased(&pos, &faces, &HashMap::new());
                 let mut nuv = vec![];
                 let mut nf = vec![];
                 for (qi, cc) in uv.iter().enumerate() {
