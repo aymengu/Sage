@@ -215,6 +215,20 @@ fn build_vertices(mesh: &Mesh) -> Vec<Vertex> {
     out
 }
 
+/// A mesh already uploaded to the GPU. Re-use it across frames so orbiting a large model
+/// costs no vertex rebuild or upload.
+pub struct GpuMesh {
+    buf: wgpu::Buffer,
+    count: u32,
+}
+
+impl GpuMesh {
+    /// Number of triangles after fan triangulation.
+    pub fn triangle_count(&self) -> usize {
+        self.count as usize / 3
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -334,19 +348,40 @@ impl Renderer {
     pub fn render_to_rgba(&self, mesh: &Mesh, camera: &Camera, width: u32, height: u32) -> Vec<u8> {
         let vp = camera.view_proj(width as f32 / height as f32);
         let params = RenderParams::default();
-        self.draw(mesh, vp, camera.eye(), camera.target - camera.eye(), true, &params, width, height)
+        self.draw(&[&self.upload(mesh)], vp, camera.eye(), camera.target - camera.eye(), true, &params, width, height)
     }
 
     /// Render with the app's projection (`ScreenView`) and an explicit look.
     pub fn render_view(&self, mesh: &Mesh, view: &ScreenView, params: &RenderParams, width: u32, height: u32) -> Vec<u8> {
         let vp = view.view_proj(width as f32, height as f32);
-        self.draw(mesh, vp, view.eye, view.forward, !view.ortho, params, width, height)
+        self.draw(&[&self.upload(mesh)], vp, view.eye, view.forward, !view.ortho, params, width, height)
+    }
+
+    /// Triangulate `mesh` and upload it once.
+    pub fn upload(&self, mesh: &Mesh) -> GpuMesh {
+        let verts = build_vertices(mesh);
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("verts"),
+            size: ((verts.len().max(1)) * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !verts.is_empty() {
+            self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&verts));
+        }
+        GpuMesh { buf, count: verts.len() as u32 }
+    }
+
+    /// Like [`Renderer::render_view`] but for a mesh uploaded earlier.
+    pub fn render_view_uploaded(&self, meshes: &[&GpuMesh], view: &ScreenView, params: &RenderParams, width: u32, height: u32) -> Vec<u8> {
+        let vp = view.view_proj(width as f32, height as f32);
+        self.draw(meshes, vp, view.eye, view.forward, !view.ortho, params, width, height)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
-        mesh: &Mesh,
+        meshes: &[&GpuMesh],
         view_proj: Mat4,
         eye: Vec3,
         fwd: Vec3,
@@ -356,16 +391,6 @@ impl Renderer {
         height: u32,
     ) -> Vec<u8> {
         let (width, height) = (width.max(1), height.max(1));
-        let verts = build_vertices(mesh);
-        let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("verts"),
-            size: ((verts.len().max(1)) * std::mem::size_of::<Vertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        if !verts.is_empty() {
-            self.queue.write_buffer(&vbuf, 0, bytemuck::cast_slice(&verts));
-        }
         let v4 = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
         let c4 = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let g = Globals {
@@ -454,11 +479,11 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if !verts.is_empty() {
-                pass.set_pipeline(if p.opacity < 1.0 { &self.translucent } else { &self.opaque });
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.set_vertex_buffer(0, vbuf.slice(..));
-                pass.draw(0..verts.len() as u32, 0..1);
+            pass.set_pipeline(if p.opacity < 1.0 { &self.translucent } else { &self.opaque });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            for m in meshes.iter().filter(|m| m.count > 0) {
+                pass.set_vertex_buffer(0, m.buf.slice(..));
+                pass.draw(0..m.count, 0..1);
             }
         }
         enc.copy_texture_to_buffer(
@@ -706,5 +731,65 @@ mod tests {
         assert_eq!(solid[mid], 255);
         // Front + back face both blend: 1 - (1-.28)^2 ~= 0.48 -> alpha about 123.
         assert!((100..=150).contains(&ghost[mid]), "ghost centre alpha {}", ghost[mid]);
+    }
+
+    #[test]
+    fn uploaded_mesh_renders_identically_and_is_reusable() {
+        let Some(r) = renderer() else { return };
+        let view = app_view(0.8, 0.6, 8.0, Vec3::ZERO, 300.0, [48.0, 48.0], false);
+        let m = Mesh::cube(1.0);
+        let direct = r.render_view(&m, &view, &transparent(), 96, 96);
+        let up = r.upload(&m);
+        assert_eq!(up.triangle_count(), 12);
+        let a = r.render_view_uploaded(&[&up], &view, &transparent(), 96, 96);
+        let b = r.render_view_uploaded(&[&up], &view, &transparent(), 96, 96);
+        assert_eq!(direct, a);
+        assert_eq!(a, b);
+    }
+
+    /// OBJ text -> parse -> place_on_ground -> upload -> render, end to end, on a dense sphere.
+    #[test]
+    fn imported_obj_lands_where_the_cpu_projection_says() {
+        let Some(r) = renderer() else { return };
+        let (rings, segs) = (100usize, 100usize);
+        let mut obj = String::new();
+        for i in 0..=rings {
+            let th = std::f32::consts::PI * i as f32 / rings as f32;
+            for j in 0..segs {
+                let ph = std::f32::consts::TAU * j as f32 / segs as f32;
+                // Y-up sphere, radius 3, centred well away from the origin.
+                obj.push_str(&format!("v {} {} {}\n", 5.0 + 3.0 * th.sin() * ph.cos(), 7.0 + 3.0 * th.cos(), -2.0 + 3.0 * th.sin() * ph.sin()));
+            }
+        }
+        for i in 0..rings {
+            for j in 0..segs {
+                let (a, b) = (i * segs + j + 1, i * segs + (j + 1) % segs + 1);
+                obj.push_str(&format!("f {} {} {} {}\n", a, b, b + segs, a + segs));
+            }
+        }
+        let mut m = forge_geometry::parse_obj(&obj).unwrap();
+        assert_eq!(m.face_count(), rings * segs);
+        assert!(forge_geometry::place_on_ground(&mut m, 2.0, [4.0, 0.0]));
+        let (lo, hi) = m.bounds().unwrap();
+        assert!((lo.z).abs() < 1e-4 && (hi.z - 2.0).abs() < 1e-3, "sphere should rest on the floor: {lo:?} {hi:?}");
+
+        let (w, h) = (200u32, 160u32);
+        let view = app_view(66f32.to_radians(), 27f32.to_radians(), 14.0, Vec3::new(2.0, 0.0, 1.0), 420.0, [100.0, 80.0], false);
+        let up = r.upload(&m);
+        assert_eq!(up.triangle_count(), rings * segs * 2);
+        let img = r.render_view_uploaded(&[&up], &view, &transparent(), w, h);
+
+        let centre = Vec3::new(4.0, 0.0, 1.0); // sphere centre after placement
+        let s = view.project(centre).unwrap();
+        let (cx, cy) = (s[0] as u32, s[1] as u32);
+        assert_eq!(img[((cy * w + cx) * 4 + 3) as usize], 255, "sphere centre must be covered at {s:?}");
+        // Silhouette width must match the CPU projection of the sphere's left/right extremes
+        // (radius 1 after placement). Perspective bends the true tangent points slightly, hence the slack.
+        let l = view.project(centre - view.right).unwrap();
+        let rt = view.project(centre + view.right).unwrap();
+        let want = (rt[0] - l[0]).abs();
+        let (x0, _, x1, _) = alpha_bbox(&img, w, h, 127).unwrap();
+        let width = (x1 + 1 - x0) as f32;
+        assert!((width - want).abs() < 4.0, "silhouette width {width} vs CPU estimate {want}");
     }
 }

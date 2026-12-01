@@ -39,6 +39,11 @@ impl Blender {
                 d.lines(&[l], 1.2, c(0x4f8a38));
             }
         }
+        if self.gpu_solid_active() {
+            if let Some(img) = &self.gpu.frame {
+                d.image(self.gpu.area, img.clone());
+            }
+        }
         let mut obs: Vec<(f32, u8)> = vec![];
         if self.visible(1) {
             obs.push((if self.editing() { -1e9 } else { pr.q(self.pos[1])[2] }, 1));
@@ -121,9 +126,7 @@ impl Blender {
         faces.sort_by(|a, b| b.1.total_cmp(&a.1));
         let orange = c(0xf5792a);
         if self.gpu_solid_active() {
-            if let Some(img) = &self.gpu.frame {
-                d.image(self.gpu.area, img.clone());
-            }
+            // The solid is already on screen: drawn as one GPU image in `draw_scene`.
         } else if v.shading != 0 {
             let mc = [self.gv("mr", 1.0), self.gv("mg", 0.62), self.gv("mb", 0.4)];
             for (i, _) in &faces {
