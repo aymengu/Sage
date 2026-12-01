@@ -22,7 +22,7 @@ This section is the project's memory. A person or an AI picking the work up read
 - **Save / Open** are an in-memory snapshot only (nothing is written to disk yet).
 
 ### Progress log (newest first, one line each: date, PR, what)
-- 2026-12-01 #PRNUM architecture foundation: `EditMesh` <-> `Mesh` bridge, `Project::edit_mesh` (any modeling tool as one undo step in the document), architecture-guard tests, CI workflow + `scripts/check-app.sh`; the app is not migrated yet (What next 0)
+- 2026-12-01 #34 architecture foundation: `EditMesh` <-> `Mesh` bridge, `Project::edit_mesh` (any modeling tool as one undo step in the document), architecture-guard tests, CI workflow + `scripts/check-app.sh`; the app is not migrated yet (What next 0)
 - 2026-12-01 #33 edge-loop select (Shift L) and select linked (Ctrl L) in `Selection` + Edit menu; undo / redo now restore the edit selection and select mode; 6 new headless tests (77 in geometry)
 - 2026-12-01 #32 first on-screen run by an AI (Linux, software Vulkan): Test world starts at zoom 0.5 (before, the horizon was above the view), camera / light hidden there, leaving it restores the old view; fixed a stale uniform-size test
 - 2026-12-01 #31 vertex / edge / face select modes (1 / 2 / 3); modeling tools work on the picked edges and faces instead of "all corners selected"
