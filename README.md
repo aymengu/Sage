@@ -1,5 +1,55 @@
 # Sage
 
+## Handoff: read this first, update it last
+
+This section is the project's memory. A person or an AI picking the work up reads it instead of being briefed, and **whoever finishes a piece of work updates it in the same PR** (rules at the end of this section).
+
+### Where things stand (2026-12-01)
+- **Viewport:** gpui app with an editable cube/mesh, GPU solid view for imported models, and **Shift+P** GPU patch surface (`forge-patch`: exact Catmull-Clark limit surface as bicubic patches, adaptive LOD, Hi-Z culling, semi-sharp creases validated against Blender 5.4).
+- **Creases:** per-edge storage on `Mesh` and on the editable object (in undo snapshots); **Shift+E** toggles full sharpness on selected edges; Blender cage JSON can be imported (File > Import OBJ / JSON, Z-up) and carried into the editable object.
+- **Modeling (Edit Mode):** **E** extrude, **I** inset, **Ctrl B** bevel (flat chamfer), **Ctrl R** loop cut. Logic is `forge_geometry::EditMesh` (`crates/geometry/src/edit_ops.rs`), UI hooks are `crates/app/src/app/modeling.rs`.
+- **Selection** is by vertex only; faces and edges are the ones whose corners are all selected.
+- **Save / Open** are an in-memory snapshot only (nothing is written to disk yet).
+
+### Progress log (newest first, one line each: date, PR, what)
+- 2026-12-01 #23 modeling tools: extrude, inset, bevel, loop cut (+ random-selection stress test)
+- 2026-12-01 #22 import Blender crease JSON from the import dialog
+- 2026-12-01 #21 creases on the editable object, Shift+E, creases into the patch cage
+- 2026-12-01 #20 mesh crease storage, JSON importer, creases through `Cage::from_mesh`
+- 2026-12-01 #19 semi-sharp creases, validated against Blender
+- 2026-12-01 #18 limit tangent planes at corners (fixes the Y crease at cube corners)
+- 2026-12-01 #17 exact Catmull-Clark limit surface as bicubic patches
+
+### What next (in priority order; remove an item when done, add what you discover)
+1. **Run on a real GPU and check by eye** (nobody has yet): cube corner and Suzanne with Shift+P, the modeling tools, an imported creased cage. Fix whatever looks wrong before building more.
+2. **Face / edge / vertex select modes** (1 / 2 / 3 in Edit Mode) so modeling tools work on real faces and edges instead of "all corners selected".
+3. **Semi-sharp crease control:** Shift+E only toggles 1.0; add a value (typed or dragged), show it on selected edges.
+4. **Bevel segments and rounded profile**, then **edge slide** for loop cuts, then knife / merge / dissolve.
+5. **Let imported models use the patch surface** (today Shift+P only works on the editable object, capped by `MAX_EDIT_FACES`).
+6. **Real project files:** replace the in-memory Save/Open and `Snap` with `forge_core::Project` (disk format, undo through ops). Larger; do it after the viewport side is solid.
+7. **Cleanup:** CI that runs headless tests and `cargo check -p forge-app`; drop the unused `forge-core` dependency from `crates/app`; delete stale remote branches.
+
+### Known gaps and untested
+- Never run on a real GPU by the AI sessions; the GPU renderer tests (`renderer::`) need an adapter and fail without one.
+- Bevel needs ordinary closed manifold edges and refuses boundary edges (shows a message).
+- Loop cut only runs through quads (stops at triangles / n-gons).
+- Extrude cancel (Esc) undoes the extrusion; the other tools restore the mesh from when they started.
+
+### Build and test notes
+- Needs **Rust 1.88+ (edition 2024)**. Run headless tests with `cargo test -p forge-geometry -p forge-patch -- --skip renderer::` (the renderer tests need a GPU).
+- `cargo check -p forge-app` is the compile check for the UI. If the `xattr` dependency fails with `ENOATTR not found in libc` (new `libc` on Linux), do **not** commit a fix to `Cargo.lock`; patch a throwaway copy instead: copy `xattr-0.2.3` out of the cargo registry, change `::libc::ENOATTR` to `::libc::ENODATA` in its `src/sys/mod.rs`, and run `cargo check -p forge-app --config 'patch.crates-io.xattr.path="/path/to/copy"'`. Then `git checkout Cargo.lock` before committing.
+- Workflow: one branch per piece of work, a PR, squash-merge to `main`, headless tests passing first.
+
+### Rules for whoever works on this next (person or AI)
+1. **Read this section before touching code**, then work from "What next" unless told otherwise.
+2. **Before you finish, update this section in the same PR as the code:** add a line to the progress log (date, PR number, what), update "Where things stand" if behaviour changed, tick off or remove finished items in "What next" and add what you learned or what should come next, and record new known gaps. Keep it short; the reader should not need the chat history.
+3. If you changed how to build or test, update "Build and test notes".
+4. State plainly what you could not test (for example "not run on a GPU"). Never claim a visual result you did not see.
+5. **Never write secrets** (GitHub tokens, keys) into the repo, commits, PR text or this file. If someone pastes a token into a chat, use it only for the task and tell them to revoke it.
+6. The architecture rules below still apply (UI never mutates `Document`, `geometry` and `core` never depend on gpui or wgpu).
+
+---
+
 ```
 crates/
   geometry/  attributes, Mesh, Curves, GeometrySet        (no UI, no GPU, no document)
