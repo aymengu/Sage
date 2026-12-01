@@ -1861,6 +1861,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-patch"
+version = "0.1.0"
+dependencies = [
+ "forge-geometry",
+ "glam",
+ "naga 30.0.2",
+]
+
+[[package]]
 name = "forge-render"
 version = "0.1.0"
 dependencies = [
