@@ -97,6 +97,86 @@ pub fn limit_positions(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
         .collect()
 }
 
+/// Exact limit tangent-plane normal of every manifold interior vertex (Halstead's tangent masks);
+/// `None` for boundary or non-manifold vertices. Every patch meeting at a vertex must put its
+/// neighbouring control points on this plane, otherwise the patches' normals disagree there and
+/// the surface shows a crease (visible at the corners of a cube).
+pub fn limit_normals(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Option<Vec3>> {
+    limit_normals_with(pos, quads, diag_ratio)
+}
+
+/// Weight of the face-diagonal point relative to the edge point in the tangent mask, valence `n`.
+fn diag_ratio(n: usize) -> f64 {
+    let c = (std::f64::consts::PI / n as f64).cos();
+    1.0 / (c + (4.0 + c * c).sqrt())
+}
+
+/// Faces around every vertex in ring order, as (e_prev, e_next, diagonal) with `e_next` of one
+/// face equal to `e_prev` of the next. `None` for boundary or non-manifold vertices.
+fn rings(n: usize, quads: &[[u32; 4]]) -> Vec<Option<Vec<(u32, u32, u32)>>> {
+    let mut around: Vec<Vec<(u32, u32, u32)>> = vec![vec![]; n];
+    for q in quads {
+        for k in 0..4 {
+            around[q[k] as usize].push((q[(k + 3) % 4], q[(k + 1) % 4], q[(k + 2) % 4]));
+        }
+    }
+    around
+        .iter()
+        .map(|faces| {
+            let val = faces.len();
+            if val < 3 {
+                return None;
+            }
+            let mut ring = vec![faces[0]];
+            for _ in 1..val {
+                let b = ring.last()?.1;
+                ring.push(*faces.iter().find(|f| f.0 == b)?);
+            }
+            (ring.last()?.1 == ring[0].0).then_some(ring)
+        })
+        .collect()
+}
+
+#[doc(hidden)]
+pub fn limit_normals_with(pos: &[Vec3], quads: &[[u32; 4]], ratio: impl Fn(usize) -> f64) -> Vec<Option<Vec3>> {
+    rings(pos.len(), quads)
+        .into_iter()
+        .map(|ring| {
+            let ring = ring?;
+            let val = ring.len();
+            let (mut t1, mut t2) = (DVec3::ZERO, DVec3::ZERO);
+            let r = ratio(val);
+            for (i, &(e, _, d)) in ring.iter().enumerate() {
+                let a = std::f64::consts::TAU * i as f64 / val as f64;
+                let ad = a + std::f64::consts::PI / val as f64;
+                let (pe, pd) = (pos[e as usize].as_dvec3(), pos[d as usize].as_dvec3());
+                t1 += a.cos() * pe + r * ad.cos() * pd;
+                t2 += a.sin() * pe + r * ad.sin() * pd;
+            }
+            let nrm = t1.cross(t2);
+            (nrm.length() > 1e-20).then(|| nrm.normalize().as_vec3())
+        })
+        .collect()
+}
+
+/// Reference normals from the ring of already-limited neighbours (accurate on a deep refinement).
+pub fn limit_normals_ring(pos: &[Vec3], quads: &[[u32; 4]], lim: &[Vec3]) -> Vec<Option<Vec3>> {
+    let _ = pos;
+    rings(lim.len(), quads)
+        .into_iter()
+        .enumerate()
+        .map(|(v, ring)| {
+            let ring = ring?;
+            let c = lim[v].as_dvec3();
+            let mut n = DVec3::ZERO;
+            for &(e, en, _) in &ring {
+                n += (lim[e as usize].as_dvec3() - c).cross(lim[en as usize].as_dvec3() - c);
+            }
+            (n.length() > 1e-20).then(|| n.normalize().as_vec3())
+        })
+        .collect()
+}
+
 fn bern(t: f64) -> [f64; 4] {
     let s = 1.0 - t;
     [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t]
@@ -152,15 +232,93 @@ fn fit_edge(s: &[DVec3]) -> [DVec3; 4] {
     [e0, e1, e2, e3]
 }
 
-/// The fitted edge curve for samples running from vertex `from` to vertex `to`. The fit always
-/// runs in the canonical direction (low vertex index to high), so both faces sharing the edge
-/// compute bit-identical control points.
-fn edge_curve(samples: &[DVec3], from: u32, to: u32) -> [DVec3; 4] {
+/// Solve `a x = b` (Gauss-Jordan, partial pivoting); `None` when singular.
+fn solve_n(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for c in 0..n {
+        let piv = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[piv][c].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(c, piv);
+        b.swap(c, piv);
+        let d = a[c][c];
+        for k in 0..n {
+            a[c][k] /= d;
+        }
+        b[c] /= d;
+        for r in 0..n {
+            if r != c {
+                let f = a[r][c];
+                if f != 0.0 {
+                    for k in 0..n {
+                        let t = a[c][k];
+                        a[r][k] -= f * t;
+                    }
+                    let t = b[c];
+                    b[r] -= f * t;
+                }
+            }
+        }
+    }
+    Some(b)
+}
+
+/// Two unit vectors spanning the plane with normal `n`.
+fn plane_basis(n: DVec3) -> [DVec3; 2] {
+    let h = if n.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+    let u = n.cross(h).normalize();
+    [u, n.cross(u).normalize()]
+}
+
+/// Least-squares cubic through `s[0]..=s[m]` (uniform parameter), end points fixed. When a
+/// limit tangent-plane normal is given for an end, the control point next to that end is kept
+/// in that plane (through the end point), so all patches meeting there share the tangent plane.
+fn fit_edge_planes(s: &[DVec3], n0: Option<DVec3>, n1: Option<DVec3>) -> [DVec3; 4] {
+    if n0.is_none() && n1.is_none() {
+        return fit_edge(s);
+    }
+    let m = s.len() - 1;
+    let (e0, e3) = (s[0], s[m]);
+    let free = [DVec3::X, DVec3::Y, DVec3::Z];
+    let basis = |n: Option<DVec3>| -> Vec<DVec3> { n.map_or(free.to_vec(), |n| plane_basis(n).to_vec()) };
+    let (b0, b1) = (basis(n0), basis(n1));
+    // Unknown vector: coefficients along b0 (for e1 - e0) then along b1 (for e2 - e3).
+    let dirs: Vec<(usize, DVec3)> = b0.iter().map(|&d| (1usize, d)).chain(b1.iter().map(|&d| (2usize, d))).collect();
+    let nu = dirs.len();
+    let mut mat = vec![vec![0.0; nu]; nu];
+    let mut rhs = vec![0.0; nu];
+    for (k, &sk) in s.iter().enumerate() {
+        let bk = bern(k as f64 / m as f64);
+        let r = sk - (bk[0] + bk[1]) * e0 - (bk[2] + bk[3]) * e3;
+        for (i, &(wi, di)) in dirs.iter().enumerate() {
+            rhs[i] += bk[wi] * di.dot(r);
+            for (j, &(wj, dj)) in dirs.iter().enumerate() {
+                mat[i][j] += bk[wi] * bk[wj] * di.dot(dj);
+            }
+        }
+    }
+    let Some(x) = solve_n(mat, rhs) else { return fit_edge(s) };
+    let (mut e1, mut e2) = (e0, e3);
+    for (i, &(w, d)) in dirs.iter().enumerate() {
+        if w == 1 {
+            e1 += x[i] * d;
+        } else {
+            e2 += x[i] * d;
+        }
+    }
+    [e0, e1, e2, e3]
+}
+
+/// The fitted edge curve for samples running from vertex `from` to vertex `to`, with the limit
+/// normals `nf` / `nt` at those vertices. The fit always runs in the canonical direction (low
+/// vertex index to high), so both faces sharing the edge compute bit-identical control points.
+fn edge_curve(samples: &[DVec3], from: u32, to: u32, nf: Option<DVec3>, nt: Option<DVec3>) -> [DVec3; 4] {
     if from <= to {
-        fit_edge(samples)
+        fit_edge_planes(samples, nf, nt)
     } else {
         let rev: Vec<DVec3> = samples.iter().rev().copied().collect();
-        let mut c = fit_edge(&rev);
+        let mut c = fit_edge_planes(&rev, nt, nf);
         c.reverse();
         c
     }
@@ -225,6 +383,7 @@ pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
 
     let (pos, quads, face_of, uv) = refine_tracked(cage, levels);
     let lim = limit_positions(&pos, &quads);
+    let normals: Vec<Option<DVec3>> = limit_normals(&cage.pos, &cage.quads).into_iter().map(|n| n.map(|v| v.as_dvec3())).collect();
 
     // grid[face][i * w + j] = refined vertex at (u, v) = (i/m, j/m) of that face.
     let mut grid = vec![u32::MAX; cage.quads.len() * w * w];
@@ -258,7 +417,7 @@ pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
 
     let mut out = Vec::with_capacity(cage.quads.len());
     for (f, q) in cage.quads.iter().enumerate() {
-        let along = |pts: Vec<DVec3>, from: u32, to: u32| edge_curve(&pts, from, to);
+        let along = |pts: Vec<DVec3>, from: u32, to: u32| edge_curve(&pts, from, to, normals[from as usize], normals[to as usize]);
         // The four sides, each from its start corner to the next corner.
         let e0 = along((0..w).map(|i| sample(f, i, 0)).collect(), q[0], q[1]);
         let e1 = along((0..w).map(|j| sample(f, m, j)).collect(), q[1], q[2]);
@@ -292,7 +451,34 @@ pub fn build(cage: &Cage) -> Option<Vec<PatchCtrl>> {
                 }
             }
         }
-        let x = solve4(mat, rhs)?;
+        let mut x = solve4(mat, rhs)?;
+        // Keep the points next to each corner in that corner's limit tangent plane: minimise
+        // the fit error subject to n_k . (x_k - corner_k) = 0 (KKT with the 4x4 normal matrix G).
+        let cons: Vec<(usize, DVec3, DVec3)> = [(0usize, q[0], p[0]), (1, q[3], p[3]), (2, q[1], p[12]), (3, q[2], p[15])]
+            .into_iter()
+            .filter_map(|(k, v, corner)| normals[v as usize].map(|n| (k, n, corner)))
+            .collect();
+        if !cons.is_empty() {
+            let cols: Vec<Vec<f64>> = (0..4)
+                .map(|c| solve_n(mat.iter().map(|r| r.to_vec()).collect(), (0..4).map(|r| (r == c) as u8 as f64).collect()))
+                .collect::<Option<_>>()?;
+            let g = |i: usize, j: usize| cols[j][i];
+            let nc = cons.len();
+            let mut a = vec![vec![0.0; nc]; nc];
+            let mut viol = vec![0.0; nc];
+            for (i, &(ki, ni, ci)) in cons.iter().enumerate() {
+                viol[i] = ni.dot(x[ki] - ci);
+                for (j, &(kj, nj, _)) in cons.iter().enumerate() {
+                    a[i][j] = g(ki, kj) * ni.dot(nj);
+                }
+            }
+            let lam = solve_n(a, viol)?;
+            for j in 0..4 {
+                for (k, &(kk, nk, _)) in cons.iter().enumerate() {
+                    x[j] -= g(j, kk) * lam[k] * nk;
+                }
+            }
+        }
         p[5] = x[0];
         p[6] = x[1];
         p[9] = x[2];
@@ -425,7 +611,7 @@ mod tests {
     fn patches_match_a_much_finer_reference_everywhere() {
         // Reference: 6 levels of refinement, exact limit points. Fit used 4 levels, so every
         // sample here that is not a multiple of 1/16 was not seen by the fit.
-        for (name, c, tol) in [("cube", cube(), 0.02f32), ("torus", torus(8, 8), 1e-4), ("octahedron", oct(), 0.005), ("cube refined once", cube().refine().unwrap(), 0.005), ("cube refined twice", cube().refine().unwrap().refine().unwrap(), 0.002)] {
+        for (name, c, tol) in [("cube", cube(), 0.035f32), ("torus", torus(8, 8), 1e-4), ("octahedron", oct(), 0.007), ("cube refined once", cube().refine().unwrap(), 0.007), ("cube refined twice", cube().refine().unwrap().refine().unwrap(), 0.002)] {
             let patches = build(&c).unwrap();
             let mut pos = c.pos.clone();
             let mut quads = c.quads.clone();
@@ -517,6 +703,30 @@ mod tests {
         let patches = build(&c).unwrap();
         for p in &patches {
             assert!(p.iter().all(|v| v.is_finite() && v.z.abs() < 1e-5));
+        }
+    }
+
+    #[test]
+    fn patches_sharing_a_corner_agree_on_its_normal() {
+        // The corner of a cube is a valence-3 extraordinary vertex: three patches meet there
+        // and used to disagree by ~46 degrees, a visible Y-shaped crease.
+        let mut skew = cube();
+        for (i, p) in skew.pos.iter_mut().enumerate() {
+            *p += Vec3::new((i as f32 * 1.7).sin(), (i as f32 * 2.3).cos(), (i as f32 * 0.9).sin()) * 0.3;
+        }
+        for (name, c) in [("cube", cube()), ("skewed cube", skew), ("octahedron", oct()), ("cube refined once", cube().refine().unwrap())] {
+            let patches = build(&c).unwrap();
+            let want = limit_normals(&c.pos, &c.quads);
+            for (f, q) in c.quads.iter().enumerate() {
+                let p = &patches[f];
+                // (corner, the two control points next to it along u and v)
+                for (k, (c0, a, b)) in [(0usize, 4usize, 1usize), (12, 8, 13), (15, 11, 14), (3, 2, 7)].into_iter().enumerate() {
+                    let n = (p[a] - p[c0]).cross(p[b] - p[c0]).normalize();
+                    let w = want[q[k] as usize].unwrap();
+                    let ang = n.dot(w).abs().clamp(0.0, 1.0).acos().to_degrees();
+                    assert!(ang < 0.5, "{name}: face {f} corner {k} normal is {ang} degrees off the limit tangent plane");
+                }
+            }
         }
     }
 }

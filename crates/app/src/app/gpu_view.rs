@@ -396,7 +396,10 @@ impl Blender {
             if geometry_changed {
                 let polys: Vec<Vec<u32>> = self.cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
                 let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
-                let cage = Mesh::from_polygons(world.clone(), &refs).ok().and_then(|m| Cage::from_mesh(&m).ok());
+                // A tiny cage (a cube is 6 quads) is refined first: the limit surface is the same, but each
+                // bicubic patch then covers less of the singular corner area, so the fit is closer and the
+                // normal jumps across patch edges stay under about half a degree.
+                let cage = Mesh::from_polygons(world.clone(), &refs).ok().and_then(|m| Cage::from_mesh(&m).ok()).and_then(|c| c.refine_to(100).ok());
                 match cage.and_then(|c| patch.upload(&c).ok()) {
                     Some(g) => self.gpu.patch_gpu = Some((gk, g)),
                     None => {
