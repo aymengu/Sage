@@ -11,6 +11,9 @@ struct U {
   cfg3: vec4<f32>,
   vpr: vec4<f32>,
   cfg4: vec4<f32>,
+  // Distance fog: rgb = colour it fades to, w = distance (world units) at which the surface is
+  // practically gone. w = 0 turns it off.
+  fog: vec4<f32>,
 };
 
 fn vp_(i: u32) -> vec3<f32> {

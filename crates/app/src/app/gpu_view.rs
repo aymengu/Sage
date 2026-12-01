@@ -9,7 +9,7 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use forge_patch::{exact_fit, limit_positions, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer};
+use forge_patch::{exact_fit, fill_sky, limit_positions, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer, SkyColors, SkyView, SKY_HORIZON};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -21,6 +21,10 @@ use std::time::Duration;
 /// Upper bound on rendered pixels per frame (about 1080p). Larger or high-DPI viewports
 /// are rendered at reduced scale and stretched, to stay near 60 fps.
 const MAX_PIXELS: f32 = 2_100_000.0;
+/// The world's fog is practically opaque at this share of the distance to the window's rim.
+const WORLD_FOG_AT: f32 = 0.85;
+/// Subdivision level the world's "full detail" polygon count is quoted at (patches x 4^level).
+const WORLD_FULL_LEVEL: u32 = 15;
 /// Largest import accepted (triangles after fan triangulation).
 const MAX_IMPORT_TRIS: usize = 3_000_000;
 /// Largest model that can become the editable object (edit mode and sculpting work per vertex on the CPU).
@@ -556,7 +560,15 @@ impl Blender {
             )
             .with_focus_dist(view.dist);
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            let params = PatchParams { occlusion: !rebuild && !landed, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
+            // The endless world fades into its sky: fog (the same colour as the sky's horizon) that is 98% thick at
+            // 85% of the way to the window's rim, so the rim and the far cells never show.
+            let fog = if self.world {
+                let d = forge_geometry::world_horizon() * WORLD_FOG_AT;
+                [SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2], d]
+            } else {
+                [0.0; 4]
+            };
+            let params = PatchParams { occlusion: !rebuild && !landed, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], fog, ..Default::default() };
             let patch_count = cage_gpu.patch_count() as f64;
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             // The budget controller moves the LOD scale between frames; a still camera would
@@ -564,8 +576,15 @@ impl Blender {
             let converging = patch.lod_scale() != f.stats.lod_scale;
             self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}{}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale, if self.gpu.patch_exact_done { "" } else { "  (preview)" });
             // Polygons (quads): what was drawn this frame, and what the surface holds at its deepest level.
-            self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(f.stats.lmax as i32)));
+            // In the world the surface is analytic (bicubic patches), so its "full detail" count is taken at the
+            // world's own deep level even when nothing is zoomed in: patches x 4^level, a theoretical count.
+            let level = if self.world { f.stats.lmax.max(WORLD_FULL_LEVEL) } else { f.stats.lmax };
+            self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(level as i32)));
             let mut pixels = f.rgba;
+            if self.world {
+                let sky = SkyView { right: view.right, up: view.up, forward: view.forward, focal_px: view.focal_px, center_px: view.center_px, world_up: Vec3::Z };
+                fill_sky(&mut pixels, w, h, &sky, &SkyColors::default());
+            }
             for px in pixels.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }

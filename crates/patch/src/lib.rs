@@ -16,9 +16,11 @@ pub mod cage;
 pub mod limit;
 pub mod renderer;
 pub mod shaders;
+pub mod sky;
 pub mod stats;
 
 pub use cage::{Cage, CageError};
 pub use limit::{build as exact_fit, limit_positions, PatchCtrl};
+pub use sky::{fill_sky, SkyColors, SkyView, HORIZON as SKY_HORIZON};
 pub use stats::short_count;
 pub use renderer::{auto_subdiv_level, FrameStats, GpuCage, PatchParams, PatchProjection, PatchRenderer, PatchView, RenderError};

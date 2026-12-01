@@ -8,8 +8,10 @@
 //! under the player never moves and the player's coordinates stay small (no precision loss far away).
 //!
 //! The lattice is uniform (`WORLD_CELL`) for `WORLD_UNI` cells around the middle and then widens by
-//! `GROW` per cell, so one small cage reaches a far horizon. Far vertices sample a low-pass version of
-//! the terrain (`cell` argument) so the distance does not shimmer.
+//! `GROW` per cell, so one small cage reaches a far horizon (about 700 units; the host hides the rim
+//! with fog and a sky). Far vertices sample a low-pass version of the terrain (`cell` argument): every
+//! feature fades in and out *smoothly* with the cell size (never an on/off switch), so when the window
+//! slides and a far vertex lands on a new spot the land changes by a hair instead of popping.
 //!
 //! Collision uses the *same* surface that is drawn: on a regular grid the Catmull-Clark limit
 //! surface is the uniform bicubic B-spline of the vertex heights, which [`surface_height`] evaluates
@@ -20,13 +22,13 @@ use glam::Vec3;
 use crate::mesh::Mesh;
 
 /// Quads per side of the window (even).
-pub const WORLD_N: usize = 32;
+pub const WORLD_N: usize = 48;
 /// Half-width, in cells, of the uniform middle part of the lattice.
-pub const WORLD_UNI: usize = 8;
+pub const WORLD_UNI: usize = 12;
 /// Width of a cell in the uniform part, in world units.
 pub const WORLD_CELL: f32 = 2.5;
 /// Cells outside the uniform part grow by this factor per step.
-const GROW: f32 = 1.7;
+const GROW: f32 = 1.45;
 /// Height of the flat bottom of the window.
 pub const WORLD_FLOOR: f32 = -60.0;
 /// The terrain never goes below this.
@@ -79,6 +81,31 @@ fn fbm(x: f64, y: f64, seed: u64, octaves: u32) -> f64 {
     sum / norm
 }
 
+/// Layered noise that fades octaves out smoothly as they get too fine for a lattice cell of
+/// `cell_n` noise units: an octave is fully in when its wavelength is 4 cells or more and gone at 2.
+/// The normalisation does not depend on the cell, so the far land is the near land minus its fine
+/// detail, never a different height.
+fn fbm_lod(x: f64, y: f64, seed: u64, octaves: u32, cell_n: f64) -> f64 {
+    let (mut sum, mut amp, mut norm) = (0.0, 1.0, 0.0);
+    let (mut fx, mut fy) = (x, y);
+    let mut wavelength = 1.0;
+    for o in 0..octaves {
+        let w = smooth(2.0, 4.0, wavelength / cell_n.max(1e-9));
+        sum += w * amp * noise(fx + o as f64 * 17.3, fy - o as f64 * 9.1, seed + o as u64);
+        norm += amp;
+        amp *= 0.5;
+        fx *= 2.03;
+        fy *= 2.03;
+        wavelength /= 2.03;
+    }
+    sum / norm
+}
+
+/// 1 for features much bigger than `cell`, 0 when `cell` reaches `hi`; smooth in between.
+fn fade_out(cell: f64, lo: f64, hi: f64) -> f64 {
+    1.0 - smooth(lo, hi, cell)
+}
+
 fn smooth(a: f64, b: f64, x: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -87,14 +114,15 @@ fn smooth(a: f64, b: f64, x: f64) -> f64 {
 // ───────────────────────── terrain ─────────────────────────
 
 /// Height of the endless world at `(x, y)`. `cell` is the size of the lattice cell the sample stands
-/// for: features smaller than about two cells are left out (so the far, coarse part of the window
-/// shows a smooth version of the land instead of noise).
+/// for. Every feature is faded out smoothly (see [`fade_out`], [`fbm_lod`]) once it is no bigger than
+/// a few cells, so the coarse far part of the window shows a smooth version of the same land and
+/// nothing switches on or off with distance.
 ///
-/// Elements: plains with dunes, rolling hills, ridged mountain ranges, terraced mesas, lake basins,
-/// canyon networks, tall spires and impact craters. A circle of 40 units around the origin is kept
-/// free of spires and craters so the player starts on open ground.
+/// Elements: plains with dunes and knolls, rolling hills, ridged mountain ranges, terraced mesas,
+/// lake basins, canyon networks, tall spires, hoodoos, boulder fields and impact craters. A circle of
+/// 28 units around the origin is kept free of spires, hoodoos and craters and 9 of boulders, so the
+/// player starts on open ground with scenery all around.
 pub fn world_height(x: f64, y: f64, cell: f64) -> f32 {
-    let octaves = if cell > 20.0 { 1 } else if cell > 8.0 { 2 } else { 3 };
     // Where things are: two slow noises pick the region (plains / hills / mountains / mesas).
     let b = 0.5 + 0.5 * fbm(x / 1500.0, y / 1500.0, 1, 2);
     let m = 0.5 + 0.5 * fbm(x / 1100.0, y / 1100.0, 2, 2);
@@ -102,50 +130,42 @@ pub fn world_height(x: f64, y: f64, cell: f64) -> f32 {
     let mount = smooth(0.52, 0.62, b);
     let mesa = smooth(0.55, 0.65, m) * hilly;
     let plains = 1.0 - hilly;
+    let lod = |scale: f64, seed: u64, oct: u32| fbm_lod(x / scale, y / scale, seed, oct, cell / scale);
 
-    let mut h = 6.0 + 3.0 * fbm(x / 90.0, y / 90.0, 3, octaves);
-    h += hilly * 14.0 * fbm(x / 55.0, y / 55.0, 4, octaves);
+    let mut h = 6.0 + 3.0 * lod(90.0, 3, 3);
+    h += hilly * 14.0 * lod(55.0, 4, 3);
+    // Knolls: gentle rises and dips everywhere, so there is always some relief within reach.
+    h += 2.6 * lod(24.0, 10, 2) * fade_out(cell, 4.0, 9.0);
     // Mountain ranges: ridged noise, sharp crests.
-    let ridge = 1.0 - fbm(x / 260.0, y / 260.0, 5, octaves).abs();
-    h += mount * (95.0 * ridge * ridge + 12.0 * fbm(x / 60.0, y / 60.0, 6, octaves));
-    // Mesas: the land snaps to flat steps with steep walls.
+    let ridge = 1.0 - lod(260.0, 5, 3).abs();
+    h += mount * (95.0 * ridge * ridge + 12.0 * lod(60.0, 6, 3));
+    // Mesas: the land snaps to flat steps with steep walls (the walls fade out far away).
     let t = (h + 14.0) / 9.0;
     let terraced = 9.0 * (t.floor() + smooth(0.8, 1.0, t - t.floor()));
-    h += mesa * (terraced - h);
+    h += mesa * (terraced - h) * fade_out(cell, 25.0, 80.0);
     // Lake basins (no water is drawn yet, they are bowls).
     let lake = smooth(0.3, 0.55, noise(x / 240.0, y / 240.0, 6));
     h -= 12.0 * lake * (1.0 - mount) * (1.0 - mesa);
     // Canyons along the zero lines of a slow noise.
-    if cell < 9.0 {
+    let canyon = fade_out(cell, 6.0, 14.0);
+    if canyon > 0.0 {
         let c = noise(x / 320.0, y / 320.0, 8).abs();
-        h -= 17.0 * (-(c / 0.05).powi(2)).exp();
+        h -= 17.0 * canyon * (-(c / 0.05).powi(2)).exp();
     }
     // Dunes on the plains.
-    if cell < 5.0 {
-        h += plains * 1.5 * ((x * 0.8 + y * 0.6) / 7.0 + 5.0 * noise(x / 50.0, y / 50.0, 9)).sin();
+    let dunes = fade_out(cell, 2.5, 6.0);
+    if dunes > 0.0 {
+        h += dunes * plains * 1.5 * ((x * 0.8 + y * 0.6) / 7.0 + 5.0 * noise(x / 50.0, y / 50.0, 9)).sin();
     }
-    // Spires: narrow towers, one cell of 80 units in three has one.
-    if cell < 14.0 {
-        let (cx, cy) = ((x / 80.0).floor() as i64, (y / 80.0).floor() as i64);
-        for j in cy - 1..=cy + 1 {
-            for i in cx - 1..=cx + 1 {
-                if hash(i, j, 20) > 0.3 {
-                    continue;
-                }
-                let px = (i as f64 + 0.15 + 0.7 * hash(i, j, 21)) * 80.0;
-                let py = (j as f64 + 0.15 + 0.7 * hash(i, j, 22)) * 80.0;
-                if px * px + py * py < 1600.0 {
-                    continue;
-                }
-                let height = 22.0 + 48.0 * hash(i, j, 23);
-                let sigma = 8.0 + 7.0 * hash(i, j, 24);
-                let d2 = ((x - px).powi(2) + (y - py).powi(2)) / (sigma * sigma);
-                h += height * (-d2).exp();
-            }
-        }
-    }
+    // Boulder fields: rounded rocks 7 to 11 units across, about one cell of 20 units in two has one.
+    h += bumps(x, y, cell, &Bumps { grid: 20.0, seed: 40, chance: 0.5, clear: 9.0, sigma: (3.0, 1.6), height: (3.0, 6.0) });
+    // Hoodoos: squat towers, 10 to 28 units tall.
+    h += bumps(x, y, cell, &Bumps { grid: 45.0, seed: 50, chance: 0.4, clear: 18.0, sigma: (5.0, 2.5), height: (10.0, 18.0) });
+    // Spires: narrow tall towers.
+    h += bumps(x, y, cell, &Bumps { grid: 64.0, seed: 20, chance: 0.4, clear: 28.0, sigma: (8.0, 7.0), height: (22.0, 48.0) });
     // Craters: a bowl with a raised rim.
-    if cell < 40.0 {
+    let crater = fade_out(cell, 15.0, 45.0);
+    if crater > 0.0 {
         let (cx, cy) = ((x / 260.0).floor() as i64, (y / 260.0).floor() as i64);
         for j in cy - 1..=cy + 1 {
             for i in cx - 1..=cx + 1 {
@@ -161,13 +181,55 @@ pub fn world_height(x: f64, y: f64, cell: f64) -> f32 {
                 let d = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
                 if d < 1.6 * radius {
                     let u = d / radius;
-                    h -= 14.0 * (1.0 - u * u).max(0.0);
-                    h += 7.0 * (-((d - radius) / (0.18 * radius)).powi(2)).exp();
+                    h -= crater * 14.0 * (1.0 - u * u).max(0.0);
+                    h += crater * 7.0 * (-((d - radius) / (0.18 * radius)).powi(2)).exp();
                 }
             }
         }
     }
     h.max(MIN_HEIGHT) as f32
+}
+
+/// One kind of Gaussian bump scattered over a jittered grid.
+struct Bumps {
+    /// Size of the grid cells that each may hold one bump.
+    grid: f64,
+    seed: u64,
+    /// Chance that a grid cell has one.
+    chance: f64,
+    /// No bump centre within this distance of the origin.
+    clear: f64,
+    /// Width: `(base, random extra)`.
+    sigma: (f64, f64),
+    /// Height: `(base, random extra)`.
+    height: (f64, f64),
+}
+
+/// Sum of the bumps of one kind near `(x, y)`; each fades out smoothly once the lattice cell is about
+/// as wide as the bump (a bump narrower than a cell cannot be shown and would flicker).
+fn bumps(x: f64, y: f64, cell: f64, k: &Bumps) -> f64 {
+    if cell > 1.8 * (k.sigma.0 + k.sigma.1) {
+        return 0.0;
+    }
+    let (cx, cy) = ((x / k.grid).floor() as i64, (y / k.grid).floor() as i64);
+    let mut sum = 0.0;
+    for j in cy - 1..=cy + 1 {
+        for i in cx - 1..=cx + 1 {
+            if hash(i, j, k.seed) > k.chance {
+                continue;
+            }
+            let px = (i as f64 + 0.15 + 0.7 * hash(i, j, k.seed + 1)) * k.grid;
+            let py = (j as f64 + 0.15 + 0.7 * hash(i, j, k.seed + 2)) * k.grid;
+            if px * px + py * py < k.clear * k.clear {
+                continue;
+            }
+            let sigma = k.sigma.0 + k.sigma.1 * hash(i, j, k.seed + 4);
+            let height = k.height.0 + k.height.1 * hash(i, j, k.seed + 3);
+            let d2 = ((x - px).powi(2) + (y - py).powi(2)) / (sigma * sigma);
+            sum += fade_out(cell, 0.9 * sigma, 1.8 * sigma) * height * (-d2).exp();
+        }
+    }
+    sum
 }
 
 // ───────────────────────── the window ─────────────────────────
@@ -182,6 +244,11 @@ pub fn lattice_offset(k: i32) -> f32 {
         d += c;
     }
     k.signum() as f32 * d
+}
+
+/// Distance from the window's middle to its far rim along an axis, in world units (about 700).
+pub fn world_horizon() -> f32 {
+    lattice_offset(WORLD_N as i32 / 2)
 }
 
 fn top(i: usize, j: usize) -> u32 {
@@ -491,12 +558,82 @@ mod tests {
 
     #[test]
     fn the_start_is_clear() {
-        // No spire or crater inside 40 units of the origin.
+        // No boulder, hoodoo, spire or crater centre near the origin: the ground within 5 units is gentle.
         for k in 0..64 {
             let a = k as f64 / 64.0 * std::f64::consts::TAU;
-            let (h0, h1) = (world_height(35.0 * a.cos(), 35.0 * a.sin(), 2.5), world_height(30.0 * a.cos(), 30.0 * a.sin(), 2.5));
-            assert!((h0 - h1).abs() < 8.0, "a sharp feature at the start, angle {a}");
+            let (h0, h1) = (world_height(5.0 * a.cos(), 5.0 * a.sin(), 2.5), world_height(4.0 * a.cos(), 4.0 * a.sin(), 2.5));
+            assert!((h0 - h1).abs() < 3.0, "a sharp feature at the start, angle {a}");
         }
+        // And the big towers stay away for 28 units.
+        let (mut tallest, mut at) = (f32::MIN, 0.0);
+        for k in 0..64 {
+            let a = k as f64 / 64.0 * std::f64::consts::TAU;
+            let h = world_height(22.0 * a.cos(), 22.0 * a.sin(), 2.5);
+            if h > tallest {
+                tallest = h;
+                at = a;
+            }
+        }
+        let base = world_height(0.0, 0.0, 2.5);
+        assert!(tallest - base < 30.0, "a tower {} units over the start at angle {at}", tallest - base);
+    }
+
+    #[test]
+    fn there_is_scenery_close_to_the_player() {
+        // Within 60 units of the start (a walk of ten seconds) the ground has real rocks on it: count the
+        // lattice points that stand clearly above their neighbours' average.
+        let cell = WORLD_CELL as f64;
+        let mut peaks = 0;
+        let r = 24;
+        for j in -r..=r {
+            for i in -r..=r {
+                let (x, y) = (i as f64 * cell, j as f64 * cell);
+                let around = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|(a, b)| world_height(x + *a as f64 * 2.0 * cell, y + *b as f64 * 2.0 * cell, 2.5)).sum::<f32>() / 4.0;
+                if world_height(x, y, 2.5) - around > 2.0 {
+                    peaks += 1;
+                }
+            }
+        }
+        assert!(peaks >= 12, "only {peaks} rocks within 60 units");
+    }
+
+    #[test]
+    fn features_fade_with_the_cell_size_without_jumps() {
+        // The land seen from far away (big cells) is the same land with less detail: no sample may
+        // jump by more than a few units when the cell size changes by 2%, anywhere.
+        let mut worst = 0.0f32;
+        for j in 0..60 {
+            for i in 0..60 {
+                let (x, y) = (i as f64 * 37.0 - 900.0, j as f64 * 41.0 + 300.0);
+                let mut cell = 2.5;
+                let mut prev = world_height(x, y, cell);
+                while cell < 220.0 {
+                    cell *= 1.02;
+                    let now = world_height(x, y, cell);
+                    worst = worst.max((now - prev).abs());
+                    prev = now;
+                }
+            }
+        }
+        assert!(worst < 4.0, "a feature popped by {worst} units between neighbouring cell sizes");
+    }
+
+    #[test]
+    fn far_land_keeps_the_big_shapes() {
+        // Coarse cells keep the mountains and basins: heights at cell 2.5 and cell 40 agree to within
+        // the detail that is smaller than 40 units, which is a fraction of the relief.
+        let (mut err, mut var, mut n) = (0.0f64, 0.0f64, 0);
+        for j in 0..80 {
+            for i in 0..80 {
+                let (x, y) = (i as f64 * 150.0 - 6000.0, j as f64 * 150.0 - 6000.0);
+                let (a, b) = (world_height(x, y, 2.5) as f64, world_height(x, y, 40.0) as f64);
+                err += (a - b).powi(2);
+                var += a * a;
+                n += 1;
+            }
+        }
+        let _ = n;
+        assert!(err < 0.35 * var, "the far land lost its shape: err {err:.0} of {var:.0}");
     }
 
     // ── window ──
@@ -784,7 +921,7 @@ mod tests {
             w.step(1.0 / 60.0, &input, &ground);
             let g = ground(w.pos.x, w.pos.y);
             assert!(g.is_finite() && w.pos.z >= g - 1e-3, "under the ground at step {t}: {} < {g}", w.pos.z);
-            if w.pos.truncate().abs().max_element() > 4.0 * WORLD_CELL {
+            if w.pos.truncate().abs().max_element() > 8.0 * WORLD_CELL {
                 break; // the app re-centres the window here
             }
         }
