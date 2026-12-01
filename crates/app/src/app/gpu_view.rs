@@ -1,4 +1,6 @@
 //! GPU-rendered solid for the 3D viewport (on by default, toggle: Shift+G), plus OBJ import.
+//! Shift+P swaps the cube's flat faces for the GPU patch surface (`forge-patch`): the edit
+//! cage's quads become smooth patches that the GPU culls and subdivides per frame.
 //!
 //! The cube and an optional imported mesh are rendered by `forge-render` with *exactly*
 //! the camera the CPU path uses (`Blender::proj`), then shown as one image under the CPU
@@ -7,6 +9,7 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_obj, place_on_ground, Mesh};
+use forge_patch::{Cage, GpuCage, PatchParams, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -56,6 +59,13 @@ pub(crate) struct GpuView {
     imp_gpu: Option<(u32, GpuMesh)>,
     cube_gpu: Option<(Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
+    /// Patch-surface mode (Shift+P) and its renderer, created on first use.
+    pub(crate) patch_on: bool,
+    patch: Option<PatchRenderer>,
+    patch_failed: bool,
+    patch_gpu: Option<(Vec<u32>, GpuCage)>,
+    /// One-line stats of the last patch frame, for the viewport overlay.
+    pub(crate) patch_info: String,
 }
 
 impl GpuView {
@@ -76,6 +86,11 @@ impl GpuView {
             imp_gpu: None,
             cube_gpu: None,
             pending: None,
+            patch_on: false,
+            patch: None,
+            patch_failed: false,
+            patch_gpu: None,
+            patch_info: String::new(),
         }
     }
 
@@ -108,6 +123,35 @@ impl Blender {
             }
         }
         self.gpu.renderer.is_some()
+    }
+
+    /// Shift+P: show the cube as GPU patch surface instead of its flat faces.
+    pub(crate) fn toggle_patch_surface(&mut self) {
+        if self.gpu.patch_on {
+            self.gpu.patch_on = false;
+            self.gpu.drop_frame();
+            self.say("Patch surface: off");
+            return;
+        }
+        if self.gpu.patch.is_none() && !self.gpu.patch_failed {
+            match PatchRenderer::new() {
+                Ok(r) => self.gpu.patch = Some(r),
+                Err(e) => {
+                    self.gpu.patch_failed = true;
+                    self.say(format!("Patch surface unavailable: {e}"));
+                    return;
+                }
+            }
+        }
+        if self.gpu.patch.is_none() {
+            return self.say("Patch surface unavailable on this machine");
+        }
+        if !self.gpu.on {
+            self.gpu.on = self.ensure_renderer();
+        }
+        self.gpu.patch_on = true;
+        self.gpu.drop_frame();
+        self.say("Patch surface: on (Shift+P to switch back; perspective only, no X-ray, no import)");
     }
 
     /// Called every frame: creates the renderer on first use. If there is no usable GPU the
@@ -319,7 +363,13 @@ impl Blender {
         for p in &world {
             gk.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
         }
-        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen];
+        let use_patch = self.gpu.patch_on
+            && self.gpu.patch.is_some()
+            && cube_vis
+            && !pr.ortho
+            && !self.view.xray
+            && !self.gpu.has_import();
+        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
             pr.e[0], pr.e[1], pr.e[2], pr.b.r[0], pr.b.r[1], pr.b.r[2],
@@ -330,6 +380,46 @@ impl Blender {
         k.extend_from_slice(&gk);
         self.gpu.area = area;
         if self.gpu.frame.is_some() && self.gpu.key == k {
+            return;
+        }
+
+        if use_patch {
+            let t0 = Instant::now();
+            let geometry_changed = self.gpu.patch_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true);
+            let Some(patch) = self.gpu.patch.as_mut() else { return };
+            if geometry_changed {
+                let polys: Vec<Vec<u32>> = self.cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
+                let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
+                let cage = Mesh::from_polygons(world.clone(), &refs).ok().and_then(|m| Cage::from_mesh(&m).ok());
+                match cage.and_then(|c| patch.upload(&c).ok()) {
+                    Some(g) => self.gpu.patch_gpu = Some((gk, g)),
+                    None => {
+                        self.gpu.patch_gpu = None;
+                        return;
+                    }
+                }
+            }
+            let Some((_, cage_gpu)) = self.gpu.patch_gpu.as_ref() else { return };
+            let camera = PatchProjection::from_screen(
+                view.eye, view.right, view.up, view.forward, view.focal_px, view.center_px, w as f32, h as f32, NR,
+            );
+            // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
+            let params = PatchParams { occlusion: !geometry_changed, background: [0.0; 4], ..Default::default() };
+            let f = patch.render_with(cage_gpu, &camera, &params, w, h);
+            self.gpu.patch_info = format!("{} quads  LOD x{:.1}", f.stats.drawn_quads as u64, f.stats.lod_scale);
+            let mut pixels = f.rgba;
+            for px in pixels.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            let Some(buf) = RgbaImage::from_raw(w, h, pixels) else { return };
+            let img = Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(buf)]));
+            let ms = t0.elapsed().as_secs_f32() * 1e3;
+            self.gpu.ms = if self.gpu.ms == 0.0 { ms } else { self.gpu.ms * 0.8 + ms * 0.2 };
+            self.gpu.size = (w, h);
+            if let Some(old) = self.gpu.frame.replace(img) {
+                self.gpu.retired.push(old);
+            }
+            self.gpu.key = k;
             return;
         }
 

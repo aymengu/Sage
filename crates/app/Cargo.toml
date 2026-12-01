@@ -9,5 +9,6 @@ gpui = "0.2"
 forge-core = { path = "../core" }
 forge-geometry = { path = "../geometry" }
 forge-render = { path = "../render" }
+forge-patch = { path = "../patch" }
 image = { version = "0.25", default-features = false }
 smallvec = "1"
