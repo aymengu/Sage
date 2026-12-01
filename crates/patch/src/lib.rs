@@ -17,4 +17,4 @@ pub mod renderer;
 pub mod shaders;
 
 pub use cage::{Cage, CageError};
-pub use renderer::{FrameStats, GpuCage, PatchParams, PatchProjection, PatchRenderer, PatchView, RenderError};
+pub use renderer::{auto_subdiv_level, FrameStats, GpuCage, PatchParams, PatchProjection, PatchRenderer, PatchView, RenderError};
