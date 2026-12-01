@@ -4,7 +4,7 @@
 
 pub(crate) use gpui::{
     canvas, div, fill, hsla, point, prelude::*, px, rgb, size, App, Application, Bounds, Context,
-    Corners, Edges, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Corners, Edges, FocusHandle, Hsla, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PathBuilder, Pixels, Point, Render, ScrollWheelEvent, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };

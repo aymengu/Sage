@@ -28,6 +28,10 @@ impl Render for Blender {
                 this.on_key(e, cx);
                 cx.notify();
             }))
+            .on_key_up(cx.listener(|this, e: &KeyUpEvent, _w, cx| {
+                this.on_key_up(e);
+                cx.notify();
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _w, cx| {
                 this.on_down(e, cx);
                 cx.notify();

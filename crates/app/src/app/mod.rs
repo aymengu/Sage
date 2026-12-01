@@ -115,6 +115,8 @@ pub(crate) struct Blender {
     snap: bool,
     /// The "Test" world is the editable object: hides the cage wireframe, enables fly keys and a deeper zoom.
     pub(crate) world: bool,
+    /// The endless world's window and player (see `test_world.rs`).
+    wld: test_world::WorldState,
     shelf: usize,
     toast: Option<(String, Instant)>,
     help: bool,
@@ -169,6 +171,7 @@ impl Blender {
             meas: vec![],
             snap: false,
             world: false,
+            wld: test_world::WorldState::new(),
             shelf: 0,
             toast: Some(("Welcome — press F1 for shortcuts".to_string(), Instant::now())),
             help: false,
