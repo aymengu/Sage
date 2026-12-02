@@ -196,6 +196,76 @@ impl Selection {
         Self::from_faces(m, &faces)
     }
 
+    /// Face loops from picked FACES (Blender's Ctrl Alt-click on a face edge, here from a selection):
+    /// every pair of selected quads that share an edge gives a direction (across that edge), and the
+    /// strip of quads is walked both ways from the pair, entering each quad by one edge and leaving by
+    /// the opposite one. It stops at borders, triangles, n-gons and edges with more than two faces,
+    /// and ends where it began when the strip closes. Selected faces with no selected neighbour have
+    /// no direction and stay as they are, as does everything already selected. Result is face mode.
+    /// On a cube two adjacent faces give the four faces around them; on a grid, the row or column.
+    pub fn face_loops_from_faces(&self, m: &EditMesh) -> Self {
+        let n = m.pos.len();
+        let quad = |fi: usize| m.faces.get(fi).is_some_and(|f| f.len() == 4 && f.iter().all(|v| *v < n));
+        let mut faces_of: std::collections::BTreeMap<(usize, usize), Vec<usize>> = Default::default();
+        for (fi, f) in m.faces.iter().enumerate() {
+            if f.len() >= 3 && f.iter().all(|v| *v < n) {
+                for e in face_edges(f) {
+                    faces_of.entry(e).or_default().push(fi);
+                }
+            }
+        }
+        // The quad beyond `f` when leaving it across `edge`, and the edge it is left by next.
+        let step = |f: usize, edge: (usize, usize)| -> Option<(usize, (usize, usize))> {
+            let fs = faces_of.get(&edge)?;
+            if fs.len() != 2 {
+                return None;
+            }
+            let g = if fs[0] == f { fs[1] } else { fs[0] };
+            if g == f || !quad(g) {
+                return None;
+            }
+            let q = &m.faces[g];
+            let k = (0..4).find(|k| {
+                let (a, b) = (q[*k], q[(*k + 1) % 4]);
+                (a.min(b), a.max(b)) == edge
+            })?;
+            let (c, d) = (q[(k + 2) % 4], q[(k + 3) % 4]);
+            Some((g, (c.min(d), c.max(d))))
+        };
+        // The edge of quad `f` opposite to `edge`.
+        let opposite = |f: usize, edge: (usize, usize)| -> Option<(usize, usize)> {
+            let q = &m.faces[f];
+            let k = (0..4).find(|k| {
+                let (a, b) = (q[*k], q[(*k + 1) % 4]);
+                (a.min(b), a.max(b)) == edge
+            })?;
+            let (c, d) = (q[(k + 2) % 4], q[(k + 3) % 4]);
+            Some((c.min(d), c.max(d)))
+        };
+        let mut out: BTreeSet<usize> = self.faces.clone();
+        for (&edge, fs) in &faces_of {
+            if fs.len() != 2 || !fs.iter().all(|f| self.faces.contains(f) && quad(*f)) {
+                continue;
+            }
+            // Walk from each of the two faces away from the other one.
+            for from in [fs[0], fs[1]] {
+                // `from` is left by the edge opposite to the one it shares with the other face.
+                let Some(mut leave) = opposite(from, edge) else { continue };
+                let mut f = from;
+                for _ in 0..=m.faces.len() {
+                    let Some((g, next)) = step(f, leave) else { break };
+                    if g == from {
+                        break; // closed strip
+                    }
+                    out.insert(g);
+                    f = g;
+                    leave = next;
+                }
+            }
+        }
+        Self::from_faces(m, &out)
+    }
+
     /// Box select. `project(v)` is the screen position of vertex `v` (`None` when it cannot be shown:
     /// behind the camera, or hidden if the caller does occlusion), `min` / `max` the rectangle's
     /// corners (in any order). What is picked depends on `mode`: vertices inside; edges with BOTH
@@ -748,5 +818,38 @@ mod tests {
         assert_eq!(nan.vert_count(), 0);
         let inf = none.box_select(&m, |_| Some([f32::INFINITY, 0.0]), [0.0, 0.0], [1.0, 1.0], SelectMode::Vertex, false);
         assert_eq!(inf.vert_count(), 0);
+    }
+
+    #[test]
+    fn two_adjacent_faces_give_the_strip_through_them() {
+        let m = grid();
+        let row = Selection::none(16).toggle_face(&m, 0).toggle_face(&m, 1).face_loops_from_faces(&m);
+        assert_eq!(row.faces.iter().copied().collect::<Vec<_>>(), vec![0, 1, 2], "the whole bottom row");
+        let col = Selection::none(16).toggle_face(&m, 3).toggle_face(&m, 6).face_loops_from_faces(&m);
+        assert_eq!(col.faces.iter().copied().collect::<Vec<_>>(), vec![0, 3, 6], "the whole left column");
+        let mid = Selection::none(16).toggle_face(&m, 4).toggle_face(&m, 5).face_loops_from_faces(&m);
+        assert_eq!(mid.faces.iter().copied().collect::<Vec<_>>(), vec![3, 4, 5], "the middle row");
+    }
+
+    #[test]
+    fn on_a_cube_two_adjacent_faces_close_a_ring_of_four() {
+        let m = cube();
+        let s = Selection::none(8).toggle_face(&m, 0).toggle_face(&m, 2).face_loops_from_faces(&m);
+        assert_eq!(s.faces.iter().copied().collect::<Vec<_>>(), vec![0, 1, 2, 3], "bottom, top, front, back");
+        let s = Selection::none(8).toggle_face(&m, 2).toggle_face(&m, 4).face_loops_from_faces(&m);
+        assert_eq!(s.faces.iter().copied().collect::<Vec<_>>(), vec![2, 3, 4, 5], "front, back, right, left");
+    }
+
+    #[test]
+    fn lone_faces_and_non_quads_keep_their_selection() {
+        let m = grid();
+        let one = Selection::none(16).toggle_face(&m, 4);
+        assert_eq!(one.face_loops_from_faces(&m).faces, one.faces, "no neighbour, no direction");
+        let apart = Selection::none(16).toggle_face(&m, 0).toggle_face(&m, 8);
+        assert_eq!(apart.face_loops_from_faces(&m).faces, apart.faces);
+        assert_eq!(counts(&Selection::none(16).face_loops_from_faces(&m)), (0, 0, 0));
+        let tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], vec![vec![0, 1, 2], vec![1, 3, 2]]);
+        let s = Selection::none(4).toggle_face(&tri, 0).toggle_face(&tri, 1);
+        assert_eq!(s.face_loops_from_faces(&tri).faces, s.faces, "triangles are never crossed");
     }
 }

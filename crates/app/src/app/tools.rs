@@ -215,12 +215,14 @@ impl Blender {
         if self.modal.is_some() {
             return;
         }
+        let from_faces = faces && self.ed.mode == SelectMode::Face && self.ed.select.faces.len() >= 2;
         if self.ed.select.edges.is_empty() {
-            return self.say("Select an edge first (ring select works from edges, in vertex or edge mode)");
+            return self.say("Select an edge first (ring select works from edges, in vertex or edge mode; in face mode pick two adjacent faces)");
         }
         let mesh = self.edit_mesh();
         if faces {
-            let loop_ = self.ed.select.face_loops(&mesh);
+            // Two or more picked faces in face mode: the strip through each adjacent pair.
+            let loop_ = if from_faces { self.ed.select.face_loops_from_faces(&mesh) } else { self.ed.select.face_loops(&mesh) };
             if loop_.faces.is_empty() {
                 return self.say("No quads to run through");
             }
