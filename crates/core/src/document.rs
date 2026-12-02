@@ -204,7 +204,12 @@ impl Document {
     /// `.NNN` on `base` is dropped first, so duplicating `Cube.001` gives `Cube.002`, not `Cube.001.001`.
     /// The name `base` itself is returned when it is free.
     pub fn unique_name(&self, base: &str) -> String {
-        let taken = |n: &str| self.objects().any(|(_, o)| o.name == n);
+        self.unique_name_avoiding(base, &[])
+    }
+
+    /// [`Document::unique_name`] that also avoids `extra` (names about to be added in the same step).
+    pub fn unique_name_avoiding(&self, base: &str, extra: &[String]) -> String {
+        let taken = |n: &str| self.objects().any(|(_, o)| o.name == n) || extra.iter().any(|e| e == n);
         if !taken(base) {
             return base.to_string();
         }
