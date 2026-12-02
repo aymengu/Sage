@@ -39,7 +39,7 @@ impl Blender {
             if let Some(poly) = pr.poly(&[[-9., -9., 0.], [9., -9., 0.], [9., 9., 0.], [-9., 9., 0.]]) {
                 d.poly(&poly, c(0x3a3a3a));
             }
-            if self.visible(SLOT_CUBE) {
+            if self.visible(self.mesh_slot) {
                 let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
                 let wn = self.world_normals(&verts);
                 let mut faces: Vec<(usize, f32)> = vec![];

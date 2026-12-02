@@ -111,6 +111,9 @@ pub(crate) struct Blender {
     proj: Project,
     /// The document objects of the three fixed slots (camera, cube, light).
     objs: Vec<ObjectId>,
+    /// Which slot holds the object the edit session, sculpt, import and the Test world work on (it was
+    /// the constant `SLOT_CUBE`). Still always `SLOT_CUBE`; 6f lets the user pick another mesh object.
+    pub(crate) mesh_slot: usize,
     /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
     /// which of vertex / edge / face a click picks (`ed.mode`). Tools change the working copy freely;
     /// `commit_edit` makes a tool one undo step in `proj`.
@@ -164,6 +167,7 @@ impl Blender {
             ed,
             proj,
             objs,
+            mesh_slot: SLOT_CUBE,
             sculpt: false,
             brush: 0,
             tl: Timeline::new(UNDO_LIMIT),
@@ -215,14 +219,14 @@ impl Blender {
     /// document (`SetRole`), so it undoes with the mesh it describes. It hides the cage wireframe and
     /// enables fly keys and a deeper zoom. A deleted cube is not a world.
     pub(crate) fn world(&self) -> bool {
-        self.proj.doc().object(self.objs[SLOT_CUBE]).is_some_and(|o| o.role == ObjectRole::EndlessWorld)
+        self.proj.doc().object(self.objs[self.mesh_slot]).is_some_and(|o| o.role == ObjectRole::EndlessWorld)
     }
 
     pub(crate) fn editing(&self) -> bool {
-        self.edit && self.sel == Some(SLOT_CUBE) && self.visible(SLOT_CUBE)
+        self.edit && self.sel == Some(self.mesh_slot) && self.visible(self.mesh_slot)
     }
 
     pub(crate) fn sculpt_ok(&self) -> bool {
-        self.sculpt && self.sel == Some(SLOT_CUBE) && self.visible(SLOT_CUBE)
+        self.sculpt && self.sel == Some(self.mesh_slot) && self.visible(self.mesh_slot)
     }
 }

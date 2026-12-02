@@ -11,14 +11,14 @@ impl Blender {
                 best = Some((i, z));
             }
         };
-        if self.visible(SLOT_CUBE) {
+        if self.visible(self.mesh_slot) {
             let qs: Vec<V3> = self.ed.mesh.pos.iter().map(|v| pr.q(self.cube_t(*v))).collect();
             if qs.iter().all(|q| pr.ok(*q)) {
                 let sp: Vec<[f32; 2]> = qs.iter().map(|q| pr.s(*q)).collect();
                 let (x0, x1) = (sp.iter().map(|a| a[0]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[0]).fold(f32::MIN, f32::max));
                 let (y0, y1) = (sp.iter().map(|a| a[1]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[1]).fold(f32::MIN, f32::max));
                 if p[0] >= x0 - 2.0 && p[0] <= x1 + 2.0 && p[1] >= y0 - 2.0 && p[1] <= y1 + 2.0 {
-                    offer(1, pr.q(self.obj_pos(SLOT_CUBE))[2]);
+                    offer(1, pr.q(self.obj_pos(self.mesh_slot))[2]);
                 }
             }
         }
@@ -241,7 +241,7 @@ impl Blender {
                 return;
             }
             // No undo step yet: the mesh edit commits as one step when the move is confirmed.
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(SLOT_CUBE), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -266,7 +266,7 @@ impl Blender {
         let pr = self.proj(area);
         let t = d[0] - d[1];
         if m.mode == 'g' {
-            let at = if m.obj { m.pos } else { self.obj_pos(SLOT_CUBE) };
+            let at = if m.obj { m.pos } else { self.obj_pos(self.mesh_slot) };
             let depth = (if pr.ortho { pr.dist } else { pr.q(at)[2] }).max(0.05);
             let k = depth / pr.fp;
             let mut w = [0, 1, 2].map(|n: usize| pr.b.r[n] * d[0] * k - pr.b.u[n] * d[1] * k);
@@ -314,7 +314,7 @@ impl Blender {
                     av = (av / stp).round() * stp;
                 }
                 rr[ax] = av;
-                self.live_xf(SLOT_CUBE, None, Some(rr), None);
+                self.live_xf(self.mesh_slot, None, Some(rr), None);
             } else {
                 let mut f = (t * 0.005 + 1.0).max(0.01);
                 if self.snap {
@@ -326,7 +326,7 @@ impl Blender {
                         s[n] = (m.scl[n] * f).clamp(0.01, 100.0);
                     }
                 }
-                self.live_xf(SLOT_CUBE, None, None, Some(s));
+                self.live_xf(self.mesh_slot, None, None, Some(s));
             }
         } else {
             let mut cen = [0.0_f32; 3];

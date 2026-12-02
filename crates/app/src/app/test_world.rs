@@ -68,10 +68,10 @@ impl Blender {
         // Transform, app state and mesh are ONE undo step (`commit_joined` below).
         self.tl.begin(&mut self.proj, "Test world", before);
         // The cube may have been deleted: it gets a new object first (same step).
-        self.live_add(SLOT_CUBE);
-        self.live_xf(SLOT_CUBE, Some([0.0; 3]), Some([0.0; 3]), Some([1.0; 3]));
+        self.live_add(self.mesh_slot);
+        self.live_xf(self.mesh_slot, Some([0.0; 3]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
-        self.live_role(SLOT_CUBE, ObjectRole::EndlessWorld);
+        self.live_role(self.mesh_slot, ObjectRole::EndlessWorld);
         self.sel = Some(1);
         self.edit = false;
         self.sculpt = false;

@@ -162,7 +162,7 @@ impl Blender {
                 }
             } else if self.tool == 8 {
                 if let Some(q) = self.unproject(area, p) {
-                    if self.exists(SLOT_CUBE) {
+                    if self.exists(self.mesh_slot) {
                         self.say("The Cube is already in the scene");
                     } else if !self.add_slots("Add Cube", |k| k == 1, Some([q[0], q[1], 0.0])).is_empty() {
                         self.sel = Some(1);
@@ -407,7 +407,7 @@ impl Blender {
             "tab" if !rep => {
                 if self.edit || self.sculpt {
                     self.set_mode(0);
-                } else if self.sel == Some(SLOT_CUBE) {
+                } else if self.sel == Some(self.mesh_slot) {
                     self.set_mode(1);
                 } else {
                     self.sel_next();
@@ -432,7 +432,7 @@ impl Blender {
         if m.alt && !m.shift {
             match k {
                 "g" => self.clear_xf(0),
-                "r" => self.clear_xf(SLOT_CUBE),
+                "r" => self.clear_xf(self.mesh_slot),
                 "s" => self.clear_xf(2),
                 "z" => self.view.xray = !self.view.xray,
                 "a" if self.edit => self.ed.select = Selection::none(self.ed.mesh.pos.len()),
