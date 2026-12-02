@@ -222,6 +222,23 @@ impl Blender {
         self.say("Selected linked");
     }
 
+    /// Ctrl + / Ctrl - (also Edit menu): grow or shrink the selection by one ring of vertices.
+    pub(crate) fn select_grow(&mut self, more: bool) {
+        if !self.edit {
+            return self.say("Select more / less works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        if self.ed.select.vert_count() == 0 {
+            return self.say("Select something first");
+        }
+        let mesh = self.edit_mesh();
+        let grown = if more { self.ed.select.select_more(&mesh) } else { self.ed.select.select_less(&mesh) };
+        self.ed.select = grown.to_mode(&mesh, self.ed.mode);
+        self.say(if more { "Selected more" } else { "Selected less" });
+    }
+
     // ── modal G / R / S ──
     pub(crate) fn modal_start(&mut self, mode: char) {
         if self.edit {
