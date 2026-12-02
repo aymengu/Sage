@@ -224,11 +224,82 @@ impl Mesh {
         n.normalize_or_zero()
     }
 
+    /// First hit of the ray `origin + t * dir` (t >= 0) with the surface, in this mesh's own space:
+    /// polygons are fanned into triangles, both sides count (a closed mesh seen from inside is hit
+    /// too). `dir` need not be unit length, `t` is in units of `dir`. A zero / NaN ray hits nothing.
+    pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<RayHit> {
+        if !(dir.length_squared() > 0.0) || !origin.is_finite() || !dir.is_finite() {
+            return None;
+        }
+        // Slab test against the bounds first: most objects in a scene are missed here.
+        let (lo, hi) = self.bounds()?;
+        let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
+        for k in 0..3 {
+            let (o, d) = (origin[k], dir[k]);
+            if d == 0.0 {
+                if o < lo[k] || o > hi[k] {
+                    return None;
+                }
+            } else {
+                let (a, b) = ((lo[k] - o) / d, (hi[k] - o) / d);
+                t0 = t0.max(a.min(b));
+                t1 = t1.min(a.max(b));
+            }
+        }
+        if t0 > t1 * (1.0 + 1e-5) + 1e-6 {
+            return None;
+        }
+        let pos = self.positions();
+        let mut best: Option<RayHit> = None;
+        for fi in 0..self.face_count() {
+            let f = self.face(fi);
+            for k in 1..f.len().saturating_sub(1) {
+                let (a, b, c) = (pos[f[0] as usize], pos[f[k] as usize], pos[f[k + 1] as usize]);
+                if let Some(t) = ray_triangle(origin, dir, a, b, c) {
+                    if best.map_or(true, |h| t < h.t) {
+                        best = Some(RayHit { t, face: fi });
+                    }
+                }
+            }
+        }
+        best
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         let mut it = self.positions().iter().copied();
         let first = it.next()?;
         Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
     }
+}
+
+/// A ray / surface hit: distance along the ray (in units of its direction) and the face struck.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub t: f32,
+    pub face: usize,
+}
+
+/// Moeller-Trumbore, double sided; `Some(t)` for `t >= 0`.
+fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = o - a;
+    let u = s.dot(p) * inv;
+    if !(-1e-6..=1.0 + 1e-6).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < -1e-6 || u + v > 1.0 + 1e-6 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    (t >= 0.0).then_some(t)
 }
 
 #[cfg(test)]
