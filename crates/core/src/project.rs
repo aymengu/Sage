@@ -506,6 +506,118 @@ impl Project {
         n
     }
 
+    /// Separate by Loose Parts (P): split a mesh object into one object per connected piece, as ONE
+    /// undo step. Pieces are groups of faces that share vertices; the piece holding the lowest face
+    /// stays in `id` (together with vertices no face uses), every other piece becomes a new object
+    /// (`Name.001`, ...) with the same transform, visibility, parent, role `Normal` and a copy of the
+    /// keys, in the order of their lowest face. Children stay with `id`. Creases follow their edges.
+    /// The selection becomes `id` plus the new objects. Returns the new ids; a mesh that is one piece
+    /// is no step and returns an empty list. Refused with nothing changed: `NotAMesh` / missing object.
+    pub fn separate_loose_parts(&mut self, id: ObjectId) -> Result<Vec<ObjectId>, OpError> {
+        let mesh_id = self.mesh_id_of(id)?;
+        let source = self.doc.object(id).ok_or(OpError::MissingObject(id))?.clone();
+        let base = self.doc.mesh(mesh_id).ok_or(OpError::MissingMesh(mesh_id))?.clone();
+        let edit = EditMesh::from_mesh(&base);
+        let n = edit.pos.len();
+        let mut root: Vec<usize> = (0..n).collect();
+        fn find(root: &mut [usize], mut v: usize) -> usize {
+            while root[v] != v {
+                root[v] = root[root[v]];
+                v = root[v];
+            }
+            v
+        }
+        for f in &edit.faces {
+            for w in f.windows(2) {
+                let (a, b) = (find(&mut root, w[0]), find(&mut root, w[1]));
+                if a != b {
+                    root[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        // Pieces in order of their lowest face.
+        let mut pieces: Vec<usize> = Vec::new();
+        let mut face_piece: Vec<usize> = Vec::with_capacity(edit.faces.len());
+        for f in &edit.faces {
+            let r = find(&mut root, f[0]);
+            let k = match pieces.iter().position(|&p| p == r) {
+                Some(k) => k,
+                None => {
+                    pieces.push(r);
+                    pieces.len() - 1
+                }
+            };
+            face_piece.push(k);
+        }
+        if pieces.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let build = |keep: &dyn Fn(usize) -> bool| -> EditMesh {
+            let mut map = vec![usize::MAX; n];
+            let mut out = edit.clone();
+            out.pos.clear();
+            out.faces.clear();
+            out.creases.clear();
+            let faces: Vec<&Vec<usize>> = edit.faces.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(_, f)| f).collect();
+            for f in &faces {
+                for &v in f.iter() {
+                    if map[v] == usize::MAX {
+                        map[v] = usize::MAX - 1; // mark used
+                    }
+                }
+            }
+            let mut next = 0;
+            for v in 0..n {
+                if map[v] == usize::MAX - 1 {
+                    map[v] = next;
+                    next += 1;
+                    out.pos.push(edit.pos[v]);
+                }
+            }
+            out.faces = faces.iter().map(|f| f.iter().map(|&v| map[v]).collect()).collect();
+            for ((a, b), c) in &edit.creases {
+                if map[*a] < usize::MAX - 1 && map[*b] < usize::MAX - 1 {
+                    out.creases.insert((map[*a].min(map[*b]), map[*a].max(map[*b])), *c);
+                }
+            }
+            out
+        };
+        // The original keeps piece 0 plus every vertex no face uses.
+        let used: std::collections::BTreeSet<usize> = edit.faces.iter().flatten().copied().collect();
+        let mut first = build(&|i| face_piece[i] == 0);
+        for v in 0..n {
+            if !used.contains(&v) {
+                first.pos.push(edit.pos[v]);
+            }
+        }
+        let animation = self.doc.animation(id).cloned();
+        let mut ops: Vec<Box<dyn Op>> = vec![Box::new(SetMesh { id: mesh_id, mesh: Arc::new(first.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?) })];
+        let mut made: Vec<ObjectId> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for k in 1..pieces.len() {
+            let piece = build(&|i| face_piece[i] == k);
+            let mesh = piece.to_mesh(None).map_err(OpError::InvalidMesh)?;
+            let new_mesh = self.new_mesh_id();
+            let new_id = self.new_object_id();
+            let mut object = source.clone();
+            object.name = self.doc.unique_name_avoiding(&source.name, &names);
+            names.push(object.name.clone());
+            object.role = crate::document::ObjectRole::Normal;
+            object.kind = ObjectKind::Mesh(new_mesh);
+            ops.push(Box::new(AddMesh { id: new_mesh, mesh: Arc::new(mesh) }));
+            ops.push(Box::new(AddObject { id: new_id, object }));
+            if animation.is_some() {
+                ops.push(Box::new(SetAnimation { id: new_id, animation: animation.clone() }));
+            }
+            made.push(new_id);
+        }
+        let mut sel = vec![id];
+        sel.extend(made.iter().copied());
+        ops.push(Box::new(SetSelection { ids: sel }));
+        self.execute("Separate", Batch::new(ops))?;
+        Ok(made)
+    }
+
     /// Apply Transform (Ctrl A): bake the object's base transform (location, rotation, scale) into
     /// its mesh and reset the transform to identity, as ONE undo step. The object does not move in the
     /// world (the vertices carry the transform), its children do not move either (their local
