@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/geometry", "crates/core", "crates/render", "crates/patch", "crates/app"]
-# `cargo run --release` at the root launches the app (the `sage` binary of the forge-app package is the only binary).
-# Headless tests without compiling gpui:  cargo test -p forge-geometry -p forge-core -p forge-render -p forge-patch
+# `cargo run --release` at the root launches the app (the `sage` binary of the sage package is the only binary).
+# Headless tests without compiling gpui:  cargo test -p forge-geometry -p forge-core -p forge-render -p sage-patch
 default-members = ["crates/geometry", "crates/core", "crates/render", "crates/patch", "crates/app"]
 
 [workspace.package]
@@ -24,5 +24,5 @@ lto = "thin"
 opt-level = 2
 
 # The limit-surface builder refines the cage and fits patches on every upload; keep it fast in dev too.
-[profile.dev.package.forge-patch]
+[profile.dev.package.sage-patch]
 opt-level = 2

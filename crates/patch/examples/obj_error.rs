@@ -1,6 +1,6 @@
-//! Fit error of the limit patches on an OBJ cage: `cargo run --release -p forge-patch --example obj_error -- model.obj`.
+//! Fit error of the limit patches on an OBJ cage: `cargo run --release -p sage-patch --example obj_error -- model.obj`.
 use forge_geometry::obj::parse_obj;
-use forge_patch::{limit, Cage};
+use sage_patch::{limit, Cage};
 use std::collections::HashSet;
 
 fn main() {

@@ -1,6 +1,6 @@
 //! Checks the limit tangent-plane masks against a deep refinement of a perturbed cube.
-use forge_patch::Cage;
-use forge_patch::limit;
+use sage_patch::Cage;
+use sage_patch::limit;
 use glam::vec3;
 fn main() {
     let mut pos = vec![

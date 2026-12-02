@@ -1,6 +1,6 @@
 //! Normal jump across shared patch edges of the limit surface (degrees), by distance from the
-//! nearest corner. `cargo run --release -p forge-patch --example seam_check [refine_steps]`.
-use forge_patch::{Cage, limit};
+//! nearest corner. `cargo run --release -p sage-patch --example seam_check [refine_steps]`.
+use sage_patch::{Cage, limit};
 use glam::{Vec3, vec3};
 fn side_uv(s: usize, t: f32) -> (f32, f32) {
     [(t, 0.0), (1.0, t), (1.0 - t, 1.0), (0.0, 1.0 - t)][s]

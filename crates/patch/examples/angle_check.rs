@@ -1,6 +1,6 @@
 //! Renders the raw 6-quad cube cage from a direction given on the command line and writes a PPM:
-//! `cargo run -p forge-patch --example angle_check -- -1 0 0 out.ppm [refine]`.
-use forge_patch::{Cage, PatchParams, PatchRenderer, PatchView};
+//! `cargo run -p sage-patch --example angle_check -- -1 0 0 out.ppm [refine]`.
+use sage_patch::{Cage, PatchParams, PatchRenderer, PatchView};
 use glam::{Vec3, vec3};
 
 fn main() {

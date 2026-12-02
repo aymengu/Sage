@@ -1,5 +1,5 @@
 [package]
-name = "forge-patch"
+name = "sage-patch"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -21,10 +21,10 @@ jobs:
       - name: Software Vulkan
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       # Includes the architecture guards in crates/core/tests/architecture.rs.
-      - run: cargo test --locked -p forge-geometry -p forge-core -p forge-render -p forge-patch
+      - run: cargo test --locked -p forge-geometry -p forge-core -p forge-render -p sage-patch
 
   app:
-    name: UI crate compiles (forge-app)
+    name: UI crate compiles (sage)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

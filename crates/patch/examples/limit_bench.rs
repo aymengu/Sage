@@ -1,6 +1,6 @@
-//! Times the limit-patch build for a few cage sizes: `cargo run --release -p forge-patch --example limit_bench`.
+//! Times the limit-patch build for a few cage sizes: `cargo run --release -p sage-patch --example limit_bench`.
 use forge_geometry::Mesh;
-use forge_patch::{limit, Cage};
+use sage_patch::{limit, Cage};
 use std::time::Instant;
 
 fn main() {

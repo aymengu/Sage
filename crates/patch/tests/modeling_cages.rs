@@ -3,7 +3,7 @@
 
 use forge_geometry::glam::Vec3;
 use forge_geometry::{EditMesh, Mesh};
-use forge_patch::Cage;
+use sage_patch::Cage;
 
 fn cube() -> EditMesh {
     let pos = vec![

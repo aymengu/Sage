@@ -1,7 +1,7 @@
 //! No GPU in CI: every WGSL shader is parsed and validated with the same naga that wgpu uses,
 //! assembled exactly as the pipeline compiles it. The string checks pin the encodings that the
 //! cull and render shaders must keep in sync (see infinimesh docs/ARCHITECTURE.md).
-use forge_patch::shaders::{self, CULL, RENDER};
+use sage_patch::shaders::{self, CULL, RENDER};
 use naga::{
     front::wgsl,
     valid::{Capabilities, ValidationFlags, Validator},
@@ -57,7 +57,7 @@ fn vertex_shader_samples_patch_scale_once() {
 
 #[test]
 fn quads_buffer_layout_is_four_indices_per_patch() {
-    // forge_patch::Cage::quad_buffer / vertex_buffer rely on these accessors.
+    // sage_patch::Cage::quad_buffer / vertex_buffer rely on these accessors.
     let common = shaders::COMMON;
     assert!(common.contains("verts[i * 2u].xyz"), "position is the first vec4 of a vertex");
     assert!(common.contains("verts[i * 2u + 1u].xyz"), "normal is the second vec4");
