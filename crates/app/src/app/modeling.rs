@@ -96,6 +96,23 @@ impl Blender {
         }
     }
 
+    /// Ctrl X in Edit Mode: dissolve the selected edges (merge the faces on both sides). One undo step.
+    pub(crate) fn dissolve_selected(&mut self) {
+        if !self.edit {
+            return self.say("Dissolve works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        match m.dissolve_edges(&self.ed.select) {
+            Err(e) => self.say(e),
+            Ok(new) => {
+                self.ed.checkpoint();
+                self.put_edit_mesh(m, &new, &BTreeSet::new());
+                self.commit_edit("Dissolve", None);
+                self.say("Dissolved the selected edges");
+            }
+        }
+    }
+
     /// I (inset), Ctrl B (bevel) and Ctrl R (loop cut) in Edit Mode.
     pub(crate) fn edit_op_start(&mut self, kind: char) {
         if !self.edit {

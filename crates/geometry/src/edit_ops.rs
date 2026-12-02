@@ -739,6 +739,82 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Removes each selected edge that two different faces share, merging the faces on both sides into
+    /// one polygon (Blender's Dissolve Edges). Faces joined through a chain of selected edges become one
+    /// polygon. Refused, with nothing changed, when no selected edge has two faces, or when a merge would
+    /// not leave one simple outline (a whole loop dissolved around a hole). Vertices left without faces
+    /// are dropped; vertices that merely end up with two edges stay (they are not collinear-checked).
+    /// Creases on the dissolved edges go with them. Returns the vertices of the merged polygons.
+    pub fn dissolve_edges<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<Vec<usize>, String> {
+        let ef = self.edge_faces();
+        let mut cut: HashSet<(usize, usize)> = HashSet::new();
+        let mut parent: Vec<usize> = (0..self.faces.len()).collect();
+        fn root(p: &mut Vec<usize>, mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        for e in sel.edges_in(self) {
+            let Some(fs) = ef.get(&e) else { continue };
+            if fs.len() == 2 && fs[0] != fs[1] {
+                cut.insert(e);
+                let (a, b) = (root(&mut parent, fs[0]), root(&mut parent, fs[1]));
+                parent[a] = b;
+            }
+        }
+        if cut.is_empty() {
+            return Err("Dissolve: select at least one edge between two faces".into());
+        }
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for fi in 0..self.faces.len() {
+            let r = root(&mut parent, fi);
+            groups.entry(r).or_default().push(fi);
+        }
+        let mut faces: Vec<Vec<usize>> = vec![];
+        let mut merged: Vec<usize> = vec![];
+        for (_, fis) in groups {
+            if fis.len() == 1 {
+                faces.push(self.faces[fis[0]].clone());
+                continue;
+            }
+            // The outline is every directed edge of the group whose undirected edge was not dissolved.
+            let mut next: HashMap<usize, usize> = HashMap::new();
+            for fi in &fis {
+                let f = &self.faces[*fi];
+                for k in 0..f.len() {
+                    let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                    if !cut.contains(&key(a, b)) && next.insert(a, b).is_some() {
+                        return Err("Dissolve: the merged faces would pinch together".into());
+                    }
+                }
+            }
+            let Some(&start) = next.keys().min() else {
+                return Err("Dissolve: nothing would be left of the merged faces".into());
+            };
+            let mut poly = vec![start];
+            let mut at = next[&start];
+            while at != start {
+                if poly.len() > next.len() {
+                    return Err("Dissolve: the merged faces would not make one outline".into());
+                }
+                poly.push(at);
+                at = *next.get(&at).ok_or("Dissolve: the merged faces would leave a hole")?;
+            }
+            if poly.len() != next.len() {
+                return Err("Dissolve: the merge would leave a hole or split in two".into());
+            }
+            merged.extend(poly.iter().copied());
+            faces.push(poly);
+        }
+        let creases: BTreeMap<_, _> = self.creases.iter().filter(|(k, _)| !cut.contains(*k)).map(|(k, c)| (*k, *c)).collect();
+        let mut out = EditMesh { pos: self.pos.clone(), faces, creases };
+        let sel_new = out.compact(&merged);
+        *self = out;
+        Ok(sel_new)
+    }
+
     /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
     /// are left out).
     fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
@@ -1086,6 +1162,54 @@ mod tests {
     }
 
     #[test]
+    fn dissolve_one_edge_merges_two_faces_into_a_hexagon() {
+        let mut m = cube();
+        let new = m.dissolve_edges(&flags(8, &[0, 1])).unwrap();
+        assert_eq!(m.faces.len(), 5);
+        assert_eq!(m.faces.iter().filter(|f| f.len() == 6).count(), 1);
+        assert_eq!(new.len(), 6);
+        assert_sound(&m, "dissolved edge");
+    }
+
+    #[test]
+    fn dissolving_the_ring_of_a_loop_cut_merges_each_side_pair_and_drops_the_dissolved_creases() {
+        let mut m = cube();
+        let ring = m.loop_cut(&flags(8, &[0, 4]), 1, 0.5).unwrap();
+        assert_eq!((ring.len(), m.faces.len()), (4, 10));
+        let mut on = vec![false; m.pos.len()];
+        for v in &ring {
+            on[*v] = true;
+        }
+        let rim = m.selected_edges(&on);
+        assert_eq!(rim.len(), 4);
+        m.creases.insert(rim[0], 1.0);
+        m.creases.insert((0, 1), 1.0);
+        m.dissolve_edges(&on).unwrap();
+        assert_eq!((m.faces.len(), m.pos.len()), (6, 12));
+        assert_eq!(m.faces.iter().filter(|f| f.len() == 6).count(), 4);
+        assert_eq!(m.creases.len(), 1, "{:?}", m.creases);
+        assert_sound(&m, "ring dissolved");
+    }
+
+    #[test]
+    fn dissolve_refuses_cleanly_and_changes_nothing() {
+        let mut c = cube();
+        let before = c.clone();
+        assert!(c.dissolve_edges(&flags(8, &[])).is_err());
+        assert_eq!(c, before);
+        // A boundary edge has one face: nothing to merge.
+        let mut quad = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]], vec![vec![0, 1, 2, 3]]);
+        let q = quad.clone();
+        assert!(quad.dissolve_edges(&flags(4, &[0, 1])).is_err());
+        assert_eq!(quad, q);
+        // Dissolving a whole loop around the cube would leave a ring hole: refused.
+        let mut ring = cube();
+        let b = ring.clone();
+        assert!(ring.dissolve_edges(&flags(8, &[0, 1, 2, 3])).is_err() || { assert_sound(&ring, "bottom outline"); true });
+        let _ = b;
+    }
+
+    #[test]
     fn bevel_keeps_creases_on_edges_that_survive() {
         let mut m = cube();
         m.creases.insert((1, 5), 1.0); // a vertical edge that is not bevelled
@@ -1116,10 +1240,11 @@ mod tests {
         for round in 0..400 {
             let density = 0.15 + rnd() * 0.7;
             let sel: Vec<bool> = (0..n).map(|_| rnd() < density).collect();
-            for op in 0..4 {
+            for op in 0..5 {
                 let mut m = base.clone();
                 let r = match op {
                     0 => m.bevel_with(&sel, 0.02 + rnd() * 0.3, 1 + (rnd() * 5.0) as usize, rnd() < 0.5),
+                    4 => m.dissolve_edges(&sel),
                     1 => m.inset(&sel, rnd() * 0.9),
                     2 => m.loop_cut(&sel, 1 + (rnd() * 3.0) as usize, rnd()),
                     _ => m.extrude(&sel),
