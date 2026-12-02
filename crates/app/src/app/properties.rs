@@ -105,7 +105,7 @@ impl Blender {
     }
 
     pub(crate) fn num_get(&self, kind: u8, ax: usize) -> f32 {
-        let s = self.sel.unwrap_or(1);
+        let s = self.sel.unwrap_or(SLOT_CUBE);
         match kind {
             0 => self.obj_pos(s)[ax],
             1 => self.cube_rot()[ax] / D2R,
@@ -114,7 +114,7 @@ impl Blender {
     }
 
     pub(crate) fn num_set(&mut self, kind: u8, ax: usize, v: f32) {
-        let s = self.sel.unwrap_or(1);
+        let s = self.sel.unwrap_or(SLOT_CUBE);
         match kind {
             0 => {
                 let mut p = self.base_pos(s);
@@ -124,12 +124,12 @@ impl Blender {
             1 => {
                 let mut r = self.cube_rot();
                 r[ax] = v * D2R;
-                self.live_xf(1, None, Some(r), None);
+                self.live_xf(SLOT_CUBE, None, Some(r), None);
             }
             _ => {
                 let mut sc = self.cube_scl();
                 sc[ax] = v.clamp(0.01, 100.0);
-                self.live_xf(1, None, None, Some(sc));
+                self.live_xf(SLOT_CUBE, None, None, Some(sc));
             }
         }
     }
@@ -257,7 +257,7 @@ impl Blender {
                     d.text(cx, *y + 8.0, "No active object", 10.0, c(0x777777), 0);
                 } else if self.p_sec(d, cx, cw, y, "Transform", true) {
                     self.p_xyz(d, cx, cw, y, "Location", 0);
-                    if self.sel == Some(1) {
+                    if self.sel == Some(SLOT_CUBE) {
                         self.p_xyz(d, cx, cw, y, "Rotation", 1);
                         self.p_xyz(d, cx, cw, y, "Scale", 2);
                     }
