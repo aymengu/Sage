@@ -1,4 +1,4 @@
-//! Blender 6.0 UI — gpui port. Every frame the UI is built into a display list
+//! Sage — gpui interface. Every frame the UI is built into a display list
 //! (shapes, labels, hit regions), then painted into canvases.
 
 
@@ -16,11 +16,11 @@ use crate::prelude::*;
 
 fn main() {
     Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1293.0), px(727.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1600.0), px(900.0)), cx);
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("Blender 6.0 UI".into()), ..Default::default() }),
+                window_bounds: Some(WindowBounds::Maximized(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some("Sage".into()), ..Default::default() }),
                 ..Default::default()
             },
             |_window, cx| cx.new(|cx| Blender::new(cx)),

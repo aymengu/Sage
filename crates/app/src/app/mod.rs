@@ -16,7 +16,7 @@ mod test_world;
 use modeling::EditPre;
 
 pub(crate) use chrome::menu_items;
-pub(crate) use draw::tool_icon;
+pub(crate) use draw::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, tool_icon};
 
 use crate::prelude::*;
 
@@ -136,11 +136,11 @@ pub(crate) struct Blender {
     snap: bool,
     /// The endless world's window and player (see `test_world.rs`).
     wld: test_world::WorldState,
-    shelf: usize,
+    /// UI scale: the whole interface is laid out in units and painted `ui` times larger.
+    pub(crate) ui: f32,
     toast: Option<(String, Instant)>,
     help: bool,
     menu: Option<(usize, f32, f32)>,
-    dd: Option<(&'static str, &'static [&'static str], R4)>,
     hits: Vec<(R4, Act)>,
     mouse: [f32; 2],
     last: [f32; 2],
@@ -184,11 +184,10 @@ impl Blender {
             meas: vec![],
             snap: false,
             wld: test_world::WorldState::new(),
-            shelf: 0,
+            ui: UI_SCALE_DEFAULT,
             toast: Some(("Welcome — press F1 for shortcuts".to_string(), Instant::now())),
             help: false,
             menu: None,
-            dd: None,
             hits: vec![],
             mouse: [0.0; 2],
             last: [0.0; 2],

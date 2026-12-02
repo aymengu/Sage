@@ -7,12 +7,7 @@ impl Blender {
     pub(crate) fn timeline(&mut self, d: &mut Dl, r: R4) {
         let [x, y, w, h] = r;
         let hy = y + 10.0;
-        d.rect([x + 7.0, y + 3.0, 26.0, 14.0], 3.0, c(0x2b2b2b));
-        d.ring([x + 18.0, hy], 4.0, 1.1, c(0x8fd6a0));
-        d.rect([x + 36.0, y + 3.0, 62.0, 14.0], 3.0, c(0x2b2b2b));
-        d.text(x + 44.0, hy, "Playback", 9.5, c(0xdddddd), 0);
-        d.text(x + 112.0, hy, "View", 10.0, c(0xdddddd), 0);
-        d.text(x + 152.0, hy, "Marker", 10.0, c(0xdddddd), 0);
+        d.text(x + 10.0, hy, "Timeline", 10.0, c(0x9a9a9a), 0);
         let bx = (x + w * 0.45).max(x + 200.0).min((x + w - 200.0).max(x + 200.0));
         d.rect([bx, y + 3.0, 152.0, 14.0], 0.0, c(0x2b2b2b));
         if self.playing != 0 {
@@ -34,29 +29,23 @@ impl Blender {
                 }
             }
             d.hit([bx + i as f32 * 19.0, y + 3.0, 19.0, 14.0], Act::Tr(i));
+            d.tip([bx + i as f32 * 19.0, y + 3.0, 19.0, 14.0], ["Jump to Start", "Back 10 Frames", "Back 1 Frame", "Play Reverse", "Play", "Forward 1 Frame", "Forward 10 Frames", "Jump to End"][i as usize]);
         }
-        let kr = [bx + 160.0, y + 3.0, 30.0, 14.0];
+        let kr = [bx + 160.0, y + 3.0, 74.0, 14.0];
         d.rect(kr, 3.0, if self.hov(kr) { c(0x3a3a3a) } else { c(0x2b2b2b) });
-        let kc = [kr[0] + 15.0, kr[1] + 7.0];
+        let kc = [kr[0] + 11.0, kr[1] + 7.0];
         d.poly(&[[kc[0], kc[1] - 4.5], [kc[0] + 4.5, kc[1]], [kc[0], kc[1] + 4.5], [kc[0] - 4.5, kc[1]]], c(0xe8b84c));
+        d.text(kr[0] + 21.0, hy, "Keyframe", 10.0, c(0xdddddd), 0);
         d.hit(kr, Act::Key);
-        if w > 520.0 {
-            for (fx, fw, t) in [(x + w - 190.0, 40.0, self.frame.to_string()), (x + w - 146.0, 64.0, "Start: 1".to_string()), (x + w - 78.0, 70.0, "End: 250".to_string())] {
-                d.rect([fx, y + 3.0, fw, 14.0], 3.0, c(0x2b2b2b));
-                d.text(fx + fw / 2.0, hy, &t, 9.5, c(0xdddddd), 1);
-            }
+        d.tip(kr, "Insert / remove keyframe (I)");
+        if w > 700.0 {
+            d.text(x + w - 10.0, hy, &format!("Frame {}    Start 1    End 250", self.frame), 10.0, c(0xaaaaaa), 2);
         }
-        let cw = if w >= 260.0 { (w * 0.22).min(120.0) } else { 0.0 };
+        let cw = 0.0_f32;
         let top = y + 22.0;
         let (tr, tw) = (x + cw, w - cw);
         let ppf = tw / 356.0;
         let xf = |f: f32| tr + (f + 18.5) * ppf;
-        if cw > 0.0 {
-            d.rect([x + 1.0, top, cw, h - 22.0], 0.0, c(0x1a1a1a));
-            d.rect([x + 8.0, top + 3.0, cw - 16.0, 14.0], 3.0, c(0x2b2b2b));
-            d.text(x + 22.0, top + 10.0, "Search...", 9.0, c(0x6d6d6d), 0);
-            d.text(x + 16.0, top + 28.0, "> Summary", 10.0, c(0xcfcfcf), 0);
-        }
         d.rect([tr, top, tw, 16.0], 0.0, c(0x202020));
         d.rect([tr, top + 16.0, tw, h - 38.0], 0.0, c(0x171717));
         d.rect([xf(1.0), top + 16.0, 249.0 * ppf, h - 38.0], 0.0, c(0x262626));

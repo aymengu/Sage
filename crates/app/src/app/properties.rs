@@ -77,18 +77,6 @@ impl Blender {
         *y += 23.0;
     }
 
-    pub(crate) fn p_drop(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, name: &str, key: &'static str, opts: &'static [&'static str]) {
-        let lw = (w * 0.42).clamp(50.0, 110.0);
-        let fr = [x + lw, *y, w - lw, 16.0];
-        let sel = (self.gv(key, 0.0) as usize).min(opts.len() - 1);
-        d.text(x + lw - 6.0, *y + 8.0, name, 9.5, c(0xcfcfcf), 2);
-        d.rect(fr, 3.0, if self.hov(fr) { c(0x3a3a3a) } else { c(0x2b2b2b) });
-        d.text(fr[0] + 6.0, *y + 8.0, opts[sel], 9.5, c(0xdddddd), 0);
-        d.chevron([fr[0] + fr[2] - 8.0, *y + 8.0]);
-        d.hit(fr, Act::Dd(key, opts, fr));
-        *y += 20.0;
-    }
-
     pub(crate) fn p_xyz(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, title: &str, kind: u8) {
         d.text(x, *y + 6.0, title, 9.5, c(0xd0d0d0), 0);
         *y += 14.0;
@@ -134,46 +122,54 @@ impl Blender {
         }
     }
 
-    pub(crate) fn props(&mut self, d: &mut Dl, r: R4) {
-        let [x, y, w, h] = r;
-        d.rect([x + 5.0, y + 4.0, 26.0, 16.0], 3.0, c(0x2b2b2b));
-        d.rect([x + w - 120.0, y + 4.0, 100.0, 16.0], 3.0, c(0x2b2b2b));
-        d.text(x + w - 98.0, y + 12.0, "Search...", 9.5, c(0x6d6d6d), 0);
-        d.rect([x + 1.0, y + 22.0, 20.0, (8.0_f32 * 24.0 + 6.0).min(h - 24.0)], 3.0, c(0x212121));
-        let tc = [0x9ab4ee, 0xc08af0, 0xc08af0, 0x6fa8f5, 0xe56a6a, 0xe56a6a, 0xe8a04c, 0xe56a6a];
-        for i in 0..8usize {
-            let br = [x + 3.0, y + 26.0 + i as f32 * 24.0, 16.0, 20.0];
-            if br[1] + br[3] > y + h {
-                break;
+    /// The tabs of the Properties editor: (id kept for `prop_tab`, name shown next to the icon).
+    /// Only tabs that have working settings are listed.
+    const PTABS: [(usize, &'static str); 6] = [(0, "Tool"), (1, "Scene"), (2, "Output"), (5, "World"), (6, "Object"), (7, "Material")];
+
+    fn prop_icon(d: &mut Dl, id: usize, m: [f32; 2], col: Hsla) {
+        match id {
+            0 => d.line([m[0] - 4.0, m[1] + 4.0], [m[0] + 4.0, m[1] - 4.0], 1.6, col),
+            1 => {
+                d.ring([m[0], m[1] + 0.5], 4.2, 1.1, col);
+                d.line([m[0] - 4.2, m[1] + 0.5], [m[0] + 4.2, m[1] + 0.5], 0.9, col);
             }
-            if self.prop_tab == i {
-                d.rect(br, 3.0, c(0x3a3a3a));
-            } else if self.hov(br) {
-                d.rect(br, 3.0, c(0x2c2c2c));
+            2 => {
+                d.frame([m[0] - 4.5, m[1] - 3.5, 9.0, 7.0], 1.0, 1.1, col);
+                d.circle(m, 1.6, col);
             }
-            let m = [br[0] + 8.0, br[1] + 10.0];
-            let col = if self.prop_tab == i { c(0xffffff) } else { c(tc[i]) };
-            match i {
-                0 => d.line([m[0] - 3.0, m[1] + 3.0], [m[0] + 3.0, m[1] - 3.0], 1.5, col),
-                1 | 2 => d.frame([m[0] - 4.0, m[1] - 3.0, 8.0, 6.0], 1.0, 1.2, col),
-                3 => d.frame([m[0] - 4.0, m[1] - 4.0, 8.0, 8.0], 0.0, 1.2, col),
-                4 | 5 => d.ring(m, 3.8, 1.2, col),
-                6 => {
-                    d.frame([m[0] - 3.5, m[1] - 3.5, 7.0, 7.0], 0.0, 1.2, col);
-                    d.rect([m[0] - 1.5, m[1] - 1.5, 3.0, 3.0], 0.0, col);
-                }
-                _ => {
-                    d.circle(m, 4.0, Hsla { a: 0.6, ..col });
-                    d.ring(m, 4.0, 1.2, col);
-                }
+            5 => {
+                d.ring(m, 4.2, 1.1, col);
+                d.circle([m[0] - 1.0, m[1] - 1.0], 1.4, col);
             }
-            d.hit(br, Act::PTab(i));
+            6 => {
+                d.frame([m[0] - 3.8, m[1] - 3.8, 7.6, 7.6], 0.0, 1.2, col);
+                d.rect([m[0] - 1.5, m[1] - 1.5, 3.0, 3.0], 0.0, col);
+            }
+            _ => {
+                d.circle(m, 4.2, Hsla { a: 0.6, ..col });
+                d.ring(m, 4.2, 1.1, col);
+            }
         }
-        let title = if self.prop_tab == 6 { self.sel.map(|i| self.obj_name(i)).unwrap_or_else(|| "Object".to_string()) } else { ["Brush", "Scene", "Output", "View Layer", "Scene", "World", "Object", "Material"][self.prop_tab].to_string() };
-        d.text(x + 34.0, y + 34.0, &title, 12.0, c(0xd8d8d8), 0);
-        let (cx, cw) = (x + 28.0, w - 38.0);
-        let mut yy = y + 48.0;
-        let (y, _) = (&mut yy, h);
+    }
+
+    pub(crate) fn props(&mut self, d: &mut Dl, r: R4) {
+        let [x, y, w, _h] = r;
+        // Tabs: icon + name, three per row.
+        let tw = (w - 12.0) / 3.0;
+        let tc = [0x9ab4ee, 0xc08af0, 0x6fa8f5, 0xe56a6a, 0xe8a04c, 0xe56a6a];
+        for (k, (id, name)) in Self::PTABS.iter().enumerate() {
+            let br = [x + 6.0 + (k % 3) as f32 * tw, y + 5.0 + (k / 3) as f32 * 20.0, tw - 3.0, 18.0];
+            let on = self.prop_tab == *id;
+            d.rect(br, 3.0, if on { c(0x3d6fe0) } else if self.hov(br) { c(0x3a3a3a) } else { c(0x2b2b2b) });
+            Self::prop_icon(d, *id, [br[0] + 11.0, br[1] + 9.0], if on { c(0xffffff) } else { c(tc[k]) });
+            d.text(br[0] + 21.0, br[1] + 9.0, name, 10.0, if on { c(0xffffff) } else { c(0xdddddd) }, 0);
+            d.hit(br, Act::PTab(*id));
+        }
+        let title = if self.prop_tab == 6 { self.sel.map(|i| self.obj_name(i)).unwrap_or_else(|| "Object".to_string()) } else { Self::PTABS.iter().find(|t| t.0 == self.prop_tab).map(|t| t.1).unwrap_or("Scene").to_string() };
+        d.text(x + 10.0, y + 58.0, &title, 12.0, c(0xd8d8d8), 0);
+        let (cx, cw) = (x + 10.0, w - 20.0);
+        let mut yy = y + 72.0;
+        let y = &mut yy;
         match self.prop_tab {
             0 => {
                 self.p_slider(d, cx, cw, y, "Size", "brush_size", 100.0, 5.0, 250.0, 0, " px");
@@ -183,14 +179,7 @@ impl Blender {
                 self.p_slider(d, cx, cw, y, "Falloff Radius", "prop_r", 1.5, 0.2, 4.0, 2, "");
                 d.text(cx, *y + 8.0, if self.sculpt { "Sculpt Mode active" } else { "Enter Sculpt Mode to use brushes" }, 9.5, c(0x777777), 0);
             }
-            1 | 4 => {
-                self.p_seg(d, cx, cw, y, "Render Engine", "engine", ENGINES);
-                if self.p_sec(d, cx, cw, y, "Sampling", true) {
-                    self.p_drop(d, cx, cw, y, "Denoiser", "denoiser", DENOISERS);
-                    self.p_slider(d, cx, cw, y, "Viewport", "vp_samples", 16.0, 1.0, 64.0, 0, "");
-                    self.p_slider(d, cx, cw, y, "Render", "r_samples", 64.0, 1.0, 256.0, 0, "");
-                    self.p_check(d, cx, cw, y, "Denoise", "denoise", true);
-                }
+            1 => {
                 if self.p_sec(d, cx, cw, y, "Patches", true) {
                     self.p_check_on(d, cx, cw, y, "Patch Surface", self.gpu.patch_on, Act::Cmd(Cmd::PatchSurface));
                     self.p_check_on(d, cx, cw, y, "Fast Edit Preview", self.gpu.patch_fast, Act::Cmd(Cmd::PatchFast));
@@ -199,49 +188,11 @@ impl Blender {
                     d.text(cx, *y + 8.0, "Smaller px = finer surface. Shift+P toggles.", 9.0, c(0x777777), 0);
                     *y += 18.0;
                 }
-                if self.p_sec(d, cx, cw, y, "Raytracing", false) {
-                    self.p_drop(d, cx, cw, y, "Method", "rtm", METHODS);
-                    self.p_check(d, cx, cw, y, "Fast GI", "fgi", false);
-                    self.p_slider(d, cx, cw, y, "Resolution", "rtr", 0.5, 0.0, 1.0, 2, "");
-                }
-                if self.p_sec(d, cx, cw, y, "Shadows", false) {
-                    self.p_check(d, cx, cw, y, "Soft Shadows", "soft", true);
-                    self.p_slider(d, cx, cw, y, "Rays", "rays", 2.0, 1.0, 10.0, 0, "");
-                }
-                if self.p_sec(d, cx, cw, y, "Film", false) {
-                    self.p_drop(d, cx, cw, y, "Filter", "flt", FILTERS);
-                    self.p_check(d, cx, cw, y, "Transparent", "transp", false);
-                    self.p_slider(d, cx, cw, y, "Filter Size", "fsz", 1.5, 0.0, 5.0, 2, " px");
-                }
-                if self.p_sec(d, cx, cw, y, "Color Management", false) {
-                    self.p_drop(d, cx, cw, y, "Transform", "vt", VTRANS);
-                    self.p_drop(d, cx, cw, y, "Look", "look", LOOKS);
-                    self.p_slider(d, cx, cw, y, "Exposure", "exposure", 0.0, -10.0, 10.0, 3, "");
-                }
-                if self.p_sec(d, cx, cw, y, "Motion Blur", false) {
-                    self.p_slider(d, cx, cw, y, "Shutter", "shut", 0.5, 0.0, 1.0, 2, "");
-                }
-                if self.p_sec(d, cx, cw, y, "Simplify", false) {
-                    self.p_slider(d, cx, cw, y, "Max Subdiv", "msub", 6.0, 0.0, 10.0, 0, "");
-                }
             }
             2 => {
-                if self.p_sec(d, cx, cw, y, "Format", true) {
+                if self.p_sec(d, cx, cw, y, "Render Size", true) {
                     self.p_slider(d, cx, cw, y, "Resolution X", "res_x", 1920.0, 4.0, 4096.0, 0, " px");
                     self.p_slider(d, cx, cw, y, "Resolution Y", "res_y", 1080.0, 4.0, 4096.0, 0, " px");
-                    self.p_slider(d, cx, cw, y, "Scale", "res_pct", 100.0, 1.0, 200.0, 0, "%");
-                    self.p_slider(d, cx, cw, y, "Frame Rate", "fps", 24.0, 1.0, 120.0, 0, " fps");
-                }
-                if self.p_sec(d, cx, cw, y, "Output", true) {
-                    self.p_drop(d, cx, cw, y, "File Format", "fmt", FORMATS);
-                }
-            }
-            3 => {
-                if self.p_sec(d, cx, cw, y, "Passes", true) {
-                    self.p_check(d, cx, cw, y, "Combined", "p_comb", true);
-                    self.p_check(d, cx, cw, y, "Z", "p_z", false);
-                    self.p_check(d, cx, cw, y, "Mist", "p_mist", false);
-                    self.p_check(d, cx, cw, y, "Normal", "p_norm", false);
                 }
             }
             5 => {

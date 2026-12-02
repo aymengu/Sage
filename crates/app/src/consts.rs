@@ -15,15 +15,14 @@ pub(crate) const NAMES: [&str; 3] = ["Camera", "Cube", "Light"];
 pub(crate) const CAMP: V3 = [7.36, -6.93, 4.96];
 pub(crate) const LITP: V3 = [4.08, 1.0, 5.9];
 pub(crate) const LV: V3 = [-0.3, 0.6, 0.74];
-pub(crate) const BRUSHES: [&str; 11] = ["Draw", "Clay Strips", "Grab", "Smooth", "Mask", "Box Select", "Move", "Rotate", "Scale", "Transform", "Annotate"];
-pub(crate) const BAB: [&str; 11] = ["Dr", "Cl", "Gr", "Sm", "Mk", "Bx", "Mv", "Ro", "Sc", "Tf", "An"];
-pub(crate) const ENGINES: &[&str] = &["EEVEE", "CYCLES", "WORKBENCH"];
-pub(crate) const DENOISERS: &[&str] = &["OpenImageDenoise", "OptiX", "None"];
-pub(crate) const VTRANS: &[&str] = &["AgX", "Filmic", "Standard"];
-pub(crate) const FORMATS: &[&str] = &["PNG", "JPEG", "OpenEXR"];
-pub(crate) const FILTERS: &[&str] = &["Blackman-Harris", "Box", "Gaussian"];
-pub(crate) const LOOKS: &[&str] = &["None", "High Contrast"];
-pub(crate) const METHODS: &[&str] = &["Probe", "Screen-Trace"];
+pub(crate) const BRUSHES: [&str; 4] = ["Draw", "Clay Strips", "Grab", "Smooth"];
+/// The tools of the left toolbar: (tool id the input code knows, name shown next to the icon).
+/// Move / Rotate / Scale / Transform used to be here too, but they only selected; G / R / S do the work.
+pub(crate) const TOOLS: [(usize, &str); 5] = [(0, "Select"), (1, "3D Cursor"), (6, "Annotate"), (7, "Measure"), (8, "Add Cube")];
+/// UI scale (every coordinate in the display list is multiplied by it when painted).
+pub(crate) const UI_SCALE_DEFAULT: f32 = 1.3;
+pub(crate) const UI_SCALE_MIN: f32 = 0.8;
+pub(crate) const UI_SCALE_MAX: f32 = 2.5;
 
 /// Most steps the undo timeline keeps.
 pub(crate) const UNDO_LIMIT: usize = 64;
