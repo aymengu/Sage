@@ -305,6 +305,34 @@ impl Blender {
         let m = e.keystroke.modifiers;
         let ctrl = m.control || m.platform;
         let rep = e.is_held;
+        if let Some((slot, buf)) = self.rename.as_mut() {
+            match k {
+                "escape" => self.rename = None,
+                "enter" => {
+                    let (slot, name) = (*slot, buf.trim().to_string());
+                    self.rename = None;
+                    self.rename_slot(slot, name);
+                }
+                "backspace" => {
+                    buf.pop();
+                }
+                _ if !ctrl && !m.alt => {
+                    if let Some(t) = e.keystroke.key_char.as_deref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+                        if buf.chars().count() < 48 {
+                            buf.push_str(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if k == "f2" && !rep && self.modal.is_none() {
+            if let Some(i) = self.sel.filter(|i| self.exists(*i)) {
+                self.rename = Some((i, self.obj_name(i)));
+            }
+            return;
+        }
         if self.modal.is_some() {
             match k {
                 "escape" => self.modal_end(false),
