@@ -26,7 +26,6 @@ use crate::prelude::*;
 /// and `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
 #[derive(Clone)]
 pub(crate) struct Snap {
-    pub(crate) hidden: [bool; 3],
     pub(crate) deleted: [bool; 3],
     pub(crate) sel: Option<usize>,
     /// The test world is loaded (see `test_world.rs`).
@@ -89,7 +88,6 @@ pub(crate) struct Blender {
     focus: FocusHandle,
     tab: usize,
     sel: Option<usize>,
-    hidden: [bool; 3],
     deleted: [bool; 3],
     view: View,
     tool: usize,
@@ -147,7 +145,6 @@ impl Blender {
             focus: cx.focus_handle(),
             tab: 0,
             sel: Some(1),
-            hidden: [false; 3],
             deleted: [false; 3],
             view: View::new(),
             tool: 0,
@@ -207,7 +204,7 @@ impl Blender {
     }
 
     pub(crate) fn visible(&self, i: usize) -> bool {
-        !self.hidden[i] && !self.deleted[i]
+        !self.is_hidden(i) && !self.deleted[i]
     }
 
     pub(crate) fn editing(&self) -> bool {

@@ -42,9 +42,9 @@ impl Blender {
 
     pub(crate) fn add_obj(&mut self, i: usize) {
         if self.deleted[i] {
-            self.push_undo();
+            let op = Box::new(SetVisible { id: self.objs[i], visible: true });
+            self.exec_step("Add", op);
             self.deleted[i] = false;
-            self.hidden[i] = false;
             self.sel = Some(i);
             self.say(format!("{} added", NAMES[i]));
         } else {
@@ -98,21 +98,17 @@ impl Blender {
             Cmd::Redo => self.redo_step(),
             Cmd::HideSel => {
                 if let Some(s) = self.sel {
-                    self.hidden[s] = true;
+                    self.set_visible("Hide", [0, 1, 2].map(|i| (i == s).then_some(false)));
                     self.sel = None;
                 }
             }
             Cmd::HideUns => {
                 if let Some(s) = self.sel {
-                    for i in 0..3 {
-                        if i != s {
-                            self.hidden[i] = true;
-                        }
-                    }
+                    self.set_visible("Hide Unselected", [0, 1, 2].map(|i| (i != s).then_some(false)));
                 }
             }
             Cmd::Deselect => self.sel = None,
-            Cmd::UnhideAll => self.hidden = [false; 3],
+            Cmd::UnhideAll => self.set_visible("Unhide All", [Some(true); 3]),
             Cmd::Restore => self.deleted = [false; 3],
             Cmd::Render => {
                 self.switch_tab(4);
@@ -145,7 +141,7 @@ impl Blender {
             }
             Cmd::SelObj(i) => {
                 if !self.deleted[i] {
-                    self.hidden[i] = false;
+                    self.set_visible("Show", [0, 1, 2].map(|k| (k == i).then_some(true)));
                     self.sel = Some(i);
                 }
             }

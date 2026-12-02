@@ -339,7 +339,7 @@ impl Blender {
         // Transform, app state and mesh are ONE undo step (`commit_joined` below).
         self.tl.begin(&mut self.proj, "Import model", before);
         self.live_xf(1, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
-        self.hidden[1] = false;
+        self.live_show(1);
         self.deleted[1] = false;
         self.sel = Some(1);
         self.edit = false;

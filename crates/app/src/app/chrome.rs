@@ -200,10 +200,10 @@ impl Blender {
                 1 => d.frame([ic[0] - 3.0, ic[1] - 3.0, 6.0, 6.0], 0.5, 1.2, oc),
                 _ => d.ring(ic, 3.0, 1.2, oc),
             }
-            let col = if self.hidden[i] { c(0x6a6a6a) } else if self.sel == Some(i) { c(0xe8a04c) } else { c(0xd6d6d6) };
+            let col = if self.is_hidden(i) { c(0x6a6a6a) } else if self.sel == Some(i) { c(0xe8a04c) } else { c(0xd6d6d6) };
             d.text(x + 38.0, yy, NAMES[i], 10.5, col, 0);
             let ex = x + w - 22.0;
-            let ec = if self.hidden[i] { c(0x5a5a5a) } else { c(0xd0d0d0) };
+            let ec = if self.is_hidden(i) { c(0x5a5a5a) } else { c(0xd0d0d0) };
             d.ring([ex, yy], 3.2, 1.0, ec);
             d.circle([ex, yy], 1.3, ec);
             d.hit([ex - 8.0, yy - 8.0, 16.0, 16.0], Act::Eye(i));

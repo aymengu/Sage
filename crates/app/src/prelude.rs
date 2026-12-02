@@ -9,7 +9,7 @@ pub(crate) use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 pub(crate) use std::collections::{BTreeMap, BTreeSet, HashSet};
-pub(crate) use forge_core::ops::{SetAnimation, SetKey, SetTransform};
+pub(crate) use forge_core::ops::{Batch, SetAnimation, SetKey, SetTransform, SetVisible};
 pub(crate) use forge_core::{Animation, EditSession, ObjectId, Op, Project, Timeline, Transform};
 pub(crate) use forge_geometry::glam::Vec3;
 pub(crate) use forge_geometry::{EditMesh, SelectMode, Selection};
