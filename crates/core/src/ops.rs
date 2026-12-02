@@ -13,6 +13,8 @@ pub enum OpError {
     DuplicateObject(ObjectId),
     DuplicateMesh(MeshId),
     HasChildren(ObjectId),
+    /// Making this the parent would put the object under itself (directly or through its children).
+    WouldCycle(ObjectId),
     /// The object exists but is not a mesh (a camera, a light, an empty).
     NotAMesh(ObjectId),
     /// A modeling tool declined the edit (nothing selected, an edge it cannot bevel, ...).
@@ -29,6 +31,7 @@ impl fmt::Display for OpError {
             Self::DuplicateObject(i) => write!(f, "object {} already exists", i.0),
             Self::DuplicateMesh(i) => write!(f, "mesh {} already exists", i.0),
             Self::HasChildren(i) => write!(f, "object {} still has children", i.0),
+            Self::WouldCycle(i) => write!(f, "object {} cannot be its own ancestor", i.0),
             Self::NotAMesh(i) => write!(f, "object {} is not a mesh", i.0),
             Self::EditRefused(why) => write!(f, "{why}"),
             Self::InvalidMesh(e) => write!(f, "the edit made an invalid mesh: {e}"),
@@ -173,6 +176,45 @@ impl Op for SetRole {
         let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
         let old = std::mem::replace(&mut o.role, self.role);
         Ok(Box::new(SetRole { id: self.id, role: old }))
+    }
+}
+
+/// Put an object under another one (`None` = at the top). Refused, with nothing changed, when the object
+/// or the new parent does not exist or when the new parent is the object itself or one of its
+/// descendants. The local transform is kept as it is (the object moves with its new parent, as
+/// `Object::parent` means today). The inverse restores the old parent.
+#[derive(Debug)]
+pub struct SetParent {
+    pub id: ObjectId,
+    pub parent: Option<ObjectId>,
+}
+
+impl Op for SetParent {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        if doc.object(self.id).is_none() {
+            return Err(OpError::MissingObject(self.id));
+        }
+        if let Some(p) = self.parent {
+            if doc.object(p).is_none() {
+                return Err(OpError::MissingObject(p));
+            }
+            // Walk up from the new parent: meeting `id` on the way means a cycle.
+            let mut at = Some(p);
+            let mut steps = 0usize;
+            while let Some(cur) = at {
+                if cur == self.id {
+                    return Err(OpError::WouldCycle(self.id));
+                }
+                steps += 1;
+                if steps > doc.objects().count() {
+                    return Err(OpError::WouldCycle(self.id)); // already-broken hierarchy: refuse
+                }
+                at = doc.object(cur).and_then(|o| o.parent);
+            }
+        }
+        let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
+        let old = std::mem::replace(&mut o.parent, self.parent);
+        Ok(Box::new(SetParent { id: self.id, parent: old }))
     }
 }
 
