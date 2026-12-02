@@ -172,9 +172,9 @@ impl Blender {
                 let value = if has { None } else { Some(Vec3::from(self.obj_pos(i))) };
                 self.exec_step("Keyframe", Box::new(SetKey { id, frame: f, value }));
                 if has {
-                    self.say(format!("Removed keyframe on {} @ {}", NAMES[i], f));
+                    self.say(format!("Removed keyframe on {} @ {}", self.obj_name(i), f));
                 } else {
-                    self.say(format!("Keyframe on {} @ {}", NAMES[i], f));
+                    self.say(format!("Keyframe on {} @ {}", self.obj_name(i), f));
                 }
             }
             _ => self.say("Select an object first"),

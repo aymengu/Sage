@@ -37,6 +37,12 @@ impl Blender {
         self.proj.doc().object(self.objs[i]).is_some()
     }
 
+    /// The name of slot `i` as the document has it (step 6a: names are document data, so a rename or
+    /// a file with other names shows up). A deleted slot falls back to its default name.
+    pub(crate) fn obj_name(&self, i: usize) -> String {
+        self.proj.doc().object(self.objs[i]).map_or_else(|| NAMES[i].to_string(), |o| o.name.clone())
+    }
+
     /// Where the scene camera is: its position, or the default one when the camera was deleted (so the
     /// camera view and the render preview keep a sane eye).
     pub(crate) fn cam_pos(&self) -> V3 {
@@ -255,11 +261,12 @@ impl Blender {
     /// id, keyframes included).
     pub(crate) fn delete_slot(&mut self, i: usize) {
         let before = self.snapshot();
+        let name = self.obj_name(i); // read before the object leaves the document
         match self.tl.execute(&mut self.proj, "Delete", Box::new(RemoveObject { id: self.objs[i] }), Some(before)) {
             Ok(()) => {
                 self.sel = None;
                 self.follow_project(true);
-                self.say(format!("Deleted {}", NAMES[i]));
+                self.say(format!("Deleted {name}"));
             }
             Err(e) => self.say(format!("Delete: {e}")),
         }

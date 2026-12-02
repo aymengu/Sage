@@ -50,7 +50,7 @@ impl Blender {
             d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}{patch}", self.gpu.ms), 10.0, c(0x8cc63e), 0);
         }
         d.text(ox, y + hh + if self.gpu.on { 60.0 } else { 48.0 }, &self.polygon_stats(), 10.0, c(0xcccccc), 0);
-        let sn = self.sel.map(|i| NAMES[i]).unwrap_or("");
+        let sn = self.sel.map(|i| self.obj_name(i)).unwrap_or_default();
         d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);
         if self.edit {
             let s = &self.ed.select;

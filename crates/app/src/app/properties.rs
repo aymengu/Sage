@@ -169,8 +169,8 @@ impl Blender {
             }
             d.hit(br, Act::PTab(i));
         }
-        let title = if self.prop_tab == 6 { self.sel.map(|i| NAMES[i]).unwrap_or("Object") } else { ["Brush", "Scene", "Output", "View Layer", "Scene", "World", "Object", "Material"][self.prop_tab] };
-        d.text(x + 34.0, y + 34.0, title, 12.0, c(0xd8d8d8), 0);
+        let title = if self.prop_tab == 6 { self.sel.map(|i| self.obj_name(i)).unwrap_or_else(|| "Object".to_string()) } else { ["Brush", "Scene", "Output", "View Layer", "Scene", "World", "Object", "Material"][self.prop_tab].to_string() };
+        d.text(x + 34.0, y + 34.0, &title, 12.0, c(0xd8d8d8), 0);
         let (cx, cw) = (x + 28.0, w - 38.0);
         let mut yy = y + 48.0;
         let (y, _) = (&mut yy, h);
