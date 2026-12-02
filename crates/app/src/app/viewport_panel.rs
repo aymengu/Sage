@@ -136,6 +136,11 @@ impl Blender {
                     }
                 }
                 d.hit([b[0] - 9.0, b[1] - 9.0, 18.0, 18.0], Act::VB(j));
+                // the name sits to the left of the button, on a dark pill so it reads over the scene
+                let nm = ["Zoom", "Pan", "Camera", if self.view.ortho { "Ortho" } else { "Persp" }][j as usize];
+                let nw = nm.len() as f32 * 6.0 + 12.0;
+                d.rect([b[0] - 13.0 - nw, b[1] - 8.0, nw, 16.0], 4.0, ca(0x1c1c1c, 0.8));
+                d.text(b[0] - 13.0 - nw / 2.0, b[1], nm, 10.0, c(0xdddddd), 1);
                 d.tip([b[0] - 9.0, b[1] - 9.0, 18.0, 18.0], ["Zoom (drag)", "Pan (drag)", "Camera View", "Perspective / Orthographic"][j as usize]);
             }
         }
@@ -164,7 +169,7 @@ impl Blender {
         }
         // header
         d.rect([x, y, w, 26.0], 5.0, c(0x1d1d1d));
-        let wide = w > 1180.0;
+        let wide = w > 760.0; // below this the names would collide with the left side of the header; tooltips still name the buttons
         let lab = |s: &'static str| -> &'static str { if wide { s } else { "" } };
         let shades: [(&'static str, &'static str, fn(&mut Dl, [f32; 2], Hsla)); 4] = [("Wire", "Wireframe (Shift Z)", icon_wire), ("Solid", "Solid", icon_solid), ("Material", "Material Preview", icon_material), ("Render", "Rendered", icon_render)];
         let toggles: [(&'static str, &'static str, fn(&mut Dl, [f32; 2], Hsla), u8, bool); 3] = [
