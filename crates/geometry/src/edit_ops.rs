@@ -111,6 +111,67 @@ impl EditMesh {
         Self { pos, faces, creases: BTreeMap::new() }
     }
 
+    /// Whether the (unordered) edge `a`-`b` exists in some face.
+    pub fn has_edge(&self, a: usize, b: usize) -> bool {
+        let k = key(a, b);
+        self.faces.iter().any(|f| (0..f.len()).any(|i| key(f[i], f[(i + 1) % f.len()]) == k))
+    }
+
+    /// Give every listed edge crease `value` (clamped to 0..=1; 0 removes the entry; NaN is ignored).
+    /// Edges that are not in the mesh are skipped. Returns how many edges were set.
+    pub fn set_crease(&mut self, edges: &[(usize, usize)], value: f32) -> usize {
+        if value.is_nan() {
+            return 0;
+        }
+        let v = value.clamp(0.0, 1.0);
+        let mut n = 0;
+        for &(a, b) in edges {
+            if !self.has_edge(a, b) {
+                continue;
+            }
+            if v == 0.0 {
+                self.creases.remove(&key(a, b));
+            } else {
+                self.creases.insert(key(a, b), v);
+            }
+            n += 1;
+        }
+        n
+    }
+
+    /// Add `delta` to the crease of every listed edge (so Blender-style stepping: +0.1 / -0.1), clamped
+    /// to 0..=1, entries reaching 0 are removed. Returns how many edges changed.
+    pub fn adjust_crease(&mut self, edges: &[(usize, usize)], delta: f32) -> usize {
+        if delta.is_nan() {
+            return 0;
+        }
+        let mut n = 0;
+        for &(a, b) in edges {
+            if !self.has_edge(a, b) {
+                continue;
+            }
+            let old = self.creases.get(&key(a, b)).copied().unwrap_or(0.0);
+            let new = (old + delta).clamp(0.0, 1.0);
+            if new == old {
+                continue;
+            }
+            if new <= 0.0 {
+                self.creases.remove(&key(a, b));
+            } else {
+                self.creases.insert(key(a, b), new);
+            }
+            n += 1;
+        }
+        n
+    }
+
+    /// The common crease of the listed edges: `Some(v)` when they all have the same value (0 for none).
+    pub fn crease_of(&self, edges: &[(usize, usize)]) -> Option<f32> {
+        let mut it = edges.iter().map(|&(a, b)| self.creases.get(&key(a, b)).copied().unwrap_or(0.0));
+        let first = it.next()?;
+        it.all(|v| (v - first).abs() < 1e-6).then_some(first)
+    }
+
     /// Faces whose every corner is selected.
     pub fn selected_faces(&self, sel: &[bool]) -> Vec<usize> {
         let on = |v: usize| sel.get(v).copied().unwrap_or(false);
@@ -847,6 +908,50 @@ mod tests {
         assert!(m.bevel(&flags(4, &[0, 1]), 0.1).is_err());
         assert_eq!(m, before);
         assert!(cube().bevel(&flags(8, &[]), 0.1).is_err());
+    }
+
+    #[test]
+    fn set_crease_clamps_skips_missing_edges_and_zero_removes() {
+        let mut m = cube();
+        let e = [(0, 1), (1, 2)];
+        assert_eq!(m.set_crease(&e, 5.0), 2);
+        assert_eq!(m.creases.get(&(0, 1)), Some(&1.0));
+        assert_eq!(m.set_crease(&[(1, 0)], 0.4), 1, "order of the ends does not matter");
+        assert_eq!(m.creases.get(&(0, 1)), Some(&0.4));
+        assert_eq!(m.set_crease(&[(0, 6)], 1.0), 0, "a diagonal is not an edge");
+        assert!(!m.creases.contains_key(&(0, 6)));
+        assert_eq!(m.set_crease(&e, f32::NAN), 0);
+        assert_eq!(m.set_crease(&e, 0.0), 2);
+        assert!(m.creases.is_empty());
+        assert_eq!(m.set_crease(&[(0, 1)], -3.0), 1);
+        assert!(m.creases.is_empty());
+    }
+
+    #[test]
+    fn adjust_crease_steps_clamps_and_cleans_up() {
+        let mut m = cube();
+        let e = [(0, 1)];
+        assert_eq!(m.adjust_crease(&e, 0.25), 1);
+        assert_eq!(m.adjust_crease(&e, 0.25), 1);
+        assert_eq!(m.creases.get(&(0, 1)), Some(&0.5));
+        assert_eq!(m.adjust_crease(&e, 9.0), 1);
+        assert_eq!(m.adjust_crease(&e, 0.1), 0, "already at 1: nothing changed");
+        assert_eq!(m.adjust_crease(&e, -9.0), 1);
+        assert!(m.creases.is_empty());
+        assert_eq!(m.adjust_crease(&e, -0.1), 0);
+        assert_eq!(m.adjust_crease(&[(0, 6)], 0.5), 0);
+    }
+
+    #[test]
+    fn crease_of_reports_a_common_value_or_none() {
+        let mut m = cube();
+        assert_eq!(m.crease_of(&[]), None);
+        assert_eq!(m.crease_of(&[(0, 1), (1, 2)]), Some(0.0));
+        m.set_crease(&[(0, 1)], 0.5);
+        assert_eq!(m.crease_of(&[(0, 1)]), Some(0.5));
+        assert_eq!(m.crease_of(&[(0, 1), (1, 2)]), None, "mixed values");
+        m.set_crease(&[(1, 2)], 0.5);
+        assert_eq!(m.crease_of(&[(0, 1), (1, 2)]), Some(0.5));
     }
 
     #[test]

@@ -686,13 +686,7 @@ impl Blender {
         }
         let all_sharp = edges.iter().all(|e| self.ed.mesh.creases.get(e).is_some_and(|w| *w >= 1.0));
         self.ed.checkpoint();
-        for e in &edges {
-            if all_sharp {
-                self.ed.mesh.creases.remove(e);
-            } else {
-                self.ed.mesh.creases.insert(*e, 1.0);
-            }
-        }
+        self.ed.mesh.set_crease(&edges, if all_sharp { 0.0 } else { 1.0 });
         self.commit_edit("Crease", None);
         self.gpu.drop_frame();
         let n = edges.len();
