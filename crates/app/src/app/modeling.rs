@@ -81,7 +81,7 @@ impl Blender {
                     // No move could start (nothing left selected): the extrusion alone is the step.
                     return self.commit_edit("Extrude", None);
                 }
-                let wn = rotv(n, self.rot);
+                let wn = rotv(n, self.cube_rot());
                 let l = dot(wn, wn).sqrt();
                 if let Some(mo) = self.modal.as_mut() {
                     mo.back = Some(back);
@@ -129,9 +129,9 @@ impl Blender {
             ax: -1,
             start: self.mouse,
             i: 1,
-            pos: self.pos[1],
-            rot: self.rot,
-            scl: self.scl,
+            pos: self.obj_pos(1),
+            rot: self.cube_rot(),
+            scl: self.cube_scl(),
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
             pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new() })),

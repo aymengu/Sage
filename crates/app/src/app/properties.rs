@@ -107,9 +107,9 @@ impl Blender {
     pub(crate) fn num_get(&self, kind: u8, ax: usize) -> f32 {
         let s = self.sel.unwrap_or(1);
         match kind {
-            0 => self.pos[s][ax],
-            1 => self.rot[ax] / D2R,
-            _ => self.scl[ax],
+            0 => self.obj_pos(s)[ax],
+            1 => self.cube_rot()[ax] / D2R,
+            _ => self.cube_scl()[ax],
         }
     }
 

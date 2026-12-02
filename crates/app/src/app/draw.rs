@@ -46,14 +46,14 @@ impl Blender {
         }
         let mut obs: Vec<(f32, u8)> = vec![];
         if self.visible(1) {
-            obs.push((if self.editing() { -1e9 } else { pr.q(self.pos[1])[2] }, 1));
+            obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_pos(1))[2] }, 1));
         }
         // The Test world hides the camera and light: they are not part of it.
         if v.overlays && !v.cam && !self.world && self.visible(0) {
-            obs.push((pr.q(self.pos[0])[2], 0));
+            obs.push((pr.q(self.obj_pos(0))[2], 0));
         }
         if v.overlays && !self.world && self.visible(2) {
-            obs.push((pr.q(self.pos[2])[2], 2));
+            obs.push((pr.q(self.obj_pos(2))[2], 2));
         }
         obs.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, k) in obs {
@@ -71,7 +71,7 @@ impl Blender {
             if ax >= 0 {
                 let mut e = [0.0_f32; 3];
                 e[ax as usize] = 1.0;
-                let org = if x.mode == 'g' && x.obj { x.pos } else { self.pos[x.i] };
+                let org = if x.mode == 'g' && x.obj { x.pos } else { self.obj_pos(x.i) };
                 if let Some(l) = pr.line(sub(org, mul(e, 200.0)), add(org, mul(e, 200.0))) {
                     d.lines(&[l], 1.0, c([0xe8465a, 0x8cc63e, 0x3f8df0][ax as usize]));
                 }
@@ -91,7 +91,7 @@ impl Blender {
                 d.circle(s, 1.2, w);
             }
             if self.sel == Some(1) && self.visible(1) {
-                if let Some(s) = pr.pt(self.pos[1]) {
+                if let Some(s) = pr.pt(self.obj_pos(1)) {
                     d.ring(s, 5.0, 1.2, c(0xff9a8a));
                     d.circle(s, 1.5, c(0xffffff));
                 }
@@ -205,7 +205,7 @@ impl Blender {
     pub(crate) fn draw_camera(&self, d: &mut Dl, pr: &Proj) {
         let (y, pi, _) = self.cam_orient();
         let cb = basis(y, pi);
-        let pos = self.pos[0];
+        let pos = self.obj_pos(0);
         let k = |a: f32, b: f32, z: f32| [0, 1, 2].map(|i| pos[i] + cb.r[i] * a + cb.u[i] * b + cb.f[i] * z);
         let sel = self.sel == Some(0);
         let col = if sel { c(0xe8a04c) } else { c(0x8a8a8a) };
@@ -252,7 +252,7 @@ impl Blender {
     }
 
     pub(crate) fn draw_light(&self, d: &mut Dl, pr: &Proj) {
-        let q = pr.q(self.pos[2]);
+        let q = pr.q(self.obj_pos(2));
         if !pr.ok(q) {
             return;
         }
@@ -260,8 +260,8 @@ impl Blender {
         let rr = (0.22 * pr.fp / if pr.ortho { pr.dist } else { q[2] }).max(4.0);
         let col = if self.sel == Some(2) { c(0xf0b84e) } else { c(0x9a8450) };
         d.circle(s, rr * 2.8, ca(0xf4cf6a, 0.09));
-        let gd = [self.pos[2][0], self.pos[2][1], 0.0];
-        if let (Some(a), Some(b)) = (pr.pt(self.pos[2]), pr.pt(gd)) {
+        let gd = [self.obj_pos(2)[0], self.obj_pos(2)[1], 0.0];
+        if let (Some(a), Some(b)) = (pr.pt(self.obj_pos(2)), pr.pt(gd)) {
             d.dashed(a, b, 0.8, Hsla { a: 0.7, ..col }, 2.0);
             d.ring(b, 2.0, 0.8, Hsla { a: 0.7, ..col });
         }

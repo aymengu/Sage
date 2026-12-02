@@ -23,6 +23,24 @@ pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
 }
 
 impl Blender {
+    // ── object transform reads: ONE seam (What next 0b-app step 2) ──
+    // Every read of an object's transform goes through these. Today they read the prototype fields;
+    // step 3 changes only their bodies to read the document (`Project` + the evaluated pose).
+    /// Position of slot `i` (0 camera, 1 cube, 2 light).
+    pub(crate) fn obj_pos(&self, i: usize) -> V3 {
+        self.pos[i]
+    }
+
+    /// Euler rotation (radians) of the cube; the camera and the light have none yet.
+    pub(crate) fn cube_rot(&self) -> V3 {
+        self.rot
+    }
+
+    /// Scale of the cube; the camera and the light have none yet.
+    pub(crate) fn cube_scl(&self) -> V3 {
+        self.scl
+    }
+
     pub(crate) fn set_frame(&mut self, f: i32) {
         self.frame = f.clamp(1, 250);
     }
