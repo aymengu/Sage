@@ -572,6 +572,47 @@ impl Project {
         Ok(Some(empty_id))
     }
 
+    /// Clear Parent (Alt+P, "keep transform"): take each object of `ids` out of its parent without moving
+    /// it in the world, as ONE undo step (`Clear Parent`). Objects that have no parent, repeat, or do
+    /// not exist are ignored; nothing left to do is no step. Refused with nothing changed when an object
+    /// would need a skew (`CannotKeepWorld`, as `reparent_keeping_world`).
+    pub fn clear_parent(&mut self, ids: &[ObjectId]) -> Result<(), OpError> {
+        let mut todo: Vec<ObjectId> = Vec::new();
+        for &id in ids {
+            if self.doc.object(id).is_some_and(|o| o.parent.is_some()) && !todo.contains(&id) {
+                todo.push(id);
+            }
+        }
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let mut ops: Vec<Box<dyn Op>> = Vec::new();
+        for id in todo {
+            ops.extend(self.keep_world_ops(id, None)?);
+        }
+        self.execute("Clear Parent", Batch::new(ops))
+    }
+
+    /// Ungroup: remove the empty `id` and move its children up to the empty's own parent (or the top
+    /// level) without moving them in the world, as ONE undo step (`Ungroup`; the inverse of
+    /// `group_objects`). Refused with nothing changed: a missing object, an object that is not an empty
+    /// (`EditRefused`), a skewing child (`CannotKeepWorld`). The selection becomes the former children.
+    pub fn ungroup(&mut self, id: ObjectId) -> Result<(), OpError> {
+        let obj = self.doc.object(id).ok_or(OpError::MissingObject(id))?;
+        if !matches!(obj.kind, ObjectKind::Empty) {
+            return Err(OpError::EditRefused("Ungroup: only an empty can be ungrouped".into()));
+        }
+        let up = obj.parent;
+        let kids = self.doc.children_of(id);
+        let mut ops: Vec<Box<dyn Op>> = Vec::new();
+        for &k in &kids {
+            ops.extend(self.keep_world_ops(k, up)?);
+        }
+        ops.push(Box::new(RemoveObject { id }));
+        ops.push(Box::new(SetSelection { ids: kids }));
+        self.execute("Ungroup", Batch::new(ops))
+    }
+
     /// Separate by Loose Parts (P): split a mesh object into one object per connected piece, as ONE
     /// undo step. Pieces are groups of faces that share vertices; the piece holding the lowest face
     /// stays in `id` (together with vertices no face uses), every other piece becomes a new object
