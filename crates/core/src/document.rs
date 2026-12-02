@@ -200,6 +200,28 @@ impl Document {
     pub fn mesh(&self, id: MeshId) -> Option<&Arc<Mesh>> {
         self.meshes.get(&id)
     }
+    /// Meshes no object uses: what is left behind by delete, join and separate (the ops keep them so
+    /// undo can bring the object back).
+    pub fn unused_meshes(&self) -> Vec<MeshId> {
+        let used: std::collections::BTreeSet<MeshId> = self
+            .objects
+            .values()
+            .filter_map(|o| match o.kind {
+                ObjectKind::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        self.meshes.keys().copied().filter(|m| !used.contains(m)).collect()
+    }
+    /// A copy without the unused meshes (cheap: meshes are shared `Arc`s). This is what a project file
+    /// stores, so deleted objects do not make files grow; ids are never reused, so nothing else changes.
+    pub fn without_unused_meshes(&self) -> Document {
+        let mut out = self.clone();
+        for m in self.unused_meshes() {
+            out.meshes.remove(&m);
+        }
+        out
+    }
     /// A name no object uses yet, Blender style: `Cube` -> `Cube.001` -> `Cube.002`. A trailing
     /// `.NNN` on `base` is dropped first, so duplicating `Cube.001` gives `Cube.002`, not `Cube.001.001`.
     /// The name `base` itself is returned when it is free.

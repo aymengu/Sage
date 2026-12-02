@@ -55,10 +55,11 @@ impl Project {
 
     /// Writes the document to `path` as JSON. The file appears whole or not at all: it is written to
     /// `<path>.tmp` first and renamed over `path`, so a crash mid-write cannot damage an older save.
-    /// History is not saved (a loaded project starts with an empty undo stack).
+    /// History is not saved (a loaded project starts with an empty undo stack). Meshes no object uses
+    /// (left by delete / join / separate) are not written.
     pub fn save_file(&self, path: &std::path::Path) -> Result<(), LoadError> {
         let io = |e: std::io::Error| LoadError::Io(e.to_string());
-        let json = self.doc.to_json().map_err(|e| LoadError::Json(e.to_string()))?;
+        let json = self.doc.without_unused_meshes().to_json().map_err(|e| LoadError::Json(e.to_string()))?;
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = std::path::PathBuf::from(tmp);
