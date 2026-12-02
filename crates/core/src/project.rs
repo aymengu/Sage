@@ -422,6 +422,84 @@ impl Project {
         Ok(made)
     }
 
+    /// Join (Ctrl J): merge the mesh objects `others` into the mesh object `active` as ONE undo step.
+    /// Every joined mesh keeps its place in the world: its vertices are carried into `active`'s local
+    /// space through the two world matrices (base transforms, not an animated pose), creases come
+    /// along, and the joined objects (with their keys) are removed. `active` keeps its name,
+    /// transform, parent and keys; its mesh gets the new topology, so attributes such as a sculpt
+    /// mask are dropped. The selection becomes `active`. An empty `others` is a no-op (no step).
+    /// Refused with nothing changed for a missing object or one that is not a mesh (`NotAMesh`),
+    /// `active` listed in `others`, an `active` scaled to nothing (`CannotKeepWorld`), and when an
+    /// object that stays in the scene is a child of a joined one (`HasChildren`: unparent or reparent
+    /// it first; `active` itself counts as staying).
+    pub fn join_objects(&mut self, active: ObjectId, others: &[ObjectId]) -> Result<(), OpError> {
+        let active_mesh = self.mesh_id_of(active)?;
+        let mut ids: Vec<ObjectId> = vec![];
+        for &o in others {
+            if o == active {
+                return Err(OpError::EditRefused("Join: the active object cannot be joined into itself".into()));
+            }
+            self.mesh_id_of(o)?;
+            if !ids.contains(&o) {
+                ids.push(o);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for (id, obj) in self.doc.objects() {
+            if let Some(parent) = obj.parent {
+                if ids.contains(&parent) && !ids.contains(&id) {
+                    return Err(OpError::HasChildren(parent));
+                }
+            }
+        }
+        let active_world = self.doc.world_matrix(active).ok_or(OpError::MissingObject(active))?;
+        if active_world.determinant().abs() < 1e-12 {
+            return Err(OpError::CannotKeepWorld(active));
+        }
+        let to_active = active_world.inverse();
+        let base = self.doc.mesh(active_mesh).ok_or(OpError::MissingMesh(active_mesh))?.clone();
+        let mut edit = EditMesh::from_mesh(&base);
+        for &o in &ids {
+            let mid = self.mesh_id_of(o)?;
+            let other = EditMesh::from_mesh(self.doc.mesh(mid).ok_or(OpError::MissingMesh(mid))?);
+            let m = to_active * self.doc.world_matrix(o).ok_or(OpError::MissingObject(o))?;
+            let offset = edit.pos.len();
+            edit.pos.extend(other.pos.iter().map(|p| m.transform_point3(Vec3::from_array(*p)).to_array()));
+            edit.faces.extend(other.faces.iter().map(|f| f.iter().map(|v| v + offset).collect::<Vec<usize>>()));
+            for ((a, b), c) in &other.creases {
+                edit.creases.insert((a + offset, b + offset), *c);
+            }
+        }
+        let mesh = edit.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?;
+        // Children that are being joined go first (RemoveObject refuses a parent that still has children).
+        let mut order = ids.clone();
+        order.sort_by_key(|id| std::cmp::Reverse(self.depth_of(*id)));
+        let mut ops: Vec<Box<dyn Op>> = vec![Box::new(SetMesh { id: active_mesh, mesh: Arc::new(mesh) })];
+        ops.extend(order.into_iter().map(|id| Box::new(RemoveObject { id }) as Box<dyn Op>));
+        ops.push(Box::new(SetSelection { ids: vec![active] }));
+        self.execute("Join", Batch::new(ops))
+    }
+
+    /// `join_objects` with the document's selection: everything selected except `active` joins it.
+    pub fn join_selected(&mut self, active: ObjectId) -> Result<(), OpError> {
+        let others: Vec<ObjectId> = self.doc.selection().iter().copied().filter(|id| *id != active).collect();
+        self.join_objects(active, &others)
+    }
+
+    fn depth_of(&self, mut id: ObjectId) -> usize {
+        let mut n = 0;
+        while let Some(p) = self.doc.object(id).and_then(|o| o.parent) {
+            n += 1;
+            id = p;
+            if n > 10_000 {
+                break;
+            }
+        }
+        n
+    }
+
     /// Delete the selected objects as one undo step (all-or-nothing).
     pub fn delete_selected(&mut self) -> Result<(), OpError> {
         let ids = self.doc.selection().to_vec();
