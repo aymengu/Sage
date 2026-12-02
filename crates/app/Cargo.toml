@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "sage"
+path = "src/main.rs"
+
 [dependencies]
 gpui = "0.2"
 forge-core = { path = "../core" }

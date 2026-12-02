@@ -49,6 +49,7 @@ This section is the project's memory. A person or an AI picking the work up read
 - **Save / Open** are an in-memory snapshot only (`Saved`: `Snap` + edit mesh + selection + which slots existed + their transforms and keys; nothing is written to disk yet). Open is now one undo step.
 
 ### Progress log (newest first, one line each: date, PR, what)
+- 2026-12-02 #92 build warnings gone and the binary is `sage`: removed the unused `subdivide` wrapper in `forge-patch`, the slot constants are used by the Select / Add menus, `[[bin]] name = "sage"` in `crates/app/Cargo.toml` (package stays `forge-app` so `-p forge-app`, CI and the architecture guard are unchanged; output is `target/release/sage.exe`); `check-app.sh` green with no warnings from our crates, app NOT run. The `proc-macro-error2` future-incompat note comes from a dependency of gpui, not fixable here. #91 was merged first; no other open PRs
 - 2026-12-02 #91 names for the rest of the view buttons: header buttons show names down to 760 units wide (was 1180), and the four buttons beside the gizmo (Zoom, Pan, Camera, Persp / Ortho) have a name on a dark pill to their left; `check-app.sh` green locally, app NOT run. #90 was merged first; no other open PRs
 - 2026-12-02 #90 UI pass: whole UI scale (default 1.3, Ctrl Alt + / - / 0), window opens maximized, tool names next to icons (toolbar, brushes, header buttons, Properties tabs, Keyframe button), hover tooltips, and everything that did nothing removed (shelf row, fake boxes, Test button, no-op tools / brushes, unused render settings, dropdown machinery); `check-app.sh` green locally, app NOT run, headless tests not rerun (app crate only). #89 was merged first; no other open PRs
 - 2026-12-02 #89 step 6 groundwork in core: `Project::clear_parent(ids)` (Alt+P keep transform, one step) and `Project::ungroup(empty)` (children move to the empty's own parent keeping world, the empty is removed, one step, selection = the children); 5 new headless tests (`ungroup.rs`); core + geometry green incl. architecture guards; app untouched (not called yet), app NOT run. #88 was merged first; no other open PRs
@@ -224,7 +225,7 @@ app/   mod.rs (state + Blender struct)   scene.rs (undo/save)   commands.rs   ca
        draw.rs   chrome.rs   viewport_panel.rs   properties.rs   timeline.rs   editors.rs   input.rs   render.rs
 ```
 
-`cargo run --release`             -> launches the app (forge-app is the only binary)
+`cargo run --release`             -> launches the app (`target/release/sage.exe`; the package is still called `forge-app`, the binary is `sage`)
 `cargo test -p forge-geometry -p forge-core -p forge-render` -> headless tests, no gpui compile
 
 ## The rules that keep this from rotting

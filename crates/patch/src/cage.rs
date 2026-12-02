@@ -192,12 +192,8 @@ fn vertex_normals(pos: &[Vec3], quads: &[[u32; 4]]) -> Vec<Vec3> {
 /// then one point per face, then one point per edge; every polygon of k sides becomes k quads
 /// with the winding of the input kept. Edges that do not have exactly two faces are treated as
 /// boundary (midpoint edge points, cubic B-spline rule for vertices on two such edges).
-pub(crate) fn subdivide(pos: &[Vec3], faces: &[Vec<u32>]) -> (Vec<Vec3>, Vec<[u32; 4]>) {
-    let (p, q, _) = subdivide_creased(pos, faces, &HashMap::new());
-    (p, q)
-}
-
-/// [`subdivide`] with semi-sharp creases (DeRose et al., OpenSubdiv's uniform rules). Returns the
+///
+/// Semi-sharp creases follow DeRose et al. (OpenSubdiv's uniform rules). Returns the
 /// creases of the refined mesh too: each crease edge splits in two and loses one unit of
 /// sharpness; infinite creases stay infinite.
 ///
