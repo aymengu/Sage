@@ -181,7 +181,7 @@ impl Blender {
         d.rect([x + w - 24.0, y + 4.0, 18.0, 16.0], 3.0, c(0x2b2b2b));
         d.rect([x + 14.0, y + 29.0, 10.0, 8.0], 1.0, c(0xf0d070));
         d.text(x + 30.0, y + 33.0, "Collection", 11.0, c(0xd6d6d6), 0);
-        let rows: Vec<usize> = (0..self.nslots()).filter(|i| self.exists(*i)).collect();
+        let rows = self.outliner_rows();
         for (k, i) in rows.into_iter().enumerate() {
             let yy = y + 50.0 + 17.0 * k as f32;
             let row = [x + 2.0, yy - 8.0, w - 4.0, 16.0];
@@ -193,12 +193,13 @@ impl Blender {
             d.hit(row, Act::Sel(i));
             let ic = [x + 28.0, yy];
             let oc = c(0xe8a04c);
-            match i {
-                0 => {
+            // The icon follows what the document says the object IS, not which slot it sits in.
+            match self.proj.doc().object(self.objs[i]).map(|o| &o.kind) {
+                Some(ObjectKind::Camera(_)) => {
                     d.frame([ic[0] - 3.0, ic[1] - 2.5, 6.0, 5.0], 0.5, 1.2, oc);
                 }
-                1 => d.frame([ic[0] - 3.0, ic[1] - 3.0, 6.0, 6.0], 0.5, 1.2, oc),
-                _ => d.ring(ic, 3.0, 1.2, oc),
+                Some(ObjectKind::Light(_)) => d.ring(ic, 3.0, 1.2, oc),
+                _ => d.frame([ic[0] - 3.0, ic[1] - 3.0, 6.0, 6.0], 0.5, 1.2, oc),
             }
             let col = if self.is_hidden(i) { c(0x6a6a6a) } else if self.sel == Some(i) { c(0xe8a04c) } else { c(0xd6d6d6) };
             let label = match &self.rename {
