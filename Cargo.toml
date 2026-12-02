@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/geometry", "crates/core", "crates/render", "crates/patch", "crates/app"]
-# `cargo run --release` at the root launches the app (forge-app is the only binary).
+# `cargo run --release` at the root launches the app (the `sage` binary of the forge-app package is the only binary).
 # Headless tests without compiling gpui:  cargo test -p forge-geometry -p forge-core -p forge-render -p forge-patch
 default-members = ["crates/geometry", "crates/core", "crates/render", "crates/patch", "crates/app"]
 

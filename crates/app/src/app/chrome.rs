@@ -260,8 +260,8 @@ pub(crate) fn menu_items(id: usize) -> Vec<(&'static str, &'static str, Cmd)> {
         4 => vec![("Keyboard Shortcuts", "F1", Cmd::Help)],
         10 => vec![("Object Mode", "Tab", Cmd::ModeObject), ("Edit Mode", "Tab", Cmd::ModeEdit), ("Sculpt Mode", "", Cmd::ModeSculpt)],
         11 => vec![("Solid / Wireframe", "Shift Z", Cmd::Wire), ("X-Ray", "Alt Z", Cmd::Xray), ("Overlays", "", Cmd::Overlays), ("Gizmo", "", Cmd::Gizmo), ("Patch Surface", "Shift P", Cmd::PatchSurface), ("Frame Selected", ".", Cmd::Frame), ("Reset View", "Home", Cmd::ResetView)],
-        12 => vec![("Camera", "", Cmd::SelObj(0)), ("Cube", "", Cmd::SelObj(1)), ("Light", "", Cmd::SelObj(2)), ("Next", "Tab", Cmd::SelNext), ("None", "Alt A", Cmd::Deselect)],
-        13 => vec![("Camera", "", Cmd::AddObj(0)), ("Cube", "", Cmd::AddObj(1)), ("Light", "", Cmd::AddObj(2))],
+        12 => vec![("Camera", "", Cmd::SelObj(SLOT_CAMERA)), ("Cube", "", Cmd::SelObj(SLOT_CUBE)), ("Light", "", Cmd::SelObj(SLOT_LIGHT)), ("Next", "Tab", Cmd::SelNext), ("None", "Alt A", Cmd::Deselect)],
+        13 => vec![("Camera", "", Cmd::AddObj(SLOT_CAMERA)), ("Cube", "", Cmd::AddObj(SLOT_CUBE)), ("Light", "", Cmd::AddObj(SLOT_LIGHT))],
         _ => vec![("Hide", "H", Cmd::HideSel), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Delete", "X", Cmd::Del), ("Clear Location", "Alt G", Cmd::ClearLoc), ("Clear Rotation", "Alt R", Cmd::ClearRot), ("Clear Scale", "Alt S", Cmd::ClearScl), ("Snap On / Off", "Shift Tab", Cmd::Snap)],
     }
 }
