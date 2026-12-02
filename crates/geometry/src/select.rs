@@ -196,6 +196,60 @@ impl Selection {
         Self::from_faces(m, &faces)
     }
 
+    /// Box select. `project(v)` is the screen position of vertex `v` (`None` when it cannot be shown:
+    /// behind the camera, or hidden if the caller does occlusion), `min` / `max` the rectangle's
+    /// corners (in any order). What is picked depends on `mode`: vertices inside; edges with BOTH
+    /// ends inside; faces whose centre (the mean of their projected corners, all of which must
+    /// project) is inside. With `extend` the result is added to this selection, otherwise it
+    /// replaces it. NaN corners or positions are never inside.
+    pub fn box_select(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, min: [f32; 2], max: [f32; 2], mode: SelectMode, extend: bool) -> Self {
+        let n = m.pos.len();
+        if min.iter().chain(max.iter()).any(|c| c.is_nan()) {
+            return if extend { self.clone() } else { Self::none(n) };
+        }
+        let (lo, hi) = ([min[0].min(max[0]), min[1].min(max[1])], [min[0].max(max[0]), min[1].max(max[1])]);
+        let inside = |p: [f32; 2]| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
+        let screen: Vec<Option<[f32; 2]>> = (0..n).map(|v| project(v).filter(|p| p[0].is_finite() && p[1].is_finite())).collect();
+        let vin = |v: usize| screen.get(v).copied().flatten().is_some_and(inside);
+        let valid = |f: &Vec<usize>| f.len() >= 3 && f.iter().all(|v| *v < n);
+        match mode {
+            SelectMode::Vertex => {
+                let mut verts: Vec<bool> = (0..n).map(|v| vin(v)).collect();
+                if extend {
+                    for v in 0..n {
+                        verts[v] |= self.verts.get(v).copied().unwrap_or(false);
+                    }
+                }
+                Self::from_verts(m, verts)
+            }
+            SelectMode::Edge => {
+                let mut picked: BTreeSet<(usize, usize)> = if extend { self.edges.clone() } else { BTreeSet::new() };
+                for f in m.faces.iter().filter(|f| valid(f)) {
+                    for e in face_edges(f) {
+                        if vin(e.0) && vin(e.1) {
+                            picked.insert(e);
+                        }
+                    }
+                }
+                Self::from_edges(m, &picked)
+            }
+            SelectMode::Face => {
+                let mut picked: BTreeSet<usize> = if extend { self.faces.clone() } else { BTreeSet::new() };
+                for (i, f) in m.faces.iter().enumerate().filter(|(_, f)| valid(f)) {
+                    let pts: Option<Vec<[f32; 2]>> = f.iter().map(|v| screen[*v]).collect();
+                    if let Some(pts) = pts {
+                        let k = pts.len() as f32;
+                        let c = [pts.iter().map(|p| p[0]).sum::<f32>() / k, pts.iter().map(|p| p[1]).sum::<f32>() / k];
+                        if inside(c) {
+                            picked.insert(i);
+                        }
+                    }
+                }
+                Self::from_faces(m, &picked)
+            }
+        }
+    }
+
     /// Vertex neighbours through face edges (cyclic, each pair once is enough here).
     fn neighbour_pairs(m: &EditMesh) -> Vec<(usize, usize)> {
         let n = m.pos.len();
@@ -640,5 +694,59 @@ mod tests {
         assert_eq!(counts(&t.edge_rings(&m)), (0, 0, 0), "a triangle has no opposite edge: nothing crossed");
         assert_eq!(counts(&Selection::none(16).edge_rings(&grid())), (0, 0, 0));
         assert_eq!(counts(&Selection::none(16).face_loops(&grid())), (0, 0, 0));
+    }
+
+    /// A top-down view of the grid: screen = (x, y).
+    fn top(m: &EditMesh) -> impl Fn(usize) -> Option<[f32; 2]> + '_ {
+        move |v| Some([m.pos[v][0], m.pos[v][1]])
+    }
+
+    #[test]
+    fn box_select_picks_vertices_edges_and_faces_by_mode() {
+        let m = grid();
+        let none = Selection::none(16);
+        // Covers x 0..=1, y 0..=1: vertices 0, 1, 4, 5 = one face.
+        let v = none.box_select(&m, top(&m), [-0.1, -0.1], [1.1, 1.1], SelectMode::Vertex, false);
+        assert_eq!(counts(&v), (4, 4, 1));
+        let e = none.box_select(&m, top(&m), [-0.1, -0.1], [1.1, 1.1], SelectMode::Edge, false);
+        assert_eq!(e.edges.len(), 4);
+        // Face mode takes faces by centre: a box around only the centre (0.5, 0.5) picks that face.
+        let f = none.box_select(&m, top(&m), [0.4, 0.4], [0.6, 0.6], SelectMode::Face, false);
+        assert_eq!(f.faces.iter().copied().collect::<Vec<_>>(), vec![0]);
+        assert_eq!(f.vert_count(), 4, "its corners come with it");
+        // In vertex mode that same small box catches no vertex.
+        assert_eq!(none.box_select(&m, top(&m), [0.4, 0.4], [0.6, 0.6], SelectMode::Vertex, false).vert_count(), 0);
+    }
+
+    #[test]
+    fn box_corners_may_come_in_any_order_and_extend_adds_instead_of_replacing() {
+        let m = grid();
+        let none = Selection::none(16);
+        let a = none.box_select(&m, top(&m), [1.1, 1.1], [-0.1, -0.1], SelectMode::Vertex, false);
+        assert_eq!(a.vert_count(), 4);
+        let b = a.box_select(&m, top(&m), [1.9, 1.9], [3.1, 3.1], SelectMode::Vertex, true);
+        assert_eq!(b.vert_count(), 8);
+        let c = a.box_select(&m, top(&m), [1.9, 1.9], [3.1, 3.1], SelectMode::Vertex, false);
+        assert_eq!(c.vert_count(), 4, "without extend the old selection goes");
+        assert!(!c.verts[0] && c.verts[15]);
+        let fa = none.box_select(&m, top(&m), [0.4, 0.4], [0.6, 0.6], SelectMode::Face, false);
+        let fb = fa.box_select(&m, top(&m), [2.4, 2.4], [2.6, 2.6], SelectMode::Face, true);
+        assert_eq!(fb.faces.len(), 2);
+    }
+
+    #[test]
+    fn box_select_skips_unprojectable_and_non_finite_points() {
+        let m = grid();
+        let none = Selection::none(16);
+        // Vertex 5 is "behind the camera".
+        let p = |v: usize| if v == 5 { None } else { Some([m.pos[v][0], m.pos[v][1]]) };
+        let v = none.box_select(&m, p, [-0.1, -0.1], [1.1, 1.1], SelectMode::Vertex, false);
+        assert_eq!(v.vert_count(), 3);
+        let f = none.box_select(&m, p, [0.4, 0.4], [0.6, 0.6], SelectMode::Face, false);
+        assert!(f.faces.is_empty(), "a face with a corner that does not project is never picked");
+        let nan = none.box_select(&m, top(&m), [f32::NAN, 0.0], [1.0, 1.0], SelectMode::Vertex, false);
+        assert_eq!(nan.vert_count(), 0);
+        let inf = none.box_select(&m, |_| Some([f32::INFINITY, 0.0]), [0.0, 0.0], [1.0, 1.0], SelectMode::Vertex, false);
+        assert_eq!(inf.vert_count(), 0);
     }
 }
