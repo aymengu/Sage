@@ -110,6 +110,9 @@ pub(crate) struct Blender {
     /// The document: today it holds the editable object as one mesh object (more in What next 0b).
     /// Only `EditSession::commit` writes to it, through `tl`.
     proj: Project,
+    /// The document objects of the three fixed slots (camera, cube, light). Not read yet: What next 0b-app steps 2-4.
+    #[allow(dead_code)]
+    objs: [ObjectId; 3],
     /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
     /// which of vertex / edge / face a click picks (`ed.mode`). Tools change the working copy freely;
     /// `commit_edit` makes a tool one undo step in `proj`.
@@ -146,7 +149,7 @@ pub(crate) struct Blender {
 
 impl Blender {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
-        let (proj, ed) = scene::cube_project();
+        let (proj, ed, objs) = scene::cube_project();
         Self {
             focus: cx.focus_handle(),
             tab: 0,
@@ -170,6 +173,7 @@ impl Blender {
             edit: false,
             ed,
             proj,
+            objs,
             sculpt: false,
             brush: 0,
             tl: Timeline::new(UNDO_LIMIT),
