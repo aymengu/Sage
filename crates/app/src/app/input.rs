@@ -378,6 +378,7 @@ impl Blender {
                 }
                 "b" if !rep && over_vp && self.edit => self.edit_op_start('b'),
                 "r" if !rep && over_vp && self.edit => self.edit_op_start('l'),
+                "l" if !rep && over_vp && self.edit && m.shift => self.select_rings(false),
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
                 "e" if !rep && over_vp && self.edit => self.adjust_crease(if m.shift { -0.1 } else { 0.1 }),

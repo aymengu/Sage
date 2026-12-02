@@ -139,6 +139,63 @@ impl Selection {
         Self::from_edges(m, &out)
     }
 
+    /// Walk the edge rings of the picked edges: from an edge across each quad that holds it to the
+    /// quad's opposite edge, and on from there. Returns the ring edges and the quads crossed. Stops at
+    /// borders, triangles and n-gons; an edge shared by more than two faces is kept but not crossed
+    /// (the walk would have to choose). Closed rings end where they began.
+    fn walk_rings(&self, m: &EditMesh) -> (BTreeSet<(usize, usize)>, BTreeSet<usize>) {
+        let n = m.pos.len();
+        let ok = |f: &Vec<usize>| f.len() == 4 && f.iter().all(|v| *v < n);
+        let mut faces_of: std::collections::BTreeMap<(usize, usize), Vec<usize>> = Default::default();
+        for (fi, f) in m.faces.iter().enumerate().filter(|(_, f)| ok(f)) {
+            for e in face_edges(f) {
+                faces_of.entry(e).or_default().push(fi);
+            }
+        }
+        let (mut edges, mut crossed) = (BTreeSet::new(), BTreeSet::new());
+        let mut todo: Vec<(usize, usize)> = self.edges.iter().copied().filter(|e| faces_of.contains_key(e)).collect();
+        while let Some(e) = todo.pop() {
+            if !edges.insert(e) {
+                continue;
+            }
+            let fs = &faces_of[&e];
+            if fs.len() > 2 {
+                continue;
+            }
+            for &fi in fs {
+                let f = &m.faces[fi];
+                let Some(k) = (0..4).find(|k| {
+                    let (a, b) = (f[*k], f[(*k + 1) % 4]);
+                    (a.min(b), a.max(b)) == e
+                }) else {
+                    continue;
+                };
+                let (c, d) = (f[(k + 2) % 4], f[(k + 3) % 4]);
+                let opposite = (c.min(d), c.max(d));
+                crossed.insert(fi);
+                if !edges.contains(&opposite) {
+                    todo.push(opposite);
+                }
+            }
+        }
+        (edges, crossed)
+    }
+
+    /// Edge rings (Blender's Ctrl Alt-click ring select): the picked edges grown into the edges that
+    /// lie across the quads from them, all the way along. Result is edge mode. On a cube an edge's
+    /// ring is its four parallel edges.
+    pub fn edge_rings(&self, m: &EditMesh) -> Self {
+        let (edges, _) = self.walk_rings(m);
+        Self::from_edges(m, &edges)
+    }
+
+    /// Face loops: the quads a ring of the picked edges passes through (the strip of faces between
+    /// the ring edges). Result is face mode. On a cube an edge gives the four faces around it.
+    pub fn face_loops(&self, m: &EditMesh) -> Self {
+        let (_, faces) = self.walk_rings(m);
+        Self::from_faces(m, &faces)
+    }
+
     /// Vertex neighbours through face edges (cyclic, each pair once is enough here).
     fn neighbour_pairs(m: &EditMesh) -> Vec<(usize, usize)> {
         let n = m.pos.len();
@@ -546,5 +603,42 @@ mod tests {
         let loose = Selection::none(9).toggle_vert(&m, 8);
         assert_eq!(counts(&loose.select_more(&m)), (1, 0, 0));
         assert_eq!(counts(&loose.select_less(&m)), (1, 0, 0));
+    }
+
+    #[test]
+    fn a_cube_edge_ring_is_its_four_parallel_edges_and_the_face_loop_is_four_faces() {
+        let m = cube();
+        let e = *m.faces[0].iter().zip(m.faces[0].iter().cycle().skip(1)).map(|(a, b)| (*a.min(b), *a.max(b))).collect::<Vec<_>>().first().unwrap();
+        let one = Selection::none(8).toggle_edge(&m, e.0, e.1);
+        let ring = one.edge_rings(&m);
+        assert_eq!(ring.edges.len(), 4, "{:?}", ring.edges);
+        assert!(ring.edges.contains(&e));
+        // They are parallel: the same axis changes along each.
+        let axis = |(a, b): (usize, usize)| (0..3).find(|k| m.pos[a][*k] != m.pos[b][*k]).unwrap();
+        assert!(ring.edges.iter().all(|x| axis(*x) == axis(e)));
+        let fl = one.face_loops(&m);
+        assert_eq!(fl.faces.len(), 4);
+    }
+
+    #[test]
+    fn rings_on_a_grid_run_across_and_stop_at_the_border() {
+        let m = grid();
+        // The horizontal edge (4, 5) sits between face rows 0 and 1; its ring goes up through them.
+        let one = Selection::none(16).toggle_edge(&m, 4, 5);
+        let ring = one.edge_rings(&m);
+        assert_eq!(ring.edges, [(0, 1), (4, 5), (8, 9), (12, 13)].into_iter().collect(), "straight up, ends at the border");
+        assert_eq!(one.face_loops(&m).faces.len(), 3, "three faces in the column");
+        // A border edge has one quad: its ring still crosses it and runs on.
+        let border = Selection::none(16).toggle_edge(&m, 0, 1).edge_rings(&m);
+        assert_eq!(border.edges.len(), 4);
+    }
+
+    #[test]
+    fn rings_ignore_triangles_unknown_edges_and_empty_selections() {
+        let m = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], vec![vec![0, 1, 2]]);
+        let t = Selection::none(3).toggle_edge(&m, 0, 1);
+        assert_eq!(counts(&t.edge_rings(&m)), (0, 0, 0), "a triangle has no opposite edge: nothing crossed");
+        assert_eq!(counts(&Selection::none(16).edge_rings(&grid())), (0, 0, 0));
+        assert_eq!(counts(&Selection::none(16).face_loops(&grid())), (0, 0, 0));
     }
 }

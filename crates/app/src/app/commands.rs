@@ -159,6 +159,8 @@ impl Blender {
             Cmd::SelLinked => self.select_linked(),
             Cmd::CreaseUp => self.adjust_crease(0.1),
             Cmd::CreaseDown => self.adjust_crease(-0.1),
+            Cmd::SelRing => self.select_rings(false),
+            Cmd::SelFaceLoop => self.select_rings(true),
             Cmd::SelMore => self.select_grow(true),
             Cmd::SelLess => self.select_grow(false),
             Cmd::SelMode(i) => self.set_select_mode(match i { 0 => SelectMode::Vertex, 1 => SelectMode::Edge, _ => SelectMode::Face }),

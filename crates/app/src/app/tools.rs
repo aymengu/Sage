@@ -206,6 +206,40 @@ impl Blender {
         self.say(&format!("Edge loop: {n} edges"));
     }
 
+    /// Ctrl Shift L / Edit menu: grow the picked edges into their edge rings (the edges across the
+    /// quads from them), or with `faces` select the face loop those rings run through.
+    pub(crate) fn select_rings(&mut self, faces: bool) {
+        if !self.edit {
+            return self.say("Ring select works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        if self.ed.select.edges.is_empty() {
+            return self.say("Select an edge first (ring select works from edges, in vertex or edge mode)");
+        }
+        let mesh = self.edit_mesh();
+        if faces {
+            let loop_ = self.ed.select.face_loops(&mesh);
+            if loop_.faces.is_empty() {
+                return self.say("No quads to run through");
+            }
+            let n = loop_.faces.len();
+            self.ed.select = loop_;
+            self.ed.mode = SelectMode::Face;
+            self.say(&format!("Face loop: {n} faces"));
+        } else {
+            let ring = self.ed.select.edge_rings(&mesh);
+            if ring.edges.is_empty() {
+                return self.say("No quads to run through");
+            }
+            let n = ring.edges.len();
+            self.ed.select = ring;
+            self.ed.mode = SelectMode::Edge;
+            self.say(&format!("Edge ring: {n} edges"));
+        }
+    }
+
     /// Ctrl L: select everything connected to the current selection.
     pub(crate) fn select_linked(&mut self) {
         if !self.edit {
