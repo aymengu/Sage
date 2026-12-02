@@ -38,6 +38,34 @@ impl BevelPoints<'_> {
         id
     }
 
+    /// The `segments + 1` points from `a` to `b` (both existing) for the bevel at original vertex `at`:
+    /// evenly spaced on the straight chamfer, or on a circular arc bulging toward `at` when `round`.
+    /// The points between the ends are new vertices (also recorded in `created`).
+    fn profile(&mut self, a: usize, b: usize, at: usize, segments: usize, round: bool) -> Vec<usize> {
+        let (pa, pb, c) = (self.pos[a], self.pos[b], self.src[at]);
+        let (ua, ub) = (sub(pa, c), sub(pb, c));
+        let cos = (dot(ua, ub) / (len(ua) * len(ub)).max(1e-12)).clamp(-1.0, 1.0);
+        let w = ((1.0 - cos) * 0.5).sqrt(); // weight of a rational quadratic Bezier that is a circle arc
+        let mut ids = vec![a];
+        for i in 1..segments {
+            let t = i as f32 / segments as f32;
+            let p = if round {
+                let (u, m) = ((1.0 - t) * (1.0 - t), 2.0 * w * t * (1.0 - t));
+                let d = u + m + t * t;
+                let mix = |k: usize| (u * pa[k] + m * c[k] + t * t * pb[k]) / d;
+                [mix(0), mix(1), mix(2)]
+            } else {
+                lerp(pa, pb, t)
+            };
+            self.pos.push(p);
+            let id = self.pos.len() - 1;
+            self.created.push(id);
+            ids.push(id);
+        }
+        ids.push(b);
+        ids
+    }
+
     /// What replaces vertex `v` in the face corner `c` whose neighbours are `p` (before) and `n` (after).
     fn corner(&mut self, v: usize, p: usize, n: usize, c: (usize, usize)) -> Vec<usize> {
         let (sp, sn) = (self.sel_edges.contains(&key(v, p)), self.sel_edges.contains(&key(v, n)));
@@ -61,6 +89,25 @@ impl BevelPoints<'_> {
             (false, false) => vec![self.cut_point(v, p), self.cut_point(v, n)],
         }
     }
+}
+
+/// `face` with the profile points of every bevel strip end it runs along inserted, in walking order.
+fn thread_profiles(profiles: &HashMap<(usize, usize), Vec<usize>>, face: &[usize]) -> Vec<usize> {
+    let n = face.len();
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let (a, b) = (face[k], face[(k + 1) % n]);
+        out.push(a);
+        if let Some(ids) = profiles.get(&key(a, b)) {
+            let mid = &ids[1..ids.len() - 1];
+            if a < b {
+                out.extend(mid);
+            } else {
+                out.extend(mid.iter().rev());
+            }
+        }
+    }
+    out
 }
 
 /// How a face region splits for extrude and inset.
@@ -517,6 +564,15 @@ impl EditMesh {
     /// edges. The selected edges must each have exactly two faces, and every vertex they touch must be
     /// an ordinary closed corner. Returns the vertices that were created.
     pub fn bevel<S: Picked + ?Sized>(&mut self, sel: &S, width: f32) -> Result<Vec<usize>, String> {
+        self.bevel_with(sel, width, 1, false)
+    }
+
+    /// [`bevel`](Self::bevel) with `segments` (1..=32) rows of quads along each edge. With `round` the rows
+    /// follow a circular arc that bulges toward the original edge (Blender's profile 0.5); without it they
+    /// are evenly spaced on the flat chamfer. One segment is exactly the plain chamfer. The vertices created
+    /// (cut points and profile points) are returned.
+    pub fn bevel_with<S: Picked + ?Sized>(&mut self, sel: &S, width: f32, segments: usize, round: bool) -> Result<Vec<usize>, String> {
+        let segments = segments.clamp(1, 32);
         let sel_edges: HashSet<(usize, usize)> = sel.edges_in(self).into_iter().collect();
         if sel_edges.is_empty() {
             return Err("Bevel: select at least one edge".into());
@@ -593,7 +649,9 @@ impl EditMesh {
             }
             faces.push(g);
         }
-        // One strip of quads along every beveled edge.
+        // One strip of quads (`segments` rows) along every beveled edge; `profiles` remembers the points
+        // strictly between the two ends of each strip end, to be threaded into the polygon next to it.
+        let mut profiles: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
         let mut sorted: Vec<_> = sel_edges.iter().copied().collect();
         sorted.sort_unstable();
         for (v, w) in sorted {
@@ -618,7 +676,31 @@ impl EditMesh {
             let (Some(a_v), Some(a_w), Some(b_w), Some(b_v)) = (a_v, a_w, b_w, b_v) else {
                 return Err("Bevel: unsupported edge layout".into());
             };
-            faces.push(vec![a_w, a_v, b_v, b_w]);
+            if segments == 1 || a_v == b_v || a_w == b_w {
+                faces.push(vec![a_w, a_v, b_v, b_w]);
+                continue;
+            }
+            // Two strips can end on the same pair of points (two bevelled edges meeting at a vertex): they share one profile.
+            let mut get = |a: usize, b: usize, at: usize| -> Vec<usize> {
+                let (lo, hi) = (a.min(b), a.max(b));
+                if let Some(ids) = profiles.get(&(lo, hi)) {
+                    return if a == lo { ids.clone() } else { ids.iter().rev().copied().collect() };
+                }
+                let ids = bd.profile(a, b, at, segments, round);
+                profiles.insert((lo, hi), if a == lo { ids.clone() } else { ids.iter().rev().copied().collect() });
+                ids
+            };
+            let pv = get(a_v, b_v, v);
+            let pw = get(a_w, b_w, w);
+            for i in 0..segments {
+                faces.push(vec![pw[i], pv[i], pv[i + 1], pw[i + 1]]);
+            }
+        }
+        // The faces next to a strip end carry its profile points too (else the mesh would have T-junctions).
+        if !profiles.is_empty() {
+            for f in faces.iter_mut().take(self.faces.len()) {
+                *f = thread_profiles(&profiles, f);
+            }
         }
         // A face closing the hole left at each vertex where three or more new points meet.
         let mut vs: Vec<usize> = beveled.iter().copied().collect();
@@ -636,6 +718,7 @@ impl EditMesh {
                 s.pop();
             }
             if s.len() >= 3 {
+                s = thread_profiles(&profiles, &s);
                 s.reverse();
                 faces.push(s);
             }
@@ -955,6 +1038,54 @@ mod tests {
     }
 
     #[test]
+    fn bevel_segments_make_rows_and_stay_closed_for_every_cube_selection() {
+        for (sel, name) in [(vec![0, 4], "one edge"), (vec![0, 1, 4], "two edges at a vertex"), (vec![4, 5, 6, 7], "a face outline"), (vec![0, 1, 2, 3, 4, 5, 6, 7], "everything")] {
+            for (segs, round) in [(2usize, false), (3, true), (6, true)] {
+                let mut m = cube();
+                let n = if name == "everything" { vec![true; 8] } else { flags(8, &sel) };
+                m.bevel_with(&n, 0.25, segs, round).unwrap_or_else(|e| panic!("{name} {segs}: {e}"));
+                assert_sound(&m, &format!("{name} x{segs} round={round}"));
+            }
+        }
+    }
+
+    #[test]
+    fn one_segment_is_the_plain_chamfer_and_more_segments_add_exactly_the_rows() {
+        let plain = {
+            let mut m = cube();
+            m.bevel(&flags(8, &[0, 4]), 0.3).unwrap();
+            m
+        };
+        let mut one = cube();
+        one.bevel_with(&flags(8, &[0, 4]), 0.3, 1, true).unwrap();
+        assert_eq!(one, plain);
+        let mut four = cube();
+        let new = four.bevel_with(&flags(8, &[0, 4]), 0.3, 4, false).unwrap();
+        // 3 extra rows of points at each of the 2 ends, 3 extra quads in the strip, the 2 end caps gain 3 points each.
+        assert_eq!(four.pos.len(), plain.pos.len() + 6);
+        assert_eq!(four.faces.len(), plain.faces.len() + 3);
+        assert_eq!(new.len(), 4 + 6);
+    }
+
+    #[test]
+    fn a_round_profile_bulges_toward_the_original_edge_and_a_flat_one_does_not() {
+        let mut flat = cube();
+        let mut round = cube();
+        let a = flat.bevel_with(&flags(8, &[0, 4]), 0.4, 4, false).unwrap();
+        let b = round.bevel_with(&flags(8, &[0, 4]), 0.4, 4, true).unwrap();
+        // The original edge's mid point is the sharp corner line; measure the new points' distance to the cube corner line.
+        let corner = |m: &EditMesh, ids: &[usize]| {
+            let c = m.pos[0];
+            let _ = c;
+            ids.iter().map(|i| m.pos[*i]).fold(f32::MAX, |best, p| {
+                let d = len(sub(p, [-1.0, -1.0, p[2]]));
+                best.min(d)
+            })
+        };
+        assert!(corner(&round, &b) < corner(&flat, &a) - 1e-3, "{} vs {}", corner(&round, &b), corner(&flat, &a));
+    }
+
+    #[test]
     fn bevel_keeps_creases_on_edges_that_survive() {
         let mut m = cube();
         m.creases.insert((1, 5), 1.0); // a vertical edge that is not bevelled
@@ -988,7 +1119,7 @@ mod tests {
             for op in 0..4 {
                 let mut m = base.clone();
                 let r = match op {
-                    0 => m.bevel(&sel, 0.02 + rnd() * 0.3),
+                    0 => m.bevel_with(&sel, 0.02 + rnd() * 0.3, 1 + (rnd() * 5.0) as usize, rnd() < 0.5),
                     1 => m.inset(&sel, rnd() * 0.9),
                     2 => m.loop_cut(&sel, 1 + (rnd() * 3.0) as usize, rnd()),
                     _ => m.extrude(&sel),

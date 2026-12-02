@@ -153,7 +153,8 @@ impl Blender {
             }
             'b' => {
                 let w = (dx.abs() / 250.0 + 0.02) * pre.unit;
-                (work.bevel(&pre.sel, w), format!("Bevel    Width {w:.3}"))
+                let st = if pre.n > 1 { format!("Bevel    Width {w:.3}    {} segments    (wheel / Up / Down to change)", pre.n) } else { format!("Bevel    Width {w:.3}    (wheel / Up / Down: segments)") };
+                (work.bevel_with(&pre.sel, w, pre.n, true), st)
             }
             _ => {
                 let f = if pre.n == 1 { (0.5 + dx / 400.0).clamp(0.02, 0.98) } else { 0.5 };
@@ -178,10 +179,10 @@ impl Blender {
         }
     }
 
-    /// Wheel / Up / Down while a loop cut is running: one more or one fewer cut.
+    /// Wheel / Up / Down while a loop cut (cuts) or a bevel (segments) is running: one more or one fewer.
     pub(crate) fn modal_step(&mut self, delta: i32) {
         let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) else { return };
-        if p.kind == 'l' {
+        if p.kind == 'l' || p.kind == 'b' {
             p.n = (p.n as i32 + delta).clamp(1, 32) as usize;
             self.edit_op_update();
         }
