@@ -102,6 +102,8 @@ pub(crate) struct Blender {
     last_tick: Instant,
     cursor: V3,
     modal: Option<Modal>,
+    /// Outliner rename in progress (F2): slot and the text typed so far. Enter = one `SetName` step, Esc = nothing.
+    pub(crate) rename: Option<(usize, String)>,
     saved: Option<Saved>,
     edit: bool,
     /// The document: today it holds the editable object as one mesh object (more in What next 0b).
@@ -156,6 +158,7 @@ impl Blender {
             last_tick: Instant::now(),
             cursor: [0.0; 3],
             modal: None,
+            rename: None,
             saved: None,
             edit: false,
             ed,

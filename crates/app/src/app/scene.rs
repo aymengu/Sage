@@ -43,6 +43,15 @@ impl Blender {
         self.proj.doc().object(self.objs[i]).map_or_else(|| NAMES[i].to_string(), |o| o.name.clone())
     }
 
+    /// Give slot `i` a new name as ONE undo step (`SetName`). An empty or unchanged name is not a step.
+    pub(crate) fn rename_slot(&mut self, i: usize, name: String) {
+        if name.is_empty() || !self.exists(i) || self.obj_name(i) == name {
+            return;
+        }
+        let id = self.objs[i];
+        self.exec_step("Rename", Box::new(forge_core::ops::SetName { id, name }));
+    }
+
     /// Where the scene camera is: its position, or the default one when the camera was deleted (so the
     /// camera view and the render preview keep a sane eye).
     pub(crate) fn cam_pos(&self) -> V3 {

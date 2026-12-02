@@ -201,7 +201,11 @@ impl Blender {
                 _ => d.ring(ic, 3.0, 1.2, oc),
             }
             let col = if self.is_hidden(i) { c(0x6a6a6a) } else if self.sel == Some(i) { c(0xe8a04c) } else { c(0xd6d6d6) };
-            d.text(x + 38.0, yy, &self.obj_name(i), 10.5, col, 0);
+            let label = match &self.rename {
+                Some((s, buf)) if *s == i => format!("{buf}|"),
+                _ => self.obj_name(i),
+            };
+            d.text(x + 38.0, yy, &label, 10.5, col, 0);
             let ex = x + w - 22.0;
             let ec = if self.is_hidden(i) { c(0x5a5a5a) } else { c(0xd0d0d0) };
             d.ring([ex, yy], 3.2, 1.0, ec);
