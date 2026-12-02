@@ -14,6 +14,7 @@ pub mod ops;
 pub mod pick;
 pub mod project;
 pub mod scene_cache;
+pub mod scene_query;
 pub mod timeline;
 
 pub use animation::Animation;
@@ -26,4 +27,5 @@ pub use ops::{Op, OpError};
 pub use pick::{Pick, pick_object};
 pub use project::Project;
 pub use scene_cache::SceneCache;
+pub use scene_query::{objects_in_rect, scene_bounds};
 pub use timeline::{Moved, Timeline};
