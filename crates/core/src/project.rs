@@ -1,4 +1,4 @@
-use crate::document::{CameraData, Document, LightData, Object, ObjectKind, Transform};
+use crate::document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
 use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetMesh, SetSelection};
 use forge_geometry::{EditMesh, Mesh};
@@ -38,6 +38,28 @@ impl Project {
 
     pub fn from_document(doc: Document) -> Self {
         Self { doc, undo: vec![], redo: vec![], group: None, revision: 0 }
+    }
+
+    /// Writes the document to `path` as JSON. The file appears whole or not at all: it is written to
+    /// `<path>.tmp` first and renamed over `path`, so a crash mid-write cannot damage an older save.
+    /// History is not saved (a loaded project starts with an empty undo stack).
+    pub fn save_file(&self, path: &std::path::Path) -> Result<(), LoadError> {
+        let io = |e: std::io::Error| LoadError::Io(e.to_string());
+        let json = self.doc.to_json().map_err(|e| LoadError::Json(e.to_string()))?;
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
+        std::fs::write(&tmp, json).map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            io(e)
+        })
+    }
+
+    /// Reads and checks a project file (`Document::load_json`). An error means nothing was loaded.
+    pub fn open_file(path: &std::path::Path) -> Result<Self, LoadError> {
+        let text = std::fs::read_to_string(path).map_err(|e| LoadError::Io(e.to_string()))?;
+        Ok(Self::from_document(Document::load_json(&text)?))
     }
 
     /// Camera + Cube + Light, mirroring the old hardcoded scene (`reset_scene`).
