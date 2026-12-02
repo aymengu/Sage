@@ -15,6 +15,9 @@ pub enum OpError {
     HasChildren(ObjectId),
     /// Making this the parent would put the object under itself (directly or through its children).
     WouldCycle(ObjectId),
+    /// Reparenting while keeping the world position would need a skew (a rotated child under a
+    /// non-uniformly scaled parent), which a translation / rotation / scale transform cannot hold.
+    CannotKeepWorld(ObjectId),
     /// The object exists but is not a mesh (a camera, a light, an empty).
     NotAMesh(ObjectId),
     /// A modeling tool declined the edit (nothing selected, an edge it cannot bevel, ...).
@@ -32,6 +35,7 @@ impl fmt::Display for OpError {
             Self::DuplicateMesh(i) => write!(f, "mesh {} already exists", i.0),
             Self::HasChildren(i) => write!(f, "object {} still has children", i.0),
             Self::WouldCycle(i) => write!(f, "object {} cannot be its own ancestor", i.0),
+            Self::CannotKeepWorld(i) => write!(f, "object {} cannot keep its place under that parent (it would need a skew)", i.0),
             Self::NotAMesh(i) => write!(f, "object {} is not a mesh", i.0),
             Self::EditRefused(why) => write!(f, "{why}"),
             Self::InvalidMesh(e) => write!(f, "the edit made an invalid mesh: {e}"),

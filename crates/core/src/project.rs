@@ -1,6 +1,6 @@
 use crate::document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
-use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetMesh, SetSelection};
+use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetMesh, SetParent, SetSelection, SetTransform};
 use forge_geometry::{EditMesh, Mesh};
 use forge_geometry::glam::Vec3;
 use std::sync::Arc;
@@ -252,6 +252,34 @@ impl Project {
             self.execute(label, SetMesh { id, mesh: Arc::new(mesh) })?;
         }
         Ok(out)
+    }
+
+    /// Put `id` under `parent` (`None` = top level) **without moving it in the world**, as one undo
+    /// step: a `SetParent` plus a `SetTransform` that compensates for the new parent's matrix (Blender's
+    /// default; the bare `SetParent` op keeps the LOCAL transform instead). The base transforms are used,
+    /// not an animated pose, and the object's position keys are left alone (see the README's known gaps).
+    /// Refused with nothing changed when the move would be a cycle / a missing object (as `SetParent`) or
+    /// when the new local matrix has a skew (`CannotKeepWorld`).
+    pub fn reparent_keeping_world(&mut self, id: ObjectId, parent: Option<ObjectId>) -> Result<(), OpError> {
+        let world = self.doc.world_matrix(id).ok_or(OpError::MissingObject(id))?;
+        let parent_world = match parent {
+            Some(p) => self.doc.world_matrix(p).ok_or(OpError::MissingObject(p))?,
+            None => forge_geometry::glam::Mat4::IDENTITY,
+        };
+        if parent_world.determinant().abs() < 1e-12 {
+            return Err(OpError::CannotKeepWorld(id)); // a parent scaled to nothing cannot be undone
+        }
+        let local = parent_world.inverse() * world;
+        let (scale, rotation, translation) = local.to_scale_rotation_translation();
+        let t = Transform { translation, rotation, scale };
+        // A skewed matrix does not survive being split into scale / rotation / translation: check by rebuilding it.
+        if !local.abs_diff_eq(t.matrix(), 1e-3 * (1.0 + local.to_cols_array().iter().fold(0.0f32, |a, v| a.max(v.abs())))) {
+            return Err(OpError::CannotKeepWorld(id));
+        }
+        self.execute(
+            "Reparent",
+            Batch::new(vec![Box::new(SetParent { id, parent }), Box::new(SetTransform { id, transform: t })]),
+        )
     }
 
     /// Delete the selected objects as one undo step (all-or-nothing).
