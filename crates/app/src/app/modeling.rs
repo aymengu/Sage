@@ -129,7 +129,7 @@ impl Blender {
             ax: -1,
             start: self.mouse,
             i: 1,
-            pos: self.obj_pos(SLOT_CUBE),
+            pos: self.obj_pos(self.mesh_slot),
             rot: self.cube_rot(),
             scl: self.cube_scl(),
             cv: self.ed.mesh.pos.clone(),

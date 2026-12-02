@@ -339,11 +339,11 @@ impl Blender {
         // Transform, app state and mesh are ONE undo step (`commit_joined` below).
         self.tl.begin(&mut self.proj, "Import model", before);
         // The cube may have been deleted: it gets a new object first (same step).
-        self.live_add(SLOT_CUBE);
-        self.live_xf(SLOT_CUBE, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
+        self.live_add(self.mesh_slot);
+        self.live_xf(self.mesh_slot, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
         // Importing into the Test world makes it an ordinary mesh again.
-        self.live_role(SLOT_CUBE, ObjectRole::Normal);
+        self.live_role(self.mesh_slot, ObjectRole::Normal);
         self.sel = Some(1);
         self.edit = false;
         self.modal = None;
@@ -424,7 +424,7 @@ impl Blender {
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
         self.gpu.settling = false;
-        let cube_vis = self.visible(SLOT_CUBE);
+        let cube_vis = self.visible(self.mesh_slot);
         if !self.gpu.on || self.view.shading == 0 || (!cube_vis && !self.gpu.has_import()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
@@ -666,7 +666,7 @@ impl Blender {
 impl Blender {
     /// Polygon counts for the viewport stats, written short (`1.5 million`, `3 trillion`).
     pub(crate) fn polygon_stats(&self) -> String {
-        let cage = if self.visible(SLOT_CUBE) { self.ed.mesh.faces.len() } else { 0 };
+        let cage = if self.visible(self.mesh_slot) { self.ed.mesh.faces.len() } else { 0 };
         let imported = self.gpu.imported.as_ref().map(|i| i.mesh.face_count()).unwrap_or(0);
         let mut t = format!("Polygons  {}", short_count((cage + imported) as f64));
         if self.gpu.patch_on {

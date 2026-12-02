@@ -5,11 +5,11 @@ use crate::prelude::*;
 impl Blender {
     pub(crate) fn switch_tab(&mut self, i: usize) {
         self.tab = i;
-        self.sculpt = i == 2 && self.visible(SLOT_CUBE);
+        self.sculpt = i == 2 && self.visible(self.mesh_slot);
         if self.sculpt {
             self.edit = false;
         }
-        if i == 1 && self.sel == Some(SLOT_CUBE) && self.visible(SLOT_CUBE) {
+        if i == 1 && self.sel == Some(self.mesh_slot) && self.visible(self.mesh_slot) {
             self.edit = true;
             self.sculpt = false;
         } else if i != 1 {
@@ -20,7 +20,7 @@ impl Blender {
     }
 
     pub(crate) fn set_mode(&mut self, m: u8) {
-        if m != 0 && (self.sel != Some(SLOT_CUBE) || !self.exists(SLOT_CUBE)) {
+        if m != 0 && (self.sel != Some(self.mesh_slot) || !self.exists(self.mesh_slot)) {
             self.say("Select the Cube first");
             return;
         }
@@ -58,11 +58,11 @@ impl Blender {
                 self.say("Location cleared");
             }
             1 if s == 1 => {
-                self.exec_step("Clear Rotation", self.xf_op(SLOT_CUBE, None, Some([0.0; 3]), None));
+                self.exec_step("Clear Rotation", self.xf_op(self.mesh_slot, None, Some([0.0; 3]), None));
                 self.say("Rotation cleared");
             }
             2 if s == 1 => {
-                self.exec_step("Clear Scale", self.xf_op(SLOT_CUBE, None, None, Some([1.0; 3])));
+                self.exec_step("Clear Scale", self.xf_op(self.mesh_slot, None, None, Some([1.0; 3])));
                 self.say("Scale cleared");
             }
             _ => self.say("Only the Cube has rotation and scale"),
@@ -134,7 +134,7 @@ impl Blender {
             Cmd::ModeSculpt => self.set_mode(2),
             Cmd::Del => self.delete_sel(),
             Cmd::ClearLoc => self.clear_xf(0),
-            Cmd::ClearRot => self.clear_xf(SLOT_CUBE),
+            Cmd::ClearRot => self.clear_xf(self.mesh_slot),
             Cmd::ClearScl => self.clear_xf(2),
             Cmd::Snap => {
                 self.snap = !self.snap;

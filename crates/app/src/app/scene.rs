@@ -65,12 +65,12 @@ impl Blender {
 
     /// Euler rotation (radians) of the cube; the camera and the light have none yet.
     pub(crate) fn cube_rot(&self) -> V3 {
-        self.proj.doc().object(self.objs[SLOT_CUBE]).map_or([0.0; 3], |o| o.transform.euler_xyz().to_array())
+        self.proj.doc().object(self.objs[self.mesh_slot]).map_or([0.0; 3], |o| o.transform.euler_xyz().to_array())
     }
 
     /// Scale of the cube; the camera and the light have none yet.
     pub(crate) fn cube_scl(&self) -> V3 {
-        self.proj.doc().object(self.objs[SLOT_CUBE]).map_or([1.0; 3], |o| o.transform.scale.to_array())
+        self.proj.doc().object(self.objs[self.mesh_slot]).map_or([1.0; 3], |o| o.transform.scale.to_array())
     }
 
     /// The base (not animated) transform of slot `i`.
@@ -196,7 +196,7 @@ impl Blender {
     /// deleted and added again (and back with undo / redo); the session is cheap to rebuild. When the
     /// slot's object does not exist the session is left alone and reports `exists() == false`.
     pub(crate) fn retarget_edit(&mut self) {
-        let want = self.objs[SLOT_CUBE];
+        let want = self.objs[self.mesh_slot];
         if self.ed.object() != Some(want) {
             if let Ok(ed) = EditSession::open(&self.proj, want) {
                 self.ed = ed;
@@ -422,7 +422,7 @@ impl Blender {
                 self.edit = false;
                 self.modal = None;
                 // Without a cube there is no mesh to commit (the group still closes as one step).
-                if self.exists(SLOT_CUBE) {
+                if self.exists(self.mesh_slot) {
                     self.ed.mesh = s.mesh;
                     self.ed.select = s.select;
                     self.ed.mode = s.mode;
