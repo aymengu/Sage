@@ -111,6 +111,26 @@ impl Blender {
         }
     }
 
+    /// Release of a drag in Edit Mode: select what lies inside the rectangle spanned by `a` and `b` in
+    /// the current select mode (`Selection::box_select`). Shift adds to the selection, otherwise it is
+    /// replaced. Only vertices of faces that face the camera count (all in X-ray), like clicking.
+    pub(crate) fn box_select_edit(&mut self, r: R4, a: [f32; 2], b: [f32; 2], extend: bool) {
+        let pr = self.proj(r);
+        let (vis, _) = self.edit_topo(&pr);
+        let project = |v: usize| -> Option<[f32; 2]> {
+            if !vis.get(v).copied().unwrap_or(false) {
+                return None;
+            }
+            let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
+            pr.ok(q).then(|| pr.s(q))
+        };
+        let mesh = self.edit_mesh();
+        let next = self.ed.select.box_select(&mesh, project, a, b, self.ed.mode, extend);
+        let (v, e, f) = (next.vert_count(), next.edges.len(), next.faces.len());
+        self.ed.select = next;
+        self.say(&format!("Box select: {v} vertices, {e} edges, {f} faces"));
+    }
+
     /// The visible edge under the cursor.
     fn edge_at(&self, pr: &Proj, pt: [f32; 2]) -> Option<(usize, usize)> {
         let (_, edges) = self.edit_topo(pr);
