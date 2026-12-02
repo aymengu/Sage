@@ -9,11 +9,15 @@ struct Entry {
     label: String,
     /// Applying this undoes (or, on the redo stack, redoes) the step.
     inverse: Box<dyn Op>,
+    /// The state ids of the document before and after the step (see `Project::is_dirty`).
+    before: u64,
+    after: u64,
 }
 
 struct Group {
     label: String,
     inverses: Vec<Box<dyn Op>>,
+    before: u64,
 }
 
 /// Document + history. This is the only mutation entry point for the UI.
@@ -24,6 +28,12 @@ pub struct Project {
     group: Option<Group>,
     revision: u64,
     uid: u64,
+    /// Names the exact state of the document: every executed step makes a new one, undo / redo go
+    /// back to the ids the step recorded. Unlike `revision` (which only rises) it returns to an old
+    /// value when undo returns to that state, which is what "unsaved changes" needs.
+    state: u64,
+    next_state: u64,
+    saved: Option<u64>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -40,7 +50,7 @@ impl Project {
     }
 
     pub fn from_document(doc: Document) -> Self {
-        Self { doc, undo: vec![], redo: vec![], group: None, revision: 0, uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        Self { doc, undo: vec![], redo: vec![], group: None, revision: 0, state: 0, next_state: 1, saved: Some(0), uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 
     /// Writes the document to `path` as JSON. The file appears whole or not at all: it is written to
@@ -57,6 +67,13 @@ impl Project {
             let _ = std::fs::remove_file(&tmp);
             io(e)
         })
+    }
+
+    /// `save_file`, then mark the project clean. On an error nothing is marked.
+    pub fn save_as(&mut self, path: &std::path::Path) -> Result<(), LoadError> {
+        self.save_file(path)?;
+        self.mark_saved();
+        Ok(())
     }
 
     /// Reads and checks a project file (`Document::load_json`). An error means nothing was loaded.
@@ -129,9 +146,12 @@ impl Project {
         let inverse = op.apply(&mut self.doc)?;
         self.revision += 1;
         self.redo.clear();
+        let (before, after) = (self.state, self.next_state);
+        self.next_state += 1;
+        self.state = after;
         match &mut self.group {
             Some(g) => g.inverses.push(inverse),
-            None => self.undo.push(Entry { label: label.to_string(), inverse }),
+            None => self.undo.push(Entry { label: label.to_string(), inverse, before, after }),
         }
         Ok(())
     }
@@ -140,14 +160,14 @@ impl Project {
     /// drag (many `SetTransform`s), a sculpt stroke, a multi-object edit.
     pub fn begin_group(&mut self, label: &str) {
         debug_assert!(self.group.is_none(), "groups do not nest");
-        self.group = Some(Group { label: label.to_string(), inverses: vec![] });
+        self.group = Some(Group { label: label.to_string(), inverses: vec![], before: self.state });
     }
 
     pub fn end_group(&mut self) {
         if let Some(mut g) = self.group.take() {
             if !g.inverses.is_empty() {
                 g.inverses.reverse();
-                self.undo.push(Entry { label: g.label, inverse: Box::new(Batch::new(g.inverses)) });
+                self.undo.push(Entry { label: g.label, inverse: Box::new(Batch::new(g.inverses)), before: g.before, after: self.state });
             }
         }
     }
@@ -159,6 +179,7 @@ impl Project {
             for inv in g.inverses {
                 let _ = inv.apply(&mut self.doc);
             }
+            self.state = g.before;
             self.revision += 1;
         }
     }
@@ -176,6 +197,18 @@ impl Project {
     pub fn redo_label(&self) -> Option<&str> {
         self.redo.last().map(|e| e.label.as_str())
     }
+    /// True when the document differs from the last saved (or freshly opened / created) state. Undoing
+    /// back to the saved state makes it clean again; a state that history no longer reaches (after
+    /// `clear_history` or an undo that was dropped) stays dirty.
+    pub fn is_dirty(&self) -> bool {
+        self.saved != Some(self.state)
+    }
+
+    /// Call after the document was written somewhere (`save_as` does it): the current state is clean.
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.state);
+    }
+
     pub fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -186,7 +219,8 @@ impl Project {
         let Some(e) = self.undo.pop() else { return false };
         match e.inverse.apply(&mut self.doc) {
             Ok(redo_op) => {
-                self.redo.push(Entry { label: e.label, inverse: redo_op });
+                self.redo.push(Entry { label: e.label, inverse: redo_op, before: e.before, after: e.after });
+                self.state = e.before;
                 self.revision += 1;
                 true
             }
@@ -199,7 +233,8 @@ impl Project {
         let Some(e) = self.redo.pop() else { return false };
         match e.inverse.apply(&mut self.doc) {
             Ok(undo_op) => {
-                self.undo.push(Entry { label: e.label, inverse: undo_op });
+                self.undo.push(Entry { label: e.label, inverse: undo_op, before: e.before, after: e.after });
+                self.state = e.after;
                 self.revision += 1;
                 true
             }
