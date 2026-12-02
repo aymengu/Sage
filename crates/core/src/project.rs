@@ -306,6 +306,12 @@ impl Project {
     /// Refused with nothing changed when the move would be a cycle / a missing object (as `SetParent`) or
     /// when the new local matrix has a skew (`CannotKeepWorld`).
     pub fn reparent_keeping_world(&mut self, id: ObjectId, parent: Option<ObjectId>) -> Result<(), OpError> {
+        let ops = self.keep_world_ops(id, parent)?;
+        self.execute("Reparent", Batch::new(ops))
+    }
+
+    /// The ops of `reparent_keeping_world`, not yet executed (so `delete_selected` can put them in its own batch).
+    fn keep_world_ops(&self, id: ObjectId, parent: Option<ObjectId>) -> Result<Vec<Box<dyn Op>>, OpError> {
         let world = self.doc.world_matrix(id).ok_or(OpError::MissingObject(id))?;
         let parent_world = match parent {
             Some(p) => self.doc.world_matrix(p).ok_or(OpError::MissingObject(p))?,
@@ -332,7 +338,7 @@ impl Project {
             let to_new = parent_world.inverse() * old_parent_world;
             ops.push(Box::new(SetAnimation { id, animation: Some(anim.map_positions(|v| to_new.transform_point3(v))) }));
         }
-        self.execute("Reparent", Batch::new(ops))
+        Ok(ops)
     }
 
     /// Duplicate an object as one undo step (Shift+D). The copy gets a unique name (`Cube.001`), the
@@ -501,12 +507,46 @@ impl Project {
     }
 
     /// Delete the selected objects as one undo step (all-or-nothing).
+    ///
+    /// Parents and children may be selected in any order: the deepest go first, so a selected parent
+    /// and its selected child never block each other. A child that is NOT selected survives its deleted
+    /// parent: it moves up to the nearest surviving ancestor (or to the top level) **without moving in
+    /// the world**, as in Blender (same rules as `reparent_keeping_world`, including its keys and its
+    /// refusal: a skew that cannot be kept refuses the whole delete with nothing changed). Selected ids
+    /// that no longer exist are ignored; an empty selection is no step.
     pub fn delete_selected(&mut self) -> Result<(), OpError> {
-        let ids = self.doc.selection().to_vec();
-        if ids.is_empty() {
+        let mut doomed: Vec<ObjectId> = Vec::new();
+        for id in self.doc.selection().iter().copied() {
+            if self.doc.object(id).is_some() && !doomed.contains(&id) {
+                doomed.push(id);
+            }
+        }
+        if doomed.is_empty() {
             return Ok(());
         }
-        let ops: Vec<Box<dyn Op>> = ids.into_iter().map(|id| Box::new(RemoveObject { id }) as Box<dyn Op>).collect();
+        // Survivors whose parent is going: they move to the nearest surviving ancestor.
+        let mut ops: Vec<Box<dyn Op>> = Vec::new();
+        for (id, obj) in self.doc.objects() {
+            if doomed.contains(&id) {
+                continue;
+            }
+            let Some(mut up) = obj.parent else { continue };
+            if !doomed.contains(&up) {
+                continue;
+            }
+            let new_parent = loop {
+                if !doomed.contains(&up) {
+                    break Some(up);
+                }
+                match self.doc.object(up).and_then(|o| o.parent) {
+                    Some(next) => up = next,
+                    None => break None,
+                }
+            };
+            ops.extend(self.keep_world_ops(id, new_parent)?);
+        }
+        doomed.sort_by_key(|id| std::cmp::Reverse(self.depth_of(*id)));
+        ops.extend(doomed.into_iter().map(|id| Box::new(RemoveObject { id }) as Box<dyn Op>));
         self.execute("Delete", Batch::new(ops))
     }
 }
