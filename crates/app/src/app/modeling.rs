@@ -133,6 +133,27 @@ impl Blender {
         }
     }
 
+    /// Shift M / Edit menu: merge the selected vertices that lie within `MERGE_DISTANCE` of each other
+    /// (Blender's Merge by Distance, default 0.0001) as one undo step; says how many went away.
+    pub(crate) fn merge_by_distance_selected(&mut self) {
+        const MERGE_DISTANCE: f32 = 0.0001;
+        if !self.edit {
+            return self.say("Merge by Distance works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        match m.merge_by_distance(&self.ed.select.verts, MERGE_DISTANCE) {
+            Err(e) => self.say(e),
+            Ok((0, _)) => self.say("Merge by Distance: no vertices within reach"),
+            Ok((n, new)) => {
+                self.ed.checkpoint();
+                self.ed.mode = SelectMode::Vertex;
+                self.put_edit_mesh(m, &new, &BTreeSet::new());
+                self.commit_edit("Merge by Distance", None);
+                self.say(&format!("Removed {n} vertices"));
+            }
+        }
+    }
+
     /// I (inset), Ctrl B (bevel) and Ctrl R (loop cut) in Edit Mode.
     pub(crate) fn edit_op_start(&mut self, kind: char) {
         if !self.edit {
