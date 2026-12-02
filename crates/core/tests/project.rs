@@ -135,3 +135,17 @@ fn revision_tracks_changes() {
     p.undo();
     assert!(p.revision() > r1);
 }
+
+#[test]
+fn default_camera_and_light_are_undoable_and_leave_selection_alone() {
+    let mut p = Project::new();
+    let cam = p.add_default_camera().unwrap();
+    let cube = p.add_mesh_object("Cube", forge_core::geometry::Mesh::cube(1.0)).unwrap();
+    let light = p.add_default_light().unwrap();
+    assert_eq!(p.doc().objects().count(), 3);
+    assert_eq!(p.doc().selection(), &[cube]);
+    assert_ne!(cam, light);
+    p.undo();
+    assert!(p.doc().object(light).is_none());
+    assert!(p.doc().object(cam).is_some());
+}

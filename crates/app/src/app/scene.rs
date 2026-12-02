@@ -7,15 +7,19 @@
 
 use crate::prelude::*;
 
-/// The built-in cube as a one-object project, and the edit session opened on it.
-pub(crate) fn cube_project() -> (Project, EditSession) {
+/// The built-in scene as a document of three objects (camera, cube, light, the order of the app's
+/// fixed slots), and the edit session opened on the cube. Transforms still live in `Blender.pos`
+/// until What next 0b-app step 3; `objs` only names the document objects for the later steps.
+pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
     let cube = EditMesh { pos: CV0.to_vec(), faces: CF.iter().map(|f| f.to_vec()).collect(), creases: BTreeMap::new() };
     let mesh = cube.to_mesh(None).expect("the built-in cube is a valid mesh");
     let mut proj = Project::new();
-    let id: ObjectId = proj.add_mesh_object("Cube", mesh).expect("an empty project accepts the cube");
+    let cam = proj.add_default_camera().expect("an empty project accepts the camera");
+    let cube_id = proj.add_mesh_object("Cube", mesh).expect("the camera does not block the cube");
+    let light = proj.add_default_light().expect("the light is a plain object");
     proj.clear_history();
-    let ed = EditSession::open(&proj, id).expect("the cube is a mesh object");
-    (proj, ed)
+    let ed = EditSession::open(&proj, cube_id).expect("the cube is a mesh object");
+    (proj, ed, [cam, cube_id, light])
 }
 
 impl Blender {
@@ -100,7 +104,7 @@ impl Blender {
         self.ann.clear();
         self.meas.clear();
         self.tl.clear();
-        (self.proj, self.ed) = cube_project();
+        (self.proj, self.ed, self.objs) = cube_project();
         self.sculpt = false;
         self.edit = false;
         self.modal = None;
