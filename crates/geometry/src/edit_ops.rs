@@ -865,6 +865,100 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Collapses the selected vertices (two or more) into one new vertex at their average position
+    /// (Blender's Merge at Center). Faces that lose corners shrink (a quad with two merged corners
+    /// becomes a triangle); faces left with fewer than three corners disappear. Refused, with nothing
+    /// changed, when fewer than two vertices are selected, when a face would touch the merged vertex
+    /// twice (the merge would pinch it), or when a closed mesh would stop being closed. A crease on
+    /// edges that collapse onto one edge keeps the largest value. Returns the merged vertex.
+    pub fn merge_vertices(&mut self, verts: &[bool]) -> Result<Vec<usize>, String> {
+        let chosen: Vec<usize> = (0..self.pos.len()).filter(|v| verts.get(*v).copied().unwrap_or(false)).collect();
+        if chosen.len() < 2 {
+            return Err("Merge: select at least two vertices".into());
+        }
+        let mut c = [0.0f32; 3];
+        for v in &chosen {
+            c = add(c, self.pos[*v]);
+        }
+        let c = mul(c, 1.0 / chosen.len() as f32);
+        let target = chosen[0];
+        let map = |v: usize| if chosen.binary_search(&v).is_ok() { target } else { v };
+        let mut faces: Vec<Vec<usize>> = vec![];
+        for f in &self.faces {
+            let mut g: Vec<usize> = vec![];
+            for v in f {
+                let m = map(*v);
+                if g.last() != Some(&m) {
+                    g.push(m);
+                }
+            }
+            while g.len() > 1 && g.first() == g.last() {
+                g.pop();
+            }
+            if g.len() < 3 {
+                continue;
+            }
+            let uniq: HashSet<_> = g.iter().collect();
+            if uniq.len() != g.len() {
+                return Err("Merge: a face would touch the merged vertex twice".into());
+            }
+            faces.push(g);
+        }
+        let closed = |fs: &[Vec<usize>]| {
+            let mut dir: HashMap<(usize, usize), u32> = HashMap::new();
+            for f in fs {
+                for k in 0..f.len() {
+                    *dir.entry((f[k], f[(k + 1) % f.len()])).or_default() += 1;
+                }
+            }
+            dir.iter().all(|((a, b), n)| *n == 1 && dir.contains_key(&(*b, *a)))
+        };
+        if faces.is_empty() {
+            return Err("Merge: nothing would be left of the mesh".into());
+        }
+        if closed(&self.faces) {
+            if faces.len() < 4 || !closed(&faces) {
+                return Err("Merge: the mesh would tear or fold over itself".into());
+            }
+            // The faces around the merged vertex must still form one fan (else two cones touch at a point).
+            let mut by_prev: HashMap<usize, usize> = HashMap::new(); // prev -> next, per corner at `target`
+            for f in &faces {
+                if let Some(k) = f.iter().position(|v| *v == target) {
+                    by_prev.insert(f[(k + f.len() - 1) % f.len()], f[(k + 1) % f.len()]);
+                }
+            }
+            if let Some(&start) = by_prev.keys().next() {
+                let (mut at, mut n) = (start, 0usize);
+                loop {
+                    // Walking the fan: the corner after (prev -> next) is the one whose prev is this next... via the shared edge.
+                    let Some(&nx) = by_prev.get(&at) else { break };
+                    n += 1;
+                    at = nx;
+                    if at == start || n > by_prev.len() {
+                        break;
+                    }
+                }
+                if n != by_prev.len() || at != start {
+                    return Err("Merge: the faces around the merged vertex would no longer form one fan".into());
+                }
+            }
+        }
+        let mut creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for ((a, b), cr) in &self.creases {
+            let (a2, b2) = (map(*a), map(*b));
+            if a2 != b2 {
+                let e = creases.entry(key(a2, b2)).or_insert(*cr);
+                *e = e.max(*cr);
+            }
+        }
+        let mut pos = self.pos.clone();
+        pos[target] = c;
+        let mut out = EditMesh { pos, faces, creases };
+        let sel_new = out.compact(&[target]);
+        *self = out;
+        Ok(sel_new)
+    }
+
     /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
     /// are left out).
     fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
@@ -920,6 +1014,12 @@ mod tests {
 
     /// Closed, consistently oriented, outward-facing, and a sphere topologically.
     fn assert_sound(m: &EditMesh, what: &str) {
+        assert_topology(m, what);
+        assert_outward(m, what);
+    }
+
+    /// Closed, consistently wound, no unused vertices, sphere-like (Euler 2).
+    fn assert_topology(m: &EditMesh, what: &str) {
         let mut dir: HashMap<(usize, usize), u32> = HashMap::new();
         for f in &m.faces {
             assert!(f.len() >= 3, "{what}: degenerate face {f:?}");
@@ -937,6 +1037,10 @@ mod tests {
         assert_eq!(used.len(), m.pos.len(), "{what}: unused vertices left");
         let (v, e, f) = (m.pos.len() as i64, dir.len() as i64 / 2, m.faces.len() as i64);
         assert_eq!(v - e + f, 2, "{what}: Euler characteristic V{v} E{e} F{f}");
+    }
+
+    /// The volume is positive (normals point outwards).
+    fn assert_outward(m: &EditMesh, what: &str) {
         let mut vol = 0.0;
         for fc in &m.faces {
             for k in 1..fc.len() - 1 {
@@ -1319,6 +1423,39 @@ mod tests {
     }
 
     #[test]
+    fn merging_the_two_ends_of_an_edge_collapses_it() {
+        let mut m = cube();
+        let new = m.merge_vertices(&flags(8, &[0, 1])).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (7, 6, 1));
+        assert_eq!(m.faces.iter().filter(|f| f.len() == 3).count(), 2);
+        assert_sound(&m, "collapsed edge");
+        // The merged vertex sits halfway between the two ends.
+        let v = new[0];
+        assert!((m.pos[v][0] - 0.0).abs() < 1e-6 && (m.pos[v][1] + 1.0).abs() < 1e-6 && (m.pos[v][2] + 1.0).abs() < 1e-6, "{:?}", m.pos[v]);
+    }
+
+    #[test]
+    fn merge_refuses_cleanly_when_it_would_pinch_tear_or_leave_nothing() {
+        let before = cube();
+        for sel in [vec![], vec![0], vec![0, 6], vec![0, 2], vec![0, 1, 2, 3, 4, 5, 6, 7]] {
+            let mut m = cube();
+            assert!(m.merge_vertices(&flags(8, &sel)).is_err(), "{sel:?} must be refused");
+            assert_eq!(m, before, "{sel:?}: a refused merge changes nothing");
+        }
+    }
+
+    #[test]
+    fn merge_keeps_the_largest_crease_of_edges_that_fall_together() {
+        let mut m = cube();
+        m.creases.insert((0, 3), 0.4);
+        m.creases.insert((1, 2), 0.8);
+        m.creases.insert((0, 1), 1.0);
+        m.merge_vertices(&flags(8, &[0, 1])).unwrap();
+        assert!(m.creases.values().any(|c| (*c - 0.8).abs() < 1e-6 || (*c - 0.4).abs() < 1e-6), "{:?}", m.creases);
+        assert!(m.creases.values().all(|c| *c < 1.0), "the collapsed edge's crease goes: {:?}", m.creases);
+    }
+
+    #[test]
     fn bevel_keeps_creases_on_edges_that_survive() {
         let mut m = cube();
         m.creases.insert((1, 5), 1.0); // a vertical edge that is not bevelled
@@ -1349,12 +1486,13 @@ mod tests {
         for round in 0..400 {
             let density = 0.15 + rnd() * 0.7;
             let sel: Vec<bool> = (0..n).map(|_| rnd() < density).collect();
-            for op in 0..6 {
+            for op in 0..7 {
                 let mut m = base.clone();
                 let r = match op {
                     0 => m.bevel_with(&sel, 0.02 + rnd() * 0.3, 1 + (rnd() * 5.0) as usize, rnd() < 0.5),
                     4 => m.dissolve_edges(&sel),
                     5 => m.dissolve_vertices(&sel),
+                    6 => m.merge_vertices(&sel),
                     1 => m.inset(&sel, rnd() * 0.9),
                     2 => m.loop_cut(&sel, 1 + (rnd() * 3.0) as usize, rnd()),
                     _ => m.extrude(&sel),
@@ -1369,6 +1507,9 @@ mod tests {
                             if used.len() == m.pos.len() {
                                 assert_sound(&m, "extrude");
                             }
+                        } else if op == 6 {
+                            // Merging can flatten a mesh to zero volume; only its topology has to hold.
+                            assert_topology(&m, &format!("round {round} op {op}"));
                         } else {
                             assert_sound(&m, &format!("round {round} op {op}"));
                         }
