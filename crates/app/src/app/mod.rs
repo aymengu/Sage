@@ -80,6 +80,9 @@ pub(crate) enum Drag {
     Slide(&'static str, f32, f32, u8, f32, f32),
     Num(u8, u8, f32, f32),
     Scrub(f32, f32),
+    /// Edit Mode press in the viewport: where it started and whether Shift was held. A release after
+    /// a click (little movement) is the old click select, after a drag it is a box select.
+    Box([f32; 2], bool),
 }
 pub(crate) struct GAx {
     pub(crate) x: f32,

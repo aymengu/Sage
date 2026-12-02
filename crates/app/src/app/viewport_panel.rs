@@ -68,6 +68,18 @@ impl Blender {
         } else if self.sculpt {
             d.text(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
         }
+        // The rectangle of a box select that is being dragged (a press that has moved a little).
+        if let Some(Drag::Box(a, _)) = self.drag {
+            if self.mv >= 4.0 {
+                let b = self.mouse;
+                let (x0, y0, x1, y1) = (a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]));
+                let col = c(0xe8e8e8);
+                d.line([x0, y0], [x1, y0], 1.0, col);
+                d.line([x1, y0], [x1, y1], 1.0, col);
+                d.line([x1, y1], [x0, y1], 1.0, col);
+                d.line([x0, y1], [x0, y0], 1.0, col);
+            }
+        }
         if let Some(m) = &self.modal {
             let nm = match m.mode { 'g' => "Move", 'r' => "Rotate", 'i' => "Inset", 'b' => "Bevel", 'l' => "Loop Cut", 'e' => "Edge Slide", _ => "Scale" };
             let axs = if m.ax >= 0 { format!("  along {}", ["X", "Y", "Z"][m.ax as usize]) } else { String::new() };

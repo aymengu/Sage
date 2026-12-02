@@ -143,7 +143,7 @@ impl Blender {
                 }
             }
             if self.editing() {
-                self.edit_click(area, p, m.shift);
+                self.drag = Some(Drag::Box(p, m.shift));
             } else if self.sculpt {
                 if self.sculpt_ok() {
                     self.ed.checkpoint();
@@ -241,7 +241,7 @@ impl Blender {
                 self.num_set(kind, ax as usize, v0 + (p[0] - x0) * speed);
             }
             Some(Drag::Scrub(tr, ppf)) => self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32),
-            None => {}
+            Some(Drag::Box(..)) | None => {}
         }
     }
 
@@ -254,6 +254,17 @@ impl Blender {
     }
 
     pub(crate) fn on_up(&mut self, _e: &MouseUpEvent) {
+        if let Some(Drag::Box(start, shift)) = self.drag {
+            self.drag = None;
+            if let Some(area) = self.vp {
+                if self.mv < 4.0 {
+                    self.edit_click(area, start, shift);
+                } else {
+                    self.box_select_edit(area, start, self.mouse, shift);
+                }
+            }
+            return;
+        }
         if let Some(Drag::Giz) = self.drag {
             if self.mv < 4.0 {
                 if let Some(d) = self.gz_axis.take() {
