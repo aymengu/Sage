@@ -36,12 +36,13 @@ impl Blender {
             Act::Cmd(cmd) => self.exec(cmd, cx),
             Act::Tab(i) => self.switch_tab(i),
             Act::Sel(i) => {
+                self.set_visible("Show", [0, 1, 2].map(|k| (k == i).then_some(true)));
                 self.sel = Some(i);
-                self.hidden[i] = false;
             }
             Act::Eye(i) => {
-                self.hidden[i] = !self.hidden[i];
-                if self.hidden[i] && self.sel == Some(i) {
+                let hide = !self.is_hidden(i);
+                self.set_visible(if hide { "Hide" } else { "Show" }, [0, 1, 2].map(|k| (k == i).then_some(!hide)));
+                if hide && self.sel == Some(i) {
                     self.sel = None;
                 }
             }
@@ -162,10 +163,9 @@ impl Blender {
             } else if self.tool == 8 {
                 if let Some(q) = self.unproject(area, p) {
                     if self.deleted[1] {
-                        let op = self.xf_op(1, Some([q[0], q[1], 0.0]), None, None);
+                        let op: Box<dyn Op> = Box::new(Batch::new(vec![Box::new(SetVisible { id: self.objs[1], visible: true }), self.xf_op(1, Some([q[0], q[1], 0.0]), None, None)]));
                         let before = self.snapshot();
                         self.deleted[1] = false;
-                        self.hidden[1] = false;
                         self.sel = Some(1);
                         if let Err(e) = self.tl.execute(&mut self.proj, "Add Cube", op, Some(before)) {
                             self.say(format!("Add Cube: {e}"));
@@ -394,7 +394,7 @@ impl Blender {
             "a" if m.alt && !self.edit && !rep => self.sel = None,
             "h" if !rep => {
                 if m.alt {
-                    self.hidden = [false; 3];
+                    self.set_visible("Unhide All", [Some(true); 3]);
                 } else if m.shift {
                     self.exec(Cmd::HideUns, cx);
                 } else {

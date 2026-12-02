@@ -65,6 +65,34 @@ impl Blender {
         Box::new(SetTransform { id: self.objs[i], transform: t })
     }
 
+    /// Is slot `i` hidden (the document's `visible` flag is off)?
+    pub(crate) fn is_hidden(&self, i: usize) -> bool {
+        !self.proj.doc().object(self.objs[i]).is_none_or(|o| o.visible)
+    }
+
+    /// Show / hide slots as ONE undo step; `want[i]` is `Some(visible)` for the slots to change.
+    /// Slots that already are as wanted are skipped; no change, no step. Call it BEFORE changing the
+    /// selection in the same action, so the step records the state from before.
+    pub(crate) fn set_visible(&mut self, label: &str, want: [Option<bool>; 3]) {
+        let ops: Vec<Box<dyn Op>> = (0..3)
+            .filter_map(|i| {
+                let v = want[i]?;
+                (self.is_hidden(i) == v).then(|| Box::new(SetVisible { id: self.objs[i], visible: v }) as Box<dyn Op>)
+            })
+            .collect();
+        if !ops.is_empty() {
+            self.exec_step(label, Box::new(Batch::new(ops)));
+        }
+    }
+
+    /// Make slot `i` visible inside the open group (`Timeline::begin`).
+    pub(crate) fn live_show(&mut self, i: usize) {
+        let op = Box::new(SetVisible { id: self.objs[i], visible: true });
+        if let Err(e) = self.tl.live(&mut self.proj, op) {
+            self.say(format!("Show: {e}"));
+        }
+    }
+
     /// Start an undoable object change whose ops follow often (a drag): see `Timeline::begin`.
     pub(crate) fn begin_xf(&mut self, label: &str) {
         let before = self.snapshot();
@@ -93,7 +121,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { hidden: self.hidden, deleted: self.deleted, sel: self.sel, world: self.world }
+        Snap { deleted: self.deleted, sel: self.sel, world: self.world }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -103,7 +131,6 @@ impl Blender {
                 self.view = v;
             }
         }
-        self.hidden = s.hidden;
         self.deleted = s.deleted;
         self.sel = s.sel;
         self.world = s.world;
@@ -170,7 +197,6 @@ impl Blender {
         self.modal = None;
         self.world = false;
         self.sel = Some(1);
-        self.hidden = [false; 3];
         self.deleted = [false; 3];
         self.cursor = [0.0; 3];
         self.view = View::new();
