@@ -157,6 +157,8 @@ impl Blender {
             Cmd::TestWorld => self.load_test_world(),
             Cmd::SelLoop => self.select_loops(),
             Cmd::SelLinked => self.select_linked(),
+            Cmd::SelMore => self.select_grow(true),
+            Cmd::SelLess => self.select_grow(false),
             Cmd::SelMode(i) => self.set_select_mode(match i { 0 => SelectMode::Vertex, 1 => SelectMode::Edge, _ => SelectMode::Face }),
         }
     }

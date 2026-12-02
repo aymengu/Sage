@@ -380,6 +380,8 @@ impl Blender {
                 "r" if !rep && over_vp && self.edit => self.edit_op_start('l'),
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
+                "+" | "=" | "add" if !rep && over_vp && self.edit => self.select_grow(true),
+                "-" | "subtract" | "minus" if !rep && over_vp && self.edit => self.select_grow(false),
                 "pagedown" => self.switch_tab((self.tab + 1) % 5),
                 "pageup" => self.switch_tab((self.tab + 4) % 5),
                 _ => {}

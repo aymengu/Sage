@@ -139,6 +139,54 @@ impl Selection {
         Self::from_edges(m, &out)
     }
 
+    /// Vertex neighbours through face edges (cyclic, each pair once is enough here).
+    fn neighbour_pairs(m: &EditMesh) -> Vec<(usize, usize)> {
+        let n = m.pos.len();
+        let mut out = Vec::new();
+        for f in m.faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|v| *v < n)) {
+            for k in 0..f.len() {
+                out.push((f[k], f[(k + 1) % f.len()]));
+            }
+        }
+        out
+    }
+
+    /// Select more: every vertex that shares an edge with a selected vertex joins (Blender's
+    /// Ctrl Numpad+). Worked out on vertices, so in edge / face mode the result is the complete
+    /// edges / faces that grown vertex set contains. A vertex with no edge (loose) grows nothing.
+    pub fn select_more(&self, m: &EditMesh) -> Self {
+        let n = m.pos.len();
+        let mut verts: Vec<bool> = (0..n).map(|v| self.verts.get(v).copied().unwrap_or(false)).collect();
+        for (a, b) in Self::neighbour_pairs(m) {
+            if self.verts.get(a).copied().unwrap_or(false) {
+                verts[b] = true;
+            }
+            if self.verts.get(b).copied().unwrap_or(false) {
+                verts[a] = true;
+            }
+        }
+        Self::from_verts(m, verts)
+    }
+
+    /// Select less (Ctrl Numpad-): a selected vertex stays only if every vertex it shares an edge
+    /// with is selected too, so the selection loses its outer ring. The exact inverse of
+    /// `select_more` only for selections that were grown by it. A loose vertex has no edge to lose
+    /// and stays.
+    pub fn select_less(&self, m: &EditMesh) -> Self {
+        let n = m.pos.len();
+        let mut verts: Vec<bool> = (0..n).map(|v| self.verts.get(v).copied().unwrap_or(false)).collect();
+        for (a, b) in Self::neighbour_pairs(m) {
+            let (sa, sb) = (self.verts.get(a).copied().unwrap_or(false), self.verts.get(b).copied().unwrap_or(false));
+            if sa && !sb {
+                verts[a] = false;
+            }
+            if sb && !sa {
+                verts[b] = false;
+            }
+        }
+        Self::from_verts(m, verts)
+    }
+
     /// Select linked: everything connected, through shared vertices, to anything selected. Faces
     /// that only touch at a corner are connected (that is what one object piece is). The result is
     /// the whole pieces in vertex mode terms, so it is the same in edge and face mode.
@@ -458,5 +506,45 @@ mod tests {
         assert_eq!(counts(&s), (1, 0, 0));
         let c = Selection::none(9).toggle_vert(&m, 0).select_linked(&m);
         assert_eq!(counts(&c), (8, 12, 6));
+    }
+
+    #[test]
+    fn select_more_grows_one_ring_and_less_takes_it_back() {
+        let m = grid();
+        let n = m.pos.len();
+        // Find the grid's vertex count per side from the mesh itself.
+        let centre = (0..n).max_by_key(|v| m.faces.iter().filter(|f| f.contains(v)).count()).unwrap();
+        let one = Selection::none(n).toggle_vert(&m, centre);
+        let more = one.select_more(&m);
+        let ring = (0..n).filter(|v| more.verts[*v]).count();
+        assert!(ring > 1 && ring <= 9, "centre plus its neighbours: {ring}");
+        assert!(more.verts[centre]);
+        let again = more.select_more(&m);
+        assert!((0..n).filter(|v| again.verts[*v]).count() > ring, "grows again");
+        assert_eq!(more.select_less(&m).verts, one.verts, "less undoes a grow on an interior vertex");
+        assert_eq!(one.select_less(&m).verts.iter().filter(|b| **b).count(), 0, "a lone vertex has an unselected neighbour");
+    }
+
+    #[test]
+    fn select_more_on_a_cube_takes_the_three_neighbours_and_everything_after_that() {
+        let m = cube();
+        let one = Selection::none(8).toggle_vert(&m, 0);
+        let more = one.select_more(&m);
+        assert_eq!(more.verts.iter().filter(|b| **b).count(), 4, "itself and three edge neighbours");
+        assert_eq!(more.select_more(&m).verts.iter().filter(|b| **b).count(), 7, "all but the far corner");
+        assert_eq!(more.select_more(&m).select_more(&m).verts.iter().filter(|b| **b).count(), 8);
+        let all = Selection::none(8).toggle_vert(&m, 0).select_linked(&m);
+        assert_eq!(all.select_less(&m).verts.iter().filter(|b| **b).count(), 8, "a closed whole has no outer ring");
+    }
+
+    #[test]
+    fn select_more_and_less_leave_empty_and_loose_alone() {
+        let mut m = cube();
+        m.pos.push([9., 9., 9.]);
+        assert_eq!(counts(&Selection::none(9).select_more(&m)), (0, 0, 0));
+        assert_eq!(counts(&Selection::none(9).select_less(&m)), (0, 0, 0));
+        let loose = Selection::none(9).toggle_vert(&m, 8);
+        assert_eq!(counts(&loose.select_more(&m)), (1, 0, 0));
+        assert_eq!(counts(&loose.select_less(&m)), (1, 0, 0));
     }
 }
