@@ -22,7 +22,7 @@ impl Blender {
                 }
             }
         }
-        if self.visible(2) && !self.view.cam && !self.world {
+        if self.visible(2) && !self.view.cam && !self.world() {
             let q = pr.q(self.obj_pos(2));
             if pr.ok(q) {
                 let s = pr.s(q);
@@ -32,7 +32,7 @@ impl Blender {
                 }
             }
         }
-        if self.visible(0) && !self.view.cam && !self.world {
+        if self.visible(0) && !self.view.cam && !self.world() {
             let (y, pi, _) = self.cam_orient();
             let cb = basis(y, pi);
             let k = |a: f32, b: f32, z: f32| [0, 1, 2].map(|i| self.obj_pos(0)[i] + cb.r[i] * a + cb.u[i] * b + cb.f[i] * z);

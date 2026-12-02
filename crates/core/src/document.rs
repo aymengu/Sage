@@ -82,6 +82,15 @@ pub enum ObjectKind {
     // later: Curves(CurvesId), Armature, Volume, ...
 }
 
+/// What an object stands for beyond its kind. Files written before roles existed load as `Normal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObjectRole {
+    #[default]
+    Normal,
+    /// The mesh is the window of the endless Test world (the app walks on it and streams it).
+    EndlessWorld,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub name: String,
@@ -89,11 +98,13 @@ pub struct Object {
     pub transform: Transform,
     pub visible: bool,
     pub parent: Option<ObjectId>,
+    #[serde(default)]
+    pub role: ObjectRole,
 }
 
 impl Object {
     pub fn new(name: impl Into<String>, kind: ObjectKind) -> Self {
-        Self { name: name.into(), kind, transform: Transform::IDENTITY, visible: true, parent: None }
+        Self { name: name.into(), kind, transform: Transform::IDENTITY, visible: true, parent: None, role: ObjectRole::Normal }
     }
 
     /// The camera of the default scene (what `Project::add_default_camera` adds). A plain value, so a

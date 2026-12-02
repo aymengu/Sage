@@ -49,10 +49,10 @@ impl Blender {
             obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_pos(1))[2] }, 1));
         }
         // The Test world hides the camera and light: they are not part of it.
-        if v.overlays && !v.cam && !self.world && self.visible(0) {
+        if v.overlays && !v.cam && !self.world() && self.visible(0) {
             obs.push((pr.q(self.obj_pos(0))[2], 0));
         }
-        if v.overlays && !self.world && self.visible(2) {
+        if v.overlays && !self.world() && self.visible(2) {
             obs.push((pr.q(self.obj_pos(2))[2], 2));
         }
         obs.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -113,7 +113,7 @@ impl Blender {
     pub(crate) fn draw_cube(&self, d: &mut Dl, pr: &Proj) {
         let v = &self.view;
         // The test world's 1500+ cage quads would only cover the surface with black lines.
-        if self.world && v.shading != 0 && !self.editing() {
+        if self.world() && v.shading != 0 && !self.editing() {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
