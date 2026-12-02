@@ -35,7 +35,7 @@ impl Blender {
             d.rect(fr, 0.0, cf(wc[0], wc[1], wc[2]));
             d.clip = Some(fr);
             let (y, pi, dd) = self.cam_orient();
-            let pr = Proj { e: self.obj_pos(0), b: basis(y, pi), fp: fr[2] / 0.72, cx: fr[0] + fr[2] / 2.0, cy: fr[1] + fr[3] / 2.0, ortho: false, dist: dd };
+            let pr = Proj { e: self.cam_pos(), b: basis(y, pi), fp: fr[2] / 0.72, cx: fr[0] + fr[2] / 2.0, cy: fr[1] + fr[3] / 2.0, ortho: false, dist: dd };
             if let Some(poly) = pr.poly(&[[-9., -9., 0.], [9., -9., 0.], [9., 9., 0.], [-9., 9., 0.]]) {
                 d.poly(&poly, c(0x3a3a3a));
             }

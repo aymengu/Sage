@@ -21,12 +21,16 @@ pub(crate) use draw::tool_icon;
 use crate::prelude::*;
 
 // ───────────────────────── app state ─────────────────────────
-/// App state that does not live in the `Project` yet (README, What next 0b-app step 4): visibility,
-/// delete, selection. Object transforms and keyframes are in the `Project` since step 3. The mesh and its edit selection are NOT here: they are the `Project` mesh
-/// and `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
+/// App state that does not live in the `Project` yet (README, What next 0b-app): the object
+/// selection, the world flag and which document object each slot names. Transforms, keyframes,
+/// visibility (step 4a) and existence (step 4b: a deleted slot has no object in the document) are in
+/// the `Project`. The mesh and its edit selection are NOT here: they are the `Project` mesh and
+/// `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
 #[derive(Clone)]
 pub(crate) struct Snap {
-    pub(crate) deleted: [bool; 3],
+    /// The document object of each slot (camera, cube, light). A slot that was deleted and added
+    /// again names a NEW object (ids are never reused), so the ids travel with undo / redo.
+    pub(crate) objs: [ObjectId; 3],
     pub(crate) sel: Option<usize>,
     /// The test world is loaded (see `test_world.rs`).
     pub(crate) world: bool,
@@ -39,7 +43,9 @@ pub(crate) struct Saved {
     pub(crate) mesh: EditMesh,
     pub(crate) select: Selection,
     pub(crate) mode: SelectMode,
-    /// The base transforms and keyframes of the three objects (camera, cube, light).
+    /// Which of the three slots (camera, cube, light) had an object, and their base transforms and
+    /// keyframes. Opening re-adds the missing ones and removes the extra ones.
+    pub(crate) present: [bool; 3],
     pub(crate) xf: [Transform; 3],
     pub(crate) anim: [Option<Animation>; 3],
 }
@@ -88,7 +94,6 @@ pub(crate) struct Blender {
     focus: FocusHandle,
     tab: usize,
     sel: Option<usize>,
-    deleted: [bool; 3],
     view: View,
     tool: usize,
     frame: i32,
@@ -145,7 +150,6 @@ impl Blender {
             focus: cx.focus_handle(),
             tab: 0,
             sel: Some(1),
-            deleted: [false; 3],
             view: View::new(),
             tool: 0,
             frame: 1,
@@ -204,7 +208,7 @@ impl Blender {
     }
 
     pub(crate) fn visible(&self, i: usize) -> bool {
-        !self.is_hidden(i) && !self.deleted[i]
+        self.exists(i) && !self.is_hidden(i)
     }
 
     pub(crate) fn editing(&self) -> bool {

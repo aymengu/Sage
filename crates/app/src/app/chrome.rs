@@ -181,7 +181,7 @@ impl Blender {
         d.rect([x + w - 24.0, y + 4.0, 18.0, 16.0], 3.0, c(0x2b2b2b));
         d.rect([x + 14.0, y + 29.0, 10.0, 8.0], 1.0, c(0xf0d070));
         d.text(x + 30.0, y + 33.0, "Collection", 11.0, c(0xd6d6d6), 0);
-        let rows: Vec<usize> = (0..3).filter(|i| !self.deleted[*i]).collect();
+        let rows: Vec<usize> = (0..3).filter(|i| self.exists(*i)).collect();
         for (k, i) in rows.into_iter().enumerate() {
             let yy = y + 50.0 + 17.0 * k as f32;
             let row = [x + 2.0, yy - 8.0, w - 4.0, 16.0];

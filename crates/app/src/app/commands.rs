@@ -20,7 +20,7 @@ impl Blender {
     }
 
     pub(crate) fn set_mode(&mut self, m: u8) {
-        if m != 0 && (self.sel != Some(1) || self.deleted[1]) {
+        if m != 0 && (self.sel != Some(1) || !self.exists(1)) {
             self.say("Select the Cube first");
             return;
         }
@@ -33,22 +33,17 @@ impl Blender {
 
     pub(crate) fn delete_sel(&mut self) {
         if let Some(s) = self.sel {
-            self.push_undo();
-            self.deleted[s] = true;
-            self.sel = None;
-            self.say(format!("Deleted {}", NAMES[s]));
+            self.delete_slot(s);
         }
     }
 
+    /// Add a new object for slot `i` (a camera or light at its default, the cube at the 3D cursor).
     pub(crate) fn add_obj(&mut self, i: usize) {
-        if self.deleted[i] {
-            let op = Box::new(SetVisible { id: self.objs[i], visible: true });
-            self.exec_step("Add", op);
-            self.deleted[i] = false;
+        if self.exists(i) {
+            self.say(format!("{} is already in the scene", NAMES[i]));
+        } else if !self.add_slots(&format!("Add {}", NAMES[i]), [0, 1, 2].map(|k| k == i), Some(self.cursor)).is_empty() {
             self.sel = Some(i);
             self.say(format!("{} added", NAMES[i]));
-        } else {
-            self.say(format!("{} is already in the scene", NAMES[i]));
         }
     }
 
@@ -109,7 +104,13 @@ impl Blender {
             }
             Cmd::Deselect => self.sel = None,
             Cmd::UnhideAll => self.set_visible("Unhide All", [Some(true); 3]),
-            Cmd::Restore => self.deleted = [false; 3],
+            Cmd::Restore => {
+                if self.add_slots("Restore Deleted", [true; 3], Some(self.cursor)).is_empty() {
+                    self.say("Nothing to restore");
+                } else {
+                    self.say("Restored the deleted objects (new ones: camera and light at their defaults, the cube at the 3D cursor)");
+                }
+            }
             Cmd::Render => {
                 self.switch_tab(4);
                 self.rendered = true;
@@ -140,7 +141,7 @@ impl Blender {
                 self.say(if self.snap { "Snap On" } else { "Snap Off" });
             }
             Cmd::SelObj(i) => {
-                if !self.deleted[i] {
+                if self.exists(i) {
                     self.set_visible("Show", [0, 1, 2].map(|k| (k == i).then_some(true)));
                     self.sel = Some(i);
                 }
@@ -163,7 +164,7 @@ impl Blender {
     // ── keyframes ──
     pub(crate) fn toggle_key(&mut self) {
         match self.sel {
-            Some(i) if !self.deleted[i] => {
+            Some(i) if self.exists(i) => {
                 let id = self.objs[i];
                 let f = self.frame;
                 let has = self.proj.doc().animation(id).is_some_and(|a| a.has_position_key(f));

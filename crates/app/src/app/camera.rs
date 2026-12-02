@@ -10,7 +10,7 @@ impl Blender {
     }
 
     pub(crate) fn cam_orient(&self) -> (f32, f32, f32) {
-        let p = self.obj_pos(0);
+        let p = self.cam_pos();
         let d = dot(p, p).sqrt().max(1e-3);
         (p[0].atan2(-p[1]), (p[2] / d).asin(), d)
     }

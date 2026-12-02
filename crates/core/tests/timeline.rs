@@ -507,3 +507,101 @@ mod joined {
         assert_eq!((p.doc().object(a).unwrap().transform.translation, ed.mesh.pos[0][2]), (Vec3::X, 8.0));
     }
 }
+
+/// Delete and add as document ops (README What next 0b-app step 4b): the app's fixed slots name their
+/// object by id, a deleted slot added again is a NEW object, and the slot's id travels in the app
+/// state (`Snap.objs`) so undo / redo put it back.
+mod delete_and_add {
+    use forge_core::geometry::Mesh;
+    use forge_core::ops::{AddMesh, AddObject, Batch, RemoveObject, SetKey};
+    use forge_core::geometry::glam::Vec3;
+    use forge_core::{EditSession, Object, ObjectId, ObjectKind, Op, Project, Timeline};
+    use std::sync::Arc;
+
+    /// The app state a slot needs: which object the "cube" slot names.
+    type Slot = ObjectId;
+
+    fn add_cube(p: &mut Project) -> (Box<dyn Op>, ObjectId) {
+        let (mid, oid) = (p.new_mesh_id(), p.new_object_id());
+        let op = Batch::new(vec![
+            Box::new(AddMesh { id: mid, mesh: Arc::new(Mesh::cube(1.0)) }),
+            Box::new(AddObject { id: oid, object: Object::new("Cube", ObjectKind::Mesh(mid)) }),
+        ]);
+        (Box::new(op), oid)
+    }
+
+    #[test]
+    fn a_deleted_object_added_again_is_a_new_id_and_undo_redo_walk_both_steps() {
+        let mut p = Project::new();
+        let old = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
+        p.clear_history();
+        let mut ed = EditSession::open(&p, old).unwrap();
+        let mut tl: Timeline<Slot> = Timeline::new(64);
+        let mut slot = old;
+
+        // Delete: the step records the slot as it was.
+        tl.execute(&mut p, "Delete", Box::new(RemoveObject { id: slot }), Some(slot)).unwrap();
+        assert!(p.doc().object(old).is_none());
+        assert!(!ed.exists(&p), "the edit session notices the edited object is gone");
+
+        // Add: a new object, a new id (ids are never reused); the slot follows only after it worked.
+        let (op, new) = add_cube(&mut p);
+        tl.execute(&mut p, "Add", op, Some(slot)).unwrap();
+        slot = new;
+        assert_ne!(new, old);
+        assert!(p.doc().object(new).is_some() && p.doc().object(old).is_none());
+
+        // Undo the add: the new object is gone, the slot is back on the old (deleted) id.
+        let m = tl.undo(&mut p, &mut ed, || slot).unwrap();
+        slot = m.restore.unwrap();
+        assert_eq!(slot, old);
+        assert!(p.doc().object(new).is_none() && p.doc().object(old).is_none());
+
+        // Undo the delete: the OLD id is back, and the session opened on it works again.
+        let m = tl.undo(&mut p, &mut ed, || slot).unwrap();
+        slot = m.restore.unwrap();
+        assert_eq!(slot, old);
+        assert!(p.doc().object(old).is_some());
+        assert!(ed.exists(&p));
+
+        // Redo both: deleted, then the same new id again (the redo replays the recorded ops).
+        let m = tl.redo(&mut p, &mut ed, || slot).unwrap();
+        slot = m.restore.unwrap();
+        assert!(p.doc().object(old).is_none());
+        let m = tl.redo(&mut p, &mut ed, || slot).unwrap();
+        slot = m.restore.unwrap();
+        assert_eq!(slot, new, "redo of the add restores the slot's new id");
+        assert!(p.doc().object(new).is_some());
+    }
+
+    #[test]
+    fn deleting_a_keyed_object_and_adding_a_default_one_keeps_both_histories_exact() {
+        let mut p = Project::new();
+        let cam = p.add_default_camera().unwrap();
+        p.execute("Key", SetKey { id: cam, frame: 5, value: Some(Vec3::new(1.0, 2.0, 3.0)) }).unwrap();
+        p.clear_history();
+        let mut ed = EditSession::detached(forge_core::geometry::EditMesh { pos: vec![], faces: vec![], creases: Default::default() });
+        let mut tl: Timeline<()> = Timeline::new(64);
+
+        tl.execute(&mut p, "Delete", Box::new(RemoveObject { id: cam }), Some(())).unwrap();
+        assert!(p.doc().animation(cam).is_none());
+        let fresh = p.new_object_id();
+        tl.execute(&mut p, "Add", Box::new(AddObject { id: fresh, object: Object::default_camera() }), Some(())).unwrap();
+        assert_ne!(fresh, cam);
+        assert!(p.doc().animation(fresh).is_none(), "a new camera has no keys");
+        assert_eq!(p.doc().object(fresh).unwrap(), &Object::default_camera());
+
+        tl.undo(&mut p, &mut ed, || ()).unwrap();
+        tl.undo(&mut p, &mut ed, || ()).unwrap();
+        assert!(p.doc().animation(cam).unwrap().has_position_key(5), "undo of the delete brings the keys back");
+        assert!(p.doc().object(fresh).is_none());
+    }
+
+    #[test]
+    fn default_camera_and_light_are_what_the_project_adds() {
+        let mut p = Project::new();
+        let (c, l) = (p.add_default_camera().unwrap(), p.add_default_light().unwrap());
+        assert_eq!(p.doc().object(c).unwrap(), &Object::default_camera());
+        assert_eq!(p.doc().object(l).unwrap(), &Object::default_light());
+    }
+}

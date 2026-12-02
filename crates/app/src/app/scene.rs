@@ -1,18 +1,24 @@
-//! Scene state, the single undo timeline and save/load (the object state still goes through `Snap`
-//! until it moves into the `Project`, README What next 0b).
+//! Scene state, the single undo timeline and save/load. Object transforms, keyframes, visibility and
+//! existence (delete / add) are document state; `Snap` keeps the object selection, the world flag and
+//! which document object each slot names (README What next 0b).
 //!
 //! **Undo has one timeline** (`Blender.tl`, `forge_core::Timeline`): a step is app state (`Snap`),
 //! a committed mesh edit in the `Project`, or both. Mesh tools change `ed.mesh` freely and call
-//! `commit_edit` once when they finish; object-level changes call `push_undo` before they change.
+//! `commit_edit` once when they finish; object-level changes are document ops run through `exec_step`
+//! (one step) or `begin_xf` / `live_xf` (one step for a whole drag).
 
 use crate::prelude::*;
 
-/// The built-in scene as a document of three objects (camera, cube, light, the order of the app's
-/// fixed slots), and the edit session opened on the cube. Transforms still live in `Blender.pos`
-/// until What next 0b-app step 3; `objs` only names the document objects for the later steps.
-pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
+/// The built-in cube as a mesh (also what Add puts back after the cube was deleted).
+fn cube_mesh() -> forge_geometry::Mesh {
     let cube = EditMesh { pos: CV0.to_vec(), faces: CF.iter().map(|f| f.to_vec()).collect(), creases: BTreeMap::new() };
-    let mesh = cube.to_mesh(None).expect("the built-in cube is a valid mesh");
+    cube.to_mesh(None).expect("the built-in cube is a valid mesh")
+}
+
+/// The built-in scene as a document of three objects (camera, cube, light, the order of the app's
+/// fixed slots), and the edit session opened on the cube. `Blender.objs` names the three objects.
+pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
+    let mesh = cube_mesh();
     let mut proj = Project::new();
     let cam = proj.add_default_camera().expect("an empty project accepts the camera");
     let cube_id = proj.add_mesh_object("Cube", mesh).expect("the camera does not block the cube");
@@ -26,6 +32,17 @@ impl Blender {
     // ── object transforms live in the document (What next 0b-app step 3) ──
     // Reads go through these three. The position is the POSE at the current frame (base transform
     // with the keyframes applied, `Document::pose_at`); rotation and scale are the cube's base.
+    /// Does slot `i` have an object in the document? Delete removes it, Add puts a NEW one (new id).
+    pub(crate) fn exists(&self, i: usize) -> bool {
+        self.proj.doc().object(self.objs[i]).is_some()
+    }
+
+    /// Where the scene camera is: its position, or the default one when the camera was deleted (so the
+    /// camera view and the render preview keep a sane eye).
+    pub(crate) fn cam_pos(&self) -> V3 {
+        if self.exists(0) { self.obj_pos(0) } else { CAMP }
+    }
+
     /// Position of slot `i` (0 camera, 1 cube, 2 light) at the current frame.
     pub(crate) fn obj_pos(&self, i: usize) -> V3 {
         self.proj.doc().pose_at(self.objs[i], self.frame).map_or([0.0; 3], |t| t.translation.to_array())
@@ -77,7 +94,8 @@ impl Blender {
         let ops: Vec<Box<dyn Op>> = (0..3)
             .filter_map(|i| {
                 let v = want[i]?;
-                (self.is_hidden(i) == v).then(|| Box::new(SetVisible { id: self.objs[i], visible: v }) as Box<dyn Op>)
+                // A deleted slot has no object to show or hide (an op on it would refuse the whole step).
+                (self.exists(i) && self.is_hidden(i) == v).then(|| Box::new(SetVisible { id: self.objs[i], visible: v }) as Box<dyn Op>)
             })
             .collect();
         if !ops.is_empty() {
@@ -121,7 +139,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { deleted: self.deleted, sel: self.sel, world: self.world }
+        Snap { objs: self.objs, sel: self.sel, world: self.world }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -131,15 +149,105 @@ impl Blender {
                 self.view = v;
             }
         }
-        self.deleted = s.deleted;
+        self.objs = s.objs;
         self.sel = s.sel;
         self.world = s.world;
+        // Undo / redo of a delete + add moves the cube slot to another object: edit that one.
+        self.retarget_edit();
     }
 
-    /// An undo step for a change of app state (object move, delete, keyframe ...): call it BEFORE the change.
-    pub(crate) fn push_undo(&mut self) {
-        let s = self.snapshot();
-        self.tl.push(&mut self.proj, s);
+    /// Point the edit session at the cube slot's current object. The id changes when the cube is
+    /// deleted and added again (and back with undo / redo); the session is cheap to rebuild. When the
+    /// slot's object does not exist the session is left alone and reports `exists() == false`.
+    pub(crate) fn retarget_edit(&mut self) {
+        let want = self.objs[1];
+        if self.ed.object() != Some(want) {
+            if let Ok(ed) = EditSession::open(&self.proj, want) {
+                self.ed = ed;
+            }
+        }
+    }
+
+    /// The ops that give slot `i` a NEW object (a default camera or light, or the plain cube, at `at`)
+    /// and the id it will have. Nothing changes until the ops run; the caller then sets `objs[i]`.
+    fn new_slot_ops(&mut self, i: usize, at: Option<V3>) -> (Vec<Box<dyn Op>>, ObjectId) {
+        let id = self.proj.new_object_id();
+        let mut ops: Vec<Box<dyn Op>> = vec![];
+        let mut object = match i {
+            0 => Object::default_camera(),
+            2 => Object::default_light(),
+            _ => {
+                let mid = self.proj.new_mesh_id();
+                ops.push(Box::new(AddMesh { id: mid, mesh: Arc::new(cube_mesh()) }));
+                Object::new("Cube", ObjectKind::Mesh(mid))
+            }
+        };
+        if let Some(p) = at {
+            object.transform.translation = Vec3::from(p);
+        }
+        ops.push(Box::new(AddObject { id, object }));
+        (ops, id)
+    }
+
+    /// Give each slot in `want` that has no object a new one, as ONE undo step. Slots that exist are
+    /// skipped; nothing to add means no step. Returns the slots added (empty on error, which is said).
+    /// The cube goes to `at`; the camera and the light start at their defaults.
+    pub(crate) fn add_slots(&mut self, label: &str, want: [bool; 3], at: Option<V3>) -> Vec<usize> {
+        let mut ops: Vec<Box<dyn Op>> = vec![];
+        let mut ids = self.objs;
+        let mut added = vec![];
+        let missing: Vec<usize> = (0..3).filter(|i| want[*i] && !self.exists(*i)).collect();
+        for i in missing {
+            let (o, id) = self.new_slot_ops(i, if i == 1 { at } else { None });
+            ops.extend(o);
+            ids[i] = id;
+            added.push(i);
+        }
+        if added.is_empty() {
+            return added;
+        }
+        let before = self.snapshot();
+        match self.tl.execute(&mut self.proj, label, Box::new(Batch::new(ops)), Some(before)) {
+            Ok(()) => {
+                self.objs = ids;
+                self.retarget_edit();
+            }
+            Err(e) => {
+                self.say(format!("{label}: {e}"));
+                added.clear();
+            }
+        }
+        added
+    }
+
+    /// Inside an open group (`Timeline::begin`): give slot `i` an object when it has none (Test world
+    /// and import work on the cube, which may have been deleted).
+    pub(crate) fn live_add(&mut self, i: usize) {
+        if self.exists(i) {
+            return;
+        }
+        let (ops, id) = self.new_slot_ops(i, None);
+        match self.tl.live(&mut self.proj, Box::new(Batch::new(ops))) {
+            Ok(()) => {
+                self.objs[i] = id;
+                self.retarget_edit();
+            }
+            Err(e) => self.say(format!("Add {}: {e}", NAMES[i])),
+        }
+    }
+
+    /// Delete the selected object as ONE undo step (`RemoveObject`; undo puts it back under the same
+    /// id, keyframes included).
+    pub(crate) fn delete_slot(&mut self, i: usize) {
+        let before = self.snapshot();
+        match self.tl.execute(&mut self.proj, "Delete", Box::new(RemoveObject { id: self.objs[i] }), Some(before)) {
+            Ok(()) => {
+                self.sel = None;
+                self.follow_project(true);
+                self.say(format!("Deleted {}", NAMES[i]));
+            }
+            Err(e) => self.say(format!("Delete: {e}")),
+        }
     }
 
     /// Finishes a mesh tool: the working copy `ed.mesh` becomes ONE undo step in the project (nothing
@@ -152,7 +260,7 @@ impl Blender {
     }
 
     /// After undo / redo moved the project: leave edit mode when the edited object is gone.
-    fn follow_project(&mut self, moved: bool) {
+    pub(crate) fn follow_project(&mut self, moved: bool) {
         if moved && !self.ed.exists(&self.proj) {
             self.edit = false;
             self.modal = None;
@@ -197,7 +305,6 @@ impl Blender {
         self.modal = None;
         self.world = false;
         self.sel = Some(1);
-        self.deleted = [false; 3];
         self.cursor = [0.0; 3];
         self.view = View::new();
         self.frame = 1;
@@ -205,37 +312,71 @@ impl Blender {
     }
 
     pub(crate) fn save_scene(&mut self) {
-        self.saved = Some(Saved { snap: self.snapshot(), mesh: self.ed.mesh.clone(), select: self.ed.select.clone(), mode: self.ed.mode, xf: [0, 1, 2].map(|i| self.base_xf(i)), anim: [0, 1, 2].map(|i| self.proj.doc().animation(self.objs[i]).cloned()) });
+        self.saved = Some(Saved {
+            snap: self.snapshot(),
+            mesh: self.ed.mesh.clone(),
+            select: self.ed.select.clone(),
+            mode: self.ed.mode,
+            present: [0, 1, 2].map(|i| self.exists(i)),
+            xf: [0, 1, 2].map(|i| self.base_xf(i)),
+            anim: [0, 1, 2].map(|i| self.proj.doc().animation(self.objs[i]).cloned()),
+        });
         self.say("Saved");
     }
 
-    /// Opening is one undo step (Ctrl Z returns to what you had), mesh included.
+    /// Opening is one undo step (Ctrl Z returns to what you had), mesh included. A slot the saved scene
+    /// has and the scene now lacks gets a new object; one the scene has and the saved one lacks is removed.
     pub(crate) fn open_scene(&mut self) {
         match self.saved.clone() {
             Some(s) => {
                 let before = self.snapshot();
                 self.ed.checkpoint();
-                // App state, object transforms, keyframes and the mesh are ONE undo step.
+                // App state, objects, transforms, keyframes and the mesh are ONE undo step.
                 self.tl.begin(&mut self.proj, "Open scene", before);
                 for i in 0..3 {
-                    let ops: [Box<dyn Op>; 2] = [
-                        Box::new(SetTransform { id: self.objs[i], transform: s.xf[i] }),
-                        Box::new(SetAnimation { id: self.objs[i], animation: s.anim[i].clone() }),
-                    ];
-                    for op in ops {
-                        if let Err(e) = self.tl.live(&mut self.proj, op) {
-                            self.say(format!("Open scene: {e}"));
+                    let id = self.objs[i];
+                    let mut added = None;
+                    let ops: Vec<Box<dyn Op>> = match (self.exists(i), s.present[i]) {
+                        (true, true) => vec![
+                            Box::new(SetTransform { id, transform: s.xf[i] }),
+                            Box::new(SetAnimation { id, animation: s.anim[i].clone() }),
+                        ],
+                        (true, false) => vec![Box::new(RemoveObject { id })],
+                        (false, true) => {
+                            let (mut ops, new) = self.new_slot_ops(i, None);
+                            ops.push(Box::new(SetTransform { id: new, transform: s.xf[i] }));
+                            ops.push(Box::new(SetAnimation { id: new, animation: s.anim[i].clone() }));
+                            added = Some(new);
+                            ops
                         }
+                        (false, false) => vec![],
+                    };
+                    if ops.is_empty() {
+                        continue;
+                    }
+                    match self.tl.live(&mut self.proj, Box::new(Batch::new(ops))) {
+                        Ok(()) => {
+                            if let Some(new) = added {
+                                self.objs[i] = new;
+                            }
+                        }
+                        Err(e) => self.say(format!("Open scene: {e}")),
                     }
                 }
-                self.apply_snap(s.snap);
-                self.ed.mesh = s.mesh;
-                self.ed.select = s.select;
-                self.ed.mode = s.mode;
+                // The saved selection and world flag; the slots are the objects just made current.
+                let mut snap = s.snap;
+                snap.objs = self.objs;
+                self.apply_snap(snap);
                 self.edit = false;
                 self.modal = None;
-                if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Open scene") {
-                    self.say(format!("Open scene: {e}"));
+                // Without a cube there is no mesh to commit (the group still closes as one step).
+                if self.exists(1) {
+                    self.ed.mesh = s.mesh;
+                    self.ed.select = s.select;
+                    self.ed.mode = s.mode;
+                    if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Open scene") {
+                        self.say(format!("Open scene: {e}"));
+                    }
                 }
                 self.say("Opened saved scene");
             }
