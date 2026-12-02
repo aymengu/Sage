@@ -23,7 +23,10 @@ pub struct Project {
     redo: Vec<Entry>,
     group: Option<Group>,
     revision: u64,
+    uid: u64,
 }
+
+static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Default for Project {
     fn default() -> Self {
@@ -37,7 +40,7 @@ impl Project {
     }
 
     pub fn from_document(doc: Document) -> Self {
-        Self { doc, undo: vec![], redo: vec![], group: None, revision: 0 }
+        Self { doc, undo: vec![], redo: vec![], group: None, revision: 0, uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 
     /// Writes the document to `path` as JSON. The file appears whole or not at all: it is written to
@@ -100,6 +103,13 @@ impl Project {
     /// compare this to know when to rebuild.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Unique per `Project` value in this process. With [`Project::revision`] it names one exact state
+    /// of one project, so a cache cannot mistake a freshly opened project (revision 0 again) for the
+    /// one it was built from.
+    pub fn uid(&self) -> u64 {
+        self.uid
     }
 
     // ---- id allocation (ids are never reused, so this needs no undo) ----

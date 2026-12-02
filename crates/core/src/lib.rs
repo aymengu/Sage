@@ -11,7 +11,9 @@ pub mod edit;
 pub mod eval;
 pub mod ids;
 pub mod ops;
+pub mod pick;
 pub mod project;
+pub mod scene_cache;
 pub mod timeline;
 
 pub use animation::Animation;
@@ -21,5 +23,7 @@ pub use eval::{EvaluatedObject, evaluate_object, evaluate_object_at, evaluate_sc
 pub use forge_geometry as geometry;
 pub use ids::{MeshId, ObjectId};
 pub use ops::{Op, OpError};
+pub use pick::{Pick, pick_object};
 pub use project::Project;
+pub use scene_cache::SceneCache;
 pub use timeline::{Moved, Timeline};
