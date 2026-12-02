@@ -70,12 +70,12 @@ impl Blender {
             }
             f += step;
         }
-        let mut kfs: Vec<i32> = self.kf.iter().flat_map(|m| m.keys().copied()).collect();
+        let mut kfs: Vec<i32> = self.objs.iter().filter_map(|id| self.proj.doc().animation(*id)).flat_map(|a| a.position_keys().map(|(f, _)| f)).collect();
         kfs.sort();
         kfs.dedup();
         for kfr in kfs {
             let kc = [xf(kfr as f32), top + 28.0];
-            let on = self.sel.is_some_and(|s| self.kf[s].contains_key(&kfr));
+            let on = self.sel.is_some_and(|s| self.proj.doc().animation(self.objs[s]).is_some_and(|a| a.has_position_key(kfr)));
             d.poly(&[[kc[0], kc[1] - 4.0], [kc[0] + 4.0, kc[1]], [kc[0], kc[1] + 4.0], [kc[0] - 4.0, kc[1]]], if on { c(0xf5c542) } else { c(0xc9a13a) });
         }
         d.hit([tr, top, tw, h - 22.0], Act::Scrub(tr, ppf));

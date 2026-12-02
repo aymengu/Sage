@@ -81,7 +81,7 @@ impl Blender {
                 self.drag = Some(Drag::Slide(k, lo, hi, dec, x, w));
             }
             Act::Num(kind, ax) => {
-                self.push_undo();
+                self.begin_xf(["Location", "Rotation", "Scale"][kind as usize]);
                 let v = self.num_get(kind, ax as usize);
                 self.drag = Some(Drag::Num(kind, ax, v, p[0]));
             }
@@ -162,11 +162,14 @@ impl Blender {
             } else if self.tool == 8 {
                 if let Some(q) = self.unproject(area, p) {
                     if self.deleted[1] {
-                        self.push_undo();
+                        let op = self.xf_op(1, Some([q[0], q[1], 0.0]), None, None);
+                        let before = self.snapshot();
                         self.deleted[1] = false;
                         self.hidden[1] = false;
-                        self.pos[1] = [q[0], q[1], 0.0];
                         self.sel = Some(1);
+                        if let Err(e) = self.tl.execute(&mut self.proj, "Add Cube", op, Some(before)) {
+                            self.say(format!("Add Cube: {e}"));
+                        }
                         self.say("Cube added");
                     } else {
                         self.say("The Cube is already in the scene");

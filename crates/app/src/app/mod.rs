@@ -21,18 +21,14 @@ pub(crate) use draw::tool_icon;
 use crate::prelude::*;
 
 // ───────────────────────── app state ─────────────────────────
-/// App state that does not live in the `Project` yet (README, What next 0b): object transforms,
-/// visibility, keyframes. The mesh and its edit selection are NOT here: they are the `Project` mesh
+/// App state that does not live in the `Project` yet (README, What next 0b-app step 4): visibility,
+/// delete, selection. Object transforms and keyframes are in the `Project` since step 3. The mesh and its edit selection are NOT here: they are the `Project` mesh
 /// and `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
 #[derive(Clone)]
 pub(crate) struct Snap {
-    pub(crate) pos: [V3; 3],
-    pub(crate) rot: V3,
-    pub(crate) scl: V3,
     pub(crate) hidden: [bool; 3],
     pub(crate) deleted: [bool; 3],
     pub(crate) sel: Option<usize>,
-    pub(crate) kf: [BTreeMap<i32, V3>; 3],
     /// The test world is loaded (see `test_world.rs`).
     pub(crate) world: bool,
 }
@@ -44,6 +40,9 @@ pub(crate) struct Saved {
     pub(crate) mesh: EditMesh,
     pub(crate) select: Selection,
     pub(crate) mode: SelectMode,
+    /// The base transforms and keyframes of the three objects (camera, cube, light).
+    pub(crate) xf: [Transform; 3],
+    pub(crate) anim: [Option<Animation>; 3],
 }
 #[derive(Clone)]
 pub(crate) struct Modal {
@@ -92,9 +91,6 @@ pub(crate) struct Blender {
     sel: Option<usize>,
     hidden: [bool; 3],
     deleted: [bool; 3],
-    pos: [V3; 3],
-    rot: V3,
-    scl: V3,
     view: View,
     tool: usize,
     frame: i32,
@@ -102,16 +98,13 @@ pub(crate) struct Blender {
     acc: f32,
     last_tick: Instant,
     cursor: V3,
-    kf: [BTreeMap<i32, V3>; 3],
-    kf_frame: i32,
     modal: Option<Modal>,
     saved: Option<Saved>,
     edit: bool,
     /// The document: today it holds the editable object as one mesh object (more in What next 0b).
     /// Only `EditSession::commit` writes to it, through `tl`.
     proj: Project,
-    /// The document objects of the three fixed slots (camera, cube, light). Not read yet: What next 0b-app steps 2-4.
-    #[allow(dead_code)]
+    /// The document objects of the three fixed slots (camera, cube, light).
     objs: [ObjectId; 3],
     /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
     /// which of vertex / edge / face a click picks (`ed.mode`). Tools change the working copy freely;
@@ -156,9 +149,6 @@ impl Blender {
             sel: Some(1),
             hidden: [false; 3],
             deleted: [false; 3],
-            pos: [CAMP, [0.0; 3], LITP],
-            rot: [0.0; 3],
-            scl: [1.0; 3],
             view: View::new(),
             tool: 0,
             frame: 1,
@@ -166,8 +156,6 @@ impl Blender {
             acc: 0.0,
             last_tick: Instant::now(),
             cursor: [0.0; 3],
-            kf: [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()],
-            kf_frame: 0,
             modal: None,
             saved: None,
             edit: false,

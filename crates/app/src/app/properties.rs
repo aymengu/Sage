@@ -116,9 +116,21 @@ impl Blender {
     pub(crate) fn num_set(&mut self, kind: u8, ax: usize, v: f32) {
         let s = self.sel.unwrap_or(1);
         match kind {
-            0 => self.pos[s][ax] = v,
-            1 => self.rot[ax] = v * D2R,
-            _ => self.scl[ax] = v.clamp(0.01, 100.0),
+            0 => {
+                let mut p = self.base_pos(s);
+                p[ax] = v;
+                self.live_xf(s, Some(p), None, None);
+            }
+            1 => {
+                let mut r = self.cube_rot();
+                r[ax] = v * D2R;
+                self.live_xf(1, None, Some(r), None);
+            }
+            _ => {
+                let mut sc = self.cube_scl();
+                sc[ax] = v.clamp(0.01, 100.0);
+                self.live_xf(1, None, None, Some(sc));
+            }
         }
     }
 

@@ -23,22 +23,68 @@ pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
 }
 
 impl Blender {
-    // ── object transform reads: ONE seam (What next 0b-app step 2) ──
-    // Every read of an object's transform goes through these. Today they read the prototype fields;
-    // step 3 changes only their bodies to read the document (`Project` + the evaluated pose).
-    /// Position of slot `i` (0 camera, 1 cube, 2 light).
+    // ── object transforms live in the document (What next 0b-app step 3) ──
+    // Reads go through these three. The position is the POSE at the current frame (base transform
+    // with the keyframes applied, `Document::pose_at`); rotation and scale are the cube's base.
+    /// Position of slot `i` (0 camera, 1 cube, 2 light) at the current frame.
     pub(crate) fn obj_pos(&self, i: usize) -> V3 {
-        self.pos[i]
+        self.proj.doc().pose_at(self.objs[i], self.frame).map_or([0.0; 3], |t| t.translation.to_array())
     }
 
     /// Euler rotation (radians) of the cube; the camera and the light have none yet.
     pub(crate) fn cube_rot(&self) -> V3 {
-        self.rot
+        self.proj.doc().object(self.objs[1]).map_or([0.0; 3], |o| o.transform.euler_xyz().to_array())
     }
 
     /// Scale of the cube; the camera and the light have none yet.
     pub(crate) fn cube_scl(&self) -> V3 {
-        self.scl
+        self.proj.doc().object(self.objs[1]).map_or([1.0; 3], |o| o.transform.scale.to_array())
+    }
+
+    /// The base (not animated) transform of slot `i`.
+    fn base_xf(&self, i: usize) -> Transform {
+        self.proj.doc().object(self.objs[i]).map(|o| o.transform).unwrap_or_default()
+    }
+
+    /// The base position of slot `i` (what a drag changes; the pose may differ when it has keys).
+    pub(crate) fn base_pos(&self, i: usize) -> V3 {
+        self.base_xf(i).translation.to_array()
+    }
+
+    /// `SetTransform` for slot `i` with the given parts replaced. Rotation and scale only apply to the
+    /// cube; the camera keeps the rotation it was created with.
+    pub(crate) fn xf_op(&self, i: usize, pos: Option<V3>, rot: Option<V3>, scl: Option<V3>) -> Box<dyn Op> {
+        let mut t = self.base_xf(i);
+        if let Some(p) = pos {
+            t.translation = Vec3::from(p);
+        }
+        if rot.is_some() || scl.is_some() {
+            let euler = rot.map_or(t.euler_xyz(), Vec3::from);
+            t = Transform::from_trs_euler(t.translation, euler, scl.map_or(t.scale, Vec3::from));
+        }
+        Box::new(SetTransform { id: self.objs[i], transform: t })
+    }
+
+    /// Start an undoable object change whose ops follow often (a drag): see `Timeline::begin`.
+    pub(crate) fn begin_xf(&mut self, label: &str) {
+        let before = self.snapshot();
+        self.tl.begin(&mut self.proj, label, before);
+    }
+
+    /// Send a transform change into the open group (or as its own step when none is open).
+    pub(crate) fn live_xf(&mut self, i: usize, pos: Option<V3>, rot: Option<V3>, scl: Option<V3>) {
+        let op = self.xf_op(i, pos, rot, scl);
+        if let Err(e) = self.tl.live(&mut self.proj, op) {
+            self.say(format!("Transform: {e}"));
+        }
+    }
+
+    /// One undo step: the document `op` together with the app state from before it.
+    pub(crate) fn exec_step(&mut self, label: &str, op: Box<dyn Op>) {
+        let before = self.snapshot();
+        if let Err(e) = self.tl.execute(&mut self.proj, label, op, Some(before)) {
+            self.say(format!("{label}: {e}"));
+        }
     }
 
     pub(crate) fn set_frame(&mut self, f: i32) {
@@ -47,7 +93,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { pos: self.pos, rot: self.rot, scl: self.scl, hidden: self.hidden, deleted: self.deleted, sel: self.sel, kf: self.kf.clone(), world: self.world }
+        Snap { hidden: self.hidden, deleted: self.deleted, sel: self.sel, world: self.world }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -57,13 +103,9 @@ impl Blender {
                 self.view = v;
             }
         }
-        self.pos = s.pos;
-        self.rot = s.rot;
-        self.scl = s.scl;
         self.hidden = s.hidden;
         self.deleted = s.deleted;
         self.sel = s.sel;
-        self.kf = s.kf;
         self.world = s.world;
     }
 
@@ -127,14 +169,9 @@ impl Blender {
         self.edit = false;
         self.modal = None;
         self.world = false;
-        self.kf = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
-        self.kf_frame = 0;
         self.sel = Some(1);
         self.hidden = [false; 3];
         self.deleted = [false; 3];
-        self.pos = [CAMP, [0.0; 3], LITP];
-        self.rot = [0.0; 3];
-        self.scl = [1.0; 3];
         self.cursor = [0.0; 3];
         self.view = View::new();
         self.frame = 1;
@@ -142,7 +179,7 @@ impl Blender {
     }
 
     pub(crate) fn save_scene(&mut self) {
-        self.saved = Some(Saved { snap: self.snapshot(), mesh: self.ed.mesh.clone(), select: self.ed.select.clone(), mode: self.ed.mode });
+        self.saved = Some(Saved { snap: self.snapshot(), mesh: self.ed.mesh.clone(), select: self.ed.select.clone(), mode: self.ed.mode, xf: [0, 1, 2].map(|i| self.base_xf(i)), anim: [0, 1, 2].map(|i| self.proj.doc().animation(self.objs[i]).cloned()) });
         self.say("Saved");
     }
 
@@ -152,14 +189,28 @@ impl Blender {
             Some(s) => {
                 let before = self.snapshot();
                 self.ed.checkpoint();
+                // App state, object transforms, keyframes and the mesh are ONE undo step.
+                self.tl.begin(&mut self.proj, "Open scene", before);
+                for i in 0..3 {
+                    let ops: [Box<dyn Op>; 2] = [
+                        Box::new(SetTransform { id: self.objs[i], transform: s.xf[i] }),
+                        Box::new(SetAnimation { id: self.objs[i], animation: s.anim[i].clone() }),
+                    ];
+                    for op in ops {
+                        if let Err(e) = self.tl.live(&mut self.proj, op) {
+                            self.say(format!("Open scene: {e}"));
+                        }
+                    }
+                }
                 self.apply_snap(s.snap);
                 self.ed.mesh = s.mesh;
                 self.ed.select = s.select;
                 self.ed.mode = s.mode;
                 self.edit = false;
                 self.modal = None;
-                self.kf_frame = 0;
-                self.commit_edit("Open scene", Some(before));
+                if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Open scene") {
+                    self.say(format!("Open scene: {e}"));
+                }
                 self.say("Opened saved scene");
             }
             None => self.say("Nothing saved yet"),

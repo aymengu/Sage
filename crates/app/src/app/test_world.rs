@@ -65,9 +65,9 @@ impl Blender {
         let view_before = if self.world { self.wld.view_before.take() } else { Some(self.view.clone()) };
         let before = self.snapshot();
         self.ed.checkpoint();
-        self.pos[1] = [0.0; 3];
-        self.rot = [0.0; 3];
-        self.scl = [1.0; 3];
+        // Transform, app state and mesh are ONE undo step (`commit_joined` below).
+        self.tl.begin(&mut self.proj, "Test world", before);
+        self.live_xf(1, Some([0.0; 3]), Some([0.0; 3]), Some([1.0; 3]));
         self.hidden[1] = false;
         self.deleted[1] = false;
         self.sel = Some(1);
@@ -81,7 +81,9 @@ impl Blender {
         self.world = true;
         // The mesh and the world flag undo together. Walking only re-centres the working copy
         // (see `world_step`): that is session state and is never committed.
-        self.commit_edit("Test world", Some(before));
+        if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Test world") {
+            self.say(format!("Test world: {e}"));
+        }
         self.gpu.clear_for_world();
         // Start a little above the ground so the first thing you see is gravity.
         let ground = surface_height(&heights, 0.0, 0.0).unwrap_or(0.0);

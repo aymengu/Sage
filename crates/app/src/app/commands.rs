@@ -59,15 +59,15 @@ impl Blender {
         };
         match which {
             0 => {
-                self.pos[s] = [CAMP, [0.0; 3], LITP][s];
+                self.exec_step("Clear Location", self.xf_op(s, Some([CAMP, [0.0; 3], LITP][s]), None, None));
                 self.say("Location cleared");
             }
             1 if s == 1 => {
-                self.rot = [0.0; 3];
+                self.exec_step("Clear Rotation", self.xf_op(1, None, Some([0.0; 3]), None));
                 self.say("Rotation cleared");
             }
             2 if s == 1 => {
-                self.scl = [1.0; 3];
+                self.exec_step("Clear Scale", self.xf_op(1, None, None, Some([1.0; 3])));
                 self.say("Scale cleared");
             }
             _ => self.say("Only the Cube has rotation and scale"),
@@ -168,40 +168,19 @@ impl Blender {
     pub(crate) fn toggle_key(&mut self) {
         match self.sel {
             Some(i) if !self.deleted[i] => {
-                self.push_undo();
+                let id = self.objs[i];
                 let f = self.frame;
-                if self.kf[i].remove(&f).is_some() {
+                let has = self.proj.doc().animation(id).is_some_and(|a| a.has_position_key(f));
+                // A key stores the position the object has now (its pose), as the prototype did.
+                let value = if has { None } else { Some(Vec3::from(self.obj_pos(i))) };
+                self.exec_step("Keyframe", Box::new(SetKey { id, frame: f, value }));
+                if has {
                     self.say(format!("Removed keyframe on {} @ {}", NAMES[i], f));
                 } else {
-                    let p = self.obj_pos(i);
-                    self.kf[i].insert(f, p);
                     self.say(format!("Keyframe on {} @ {}", NAMES[i], f));
                 }
             }
             _ => self.say("Select an object first"),
-        }
-    }
-
-    pub(crate) fn eval_keys(&mut self) {
-        let f = self.frame;
-        for i in 0..3 {
-            let k = &self.kf[i];
-            let (Some(first), Some(last)) = (k.iter().next(), k.iter().next_back()) else { continue };
-            let v: V3 = if f <= *first.0 {
-                *first.1
-            } else if f >= *last.0 {
-                *last.1
-            } else {
-                match (k.range(..=f).next_back(), k.range(f..).next()) {
-                    (Some(a), Some(b)) if a.0 != b.0 => {
-                        let t = (f - *a.0) as f32 / (*b.0 - *a.0) as f32;
-                        [0, 1, 2].map(|n: usize| a.1[n] + (b.1[n] - a.1[n]) * t)
-                    }
-                    (Some(a), _) => *a.1,
-                    _ => continue,
-                }
-            };
-            self.pos[i] = v;
         }
     }
 
@@ -218,10 +197,6 @@ impl Blender {
                 self.frame = if n > 250 { 1 } else if n < 1 { 250 } else { n };
             }
             window.request_animation_frame();
-        }
-        if self.kf_frame != self.frame {
-            self.kf_frame = self.frame;
-            self.eval_keys();
         }
         let age = self.toast.as_ref().map(|(_, t)| t.elapsed().as_secs_f32());
         match age {
