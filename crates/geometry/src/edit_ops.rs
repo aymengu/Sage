@@ -959,6 +959,116 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Merge by Distance (Blender's Remove Doubles): selected vertices closer than `dist` to each
+    /// other (chains count: A near B and B near C merge all three) collapse into one vertex at their
+    /// average position; unselected vertices are never touched or merged into. Faces that lose
+    /// corners shrink, faces left with fewer than three disappear, creases on edges that collapse
+    /// onto one edge keep the largest value. Returns how many vertices went away and the merged
+    /// vertices' new indices. Nothing within reach is `Ok((0, vec![]))` with the mesh unchanged.
+    /// Refused, with nothing changed, for a negative or NaN `dist`, when a face would touch one merged
+    /// vertex twice, when a closed mesh would stop being closed, or when nothing would be left.
+    pub fn merge_by_distance(&mut self, verts: &[bool], dist: f32) -> Result<(usize, Vec<usize>), String> {
+        if !(dist >= 0.0) || !dist.is_finite() {
+            return Err("Merge by Distance: the distance must be zero or more".into());
+        }
+        let n = self.pos.len();
+        let chosen: Vec<usize> = (0..n).filter(|v| verts.get(*v).copied().unwrap_or(false) && self.pos[*v].iter().all(|c| c.is_finite())).collect();
+        // Union-find over the chosen vertices, sweeping along x so far-apart pairs are never compared.
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn root(p: &mut [usize], mut v: usize) -> usize {
+            while p[v] != v {
+                p[v] = p[p[v]];
+                v = p[v];
+            }
+            v
+        }
+        let mut order = chosen.clone();
+        order.sort_by(|a, b| self.pos[*a][0].total_cmp(&self.pos[*b][0]));
+        let d2 = dist * dist;
+        for (i, &a) in order.iter().enumerate() {
+            for &b in &order[i + 1..] {
+                let (pa, pb) = (self.pos[a], self.pos[b]);
+                if pb[0] - pa[0] > dist {
+                    break;
+                }
+                let dv = sub(pa, pb);
+                if dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2] <= d2 {
+                    let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                    if ra != rb {
+                        let (lo, hi) = (ra.min(rb), ra.max(rb));
+                        parent[hi] = lo; // the lowest index represents the cluster
+                    }
+                }
+            }
+        }
+        let rep: Vec<usize> = (0..n).map(|v| root(&mut parent, v)).collect();
+        let mut sums: BTreeMap<usize, ([f32; 3], u32)> = BTreeMap::new();
+        for &v in &chosen {
+            let e = sums.entry(rep[v]).or_insert(([0.0; 3], 0));
+            e.0 = add(e.0, self.pos[v]);
+            e.1 += 1;
+        }
+        sums.retain(|_, (_, c)| *c > 1);
+        let removed: usize = sums.values().map(|(_, c)| *c as usize - 1).sum();
+        if removed == 0 {
+            return Ok((0, vec![]));
+        }
+        let mut faces: Vec<Vec<usize>> = vec![];
+        for f in &self.faces {
+            let mut g: Vec<usize> = vec![];
+            for v in f {
+                let m = rep[*v];
+                if g.last() != Some(&m) {
+                    g.push(m);
+                }
+            }
+            while g.len() > 1 && g.first() == g.last() {
+                g.pop();
+            }
+            if g.len() < 3 {
+                continue;
+            }
+            let uniq: HashSet<_> = g.iter().collect();
+            if uniq.len() != g.len() {
+                return Err("Merge by Distance: a face would touch a merged vertex twice".into());
+            }
+            faces.push(g);
+        }
+        if faces.is_empty() {
+            return Err("Merge by Distance: nothing would be left of the mesh".into());
+        }
+        let closed = |fs: &[Vec<usize>]| {
+            let mut dir: HashMap<(usize, usize), u32> = HashMap::new();
+            for f in fs {
+                for k in 0..f.len() {
+                    *dir.entry((f[k], f[(k + 1) % f.len()])).or_default() += 1;
+                }
+            }
+            dir.iter().all(|((a, b), c)| *c == 1 && dir.contains_key(&(*b, *a)))
+        };
+        if closed(&self.faces) && (faces.len() < 4 || !closed(&faces)) {
+            return Err("Merge by Distance: the mesh would tear or fold over itself".into());
+        }
+        let mut creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for ((a, b), cr) in &self.creases {
+            let (a2, b2) = (rep[*a], rep[*b]);
+            if a2 != b2 {
+                let e = creases.entry(key(a2, b2)).or_insert(*cr);
+                *e = e.max(*cr);
+            }
+        }
+        let mut pos = self.pos.clone();
+        let mut merged: Vec<usize> = vec![];
+        for (r, (sum, c)) in &sums {
+            pos[*r] = mul(*sum, 1.0 / *c as f32);
+            merged.push(*r);
+        }
+        let mut out = EditMesh { pos, faces, creases };
+        let sel_new = out.compact(&merged);
+        *self = out;
+        Ok((removed, sel_new))
+    }
+
     /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
     /// are left out).
     fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
@@ -1522,5 +1632,69 @@ mod tests {
             }
         }
         assert!(ok > 200, "too few operations ran: {ok} ok, {refused} refused");
+    }
+
+    /// Two unit squares side by side whose shared corners are duplicated (an open seam).
+    fn seam() -> EditMesh {
+        EditMesh::new(
+            vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [1., 0., 0.], [2., 0., 0.], [2., 1., 0.], [1., 1., 0.]],
+            vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]],
+        )
+    }
+
+    #[test]
+    fn merge_by_distance_closes_an_open_seam() {
+        let mut m = seam();
+        let (removed, at) = m.merge_by_distance(&[true; 8], 0.001).unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(at.len(), 2, "two merged vertices");
+        assert_eq!((m.pos.len(), m.faces.len()), (6, 2));
+        let shared: Vec<_> = m.faces[0].iter().filter(|v| m.faces[1].contains(v)).collect();
+        assert_eq!(shared.len(), 2, "the squares now share an edge");
+    }
+
+    #[test]
+    fn merge_by_distance_leaves_far_and_unselected_vertices_alone() {
+        let mut m = seam();
+        let before = (m.pos.clone(), m.faces.clone());
+        assert_eq!(m.merge_by_distance(&[true; 8], 0.0).unwrap().0, 2, "zero distance merges exact doubles");
+        let mut m = seam();
+        assert_eq!(m.merge_by_distance(&[true; 8], -1.0).unwrap_err().contains("distance"), true);
+        assert!(m.merge_by_distance(&[true; 8], f32::NAN).is_err());
+        assert_eq!((m.pos.clone(), m.faces.clone()), before, "a refusal changes nothing");
+        // Only one of the two doubles selected: nothing to merge with.
+        let mut one = vec![false; 8];
+        one[1] = true;
+        assert_eq!(m.merge_by_distance(&one, 0.5).unwrap(), (0, vec![]));
+        assert_eq!((m.pos.clone(), m.faces.clone()), before);
+        // Too small a distance for the 1.0 gaps.
+        assert_eq!(seam().merge_by_distance(&[true; 8], 0.5).unwrap().0, 2, "doubles are 0 apart");
+        let mut far = EditMesh::new(vec![[0., 0., 0.], [3., 0., 0.], [3., 1., 0.], [0., 1., 0.]], vec![vec![0, 1, 2, 3]]);
+        assert_eq!(far.merge_by_distance(&[true; 4], 0.5).unwrap(), (0, vec![]));
+    }
+
+    #[test]
+    fn merge_by_distance_chains_and_averages_and_carries_creases() {
+        let mut m = EditMesh::new(
+            vec![[0., 0., 0.], [0.3, 0., 0.], [0.6, 0., 0.], [0., 5., 0.], [5., 5., 0.], [5., 0., 0.]],
+            vec![vec![0, 3, 4, 5, 2, 1]],
+        );
+        m.set_crease(&[(0, 3)], 0.4);
+        m.set_crease(&[(2, 5)], 0.9);
+        let (removed, _) = m.merge_by_distance(&[true; 6], 0.35).unwrap();
+        assert_eq!(removed, 2, "0-1 and 1-2 are near, so all three merge");
+        assert_eq!(m.pos.len(), 4);
+        assert!(m.pos.iter().any(|p| (p[0] - 0.3).abs() < 1e-5 && p[1] == 0.0), "average of 0, 0.3, 0.6");
+        assert_eq!(m.faces.len(), 1);
+        assert_eq!(m.creases.len(), 2);
+    }
+
+    #[test]
+    fn merge_by_distance_refuses_to_tear_a_closed_mesh() {
+        let mut m = cube();
+        let before = (m.pos.clone(), m.faces.clone());
+        assert!(m.merge_by_distance(&[true; 8], 10.0).is_err(), "everything into one point");
+        assert_eq!((m.pos.clone(), m.faces.clone()), before);
+        assert_eq!(m.merge_by_distance(&[true; 8], 0.5).unwrap(), (0, vec![]), "cube corners are 2 apart");
     }
 }

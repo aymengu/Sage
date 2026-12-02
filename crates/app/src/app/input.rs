@@ -407,6 +407,7 @@ impl Blender {
             "right" if m.shift => self.set_frame(250),
             "i" if !rep && self.edit && over_vp => self.edit_op_start('i'),
             "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.merge_selected(),
+            "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
             "i" if !rep && !self.edit => self.toggle_key(),
             "q" if !rep => self.tool = (self.tool + 1) % 9,
             "tab" if m.shift => self.exec(Cmd::Snap, cx),

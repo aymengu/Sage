@@ -160,6 +160,7 @@ impl Blender {
             Cmd::CreaseUp => self.adjust_crease(0.1),
             Cmd::CreaseDown => self.adjust_crease(-0.1),
             Cmd::SelRing => self.select_rings(false),
+            Cmd::MergeDist => self.merge_by_distance_selected(),
             Cmd::SelFaceLoop => self.select_rings(true),
             Cmd::SelMore => self.select_grow(true),
             Cmd::SelLess => self.select_grow(false),
