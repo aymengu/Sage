@@ -507,6 +507,71 @@ impl Project {
         n
     }
 
+    /// Add an empty object (no geometry; a handle to parent things to) at `at`, as one undo step. The
+    /// name is made unique (`Empty`, `Empty.001`, ...). The new object becomes the selection.
+    pub fn add_empty(&mut self, name: &str, at: Vec3) -> Result<ObjectId, OpError> {
+        let id = self.new_object_id();
+        let mut object = Object::new(self.doc.unique_name(name), ObjectKind::Empty);
+        object.transform = Transform::from_translation(at);
+        self.execute("Add Empty", Batch::new(vec![Box::new(AddObject { id, object }), Box::new(SetSelection { ids: vec![id] })]))?;
+        Ok(id)
+    }
+
+    /// Group (Blender: Ctrl P to a new empty): make a new empty at the average world position of
+    /// `ids` and parent them to it WITHOUT moving anything, as ONE undo step. Only the top-most objects
+    /// of `ids` are reparented (an object whose ancestor is also in `ids` keeps its own parent), and
+    /// their position keys are carried into the empty's space. The empty is named `name` (made unique)
+    /// and becomes the selection; it is a top-level object. Ids that do not exist or repeat are ignored;
+    /// an empty list is no step and returns `Ok(None)`. Refused with nothing changed when a child would
+    /// need a skew (`CannotKeepWorld`, as `reparent_keeping_world`).
+    pub fn group_objects(&mut self, ids: &[ObjectId], name: &str) -> Result<Option<ObjectId>, OpError> {
+        let mut set: Vec<ObjectId> = Vec::new();
+        for &id in ids {
+            if self.doc.object(id).is_some() && !set.contains(&id) {
+                set.push(id);
+            }
+        }
+        let top: Vec<ObjectId> = set.iter().copied().filter(|id| !crate::tree::ancestors(&self.doc, *id).iter().any(|a| set.contains(a))).collect();
+        if top.is_empty() {
+            return Ok(None);
+        }
+        let mut centre = Vec3::ZERO;
+        for &id in &top {
+            let w = self.doc.world_matrix(id).ok_or(OpError::MissingObject(id))?;
+            centre += w.transform_point3(Vec3::ZERO);
+        }
+        centre /= top.len() as f32;
+        let empty_id = self.new_object_id();
+        let mut object = Object::new(self.doc.unique_name(name), ObjectKind::Empty);
+        let e = forge_geometry::glam::Mat4::from_translation(centre);
+        object.transform = Transform::from_translation(centre);
+        let mut ops: Vec<Box<dyn Op>> = vec![Box::new(AddObject { id: empty_id, object })];
+        let to_new = e.inverse();
+        for &id in &top {
+            let world = self.doc.world_matrix(id).ok_or(OpError::MissingObject(id))?;
+            let local = to_new * world;
+            let (scale, rotation, translation) = local.to_scale_rotation_translation();
+            let t = Transform { translation, rotation, scale };
+            let tol = 1e-3 * (1.0 + local.to_cols_array().iter().fold(0.0f32, |a, v| a.max(v.abs())));
+            if !local.abs_diff_eq(t.matrix(), tol) {
+                return Err(OpError::CannotKeepWorld(id));
+            }
+            ops.push(Box::new(SetParent { id, parent: Some(empty_id) }));
+            ops.push(Box::new(SetTransform { id, transform: t }));
+            if let Some(anim) = self.doc.animation(id).filter(|a| !a.is_empty()) {
+                let old_parent_world = match self.doc.object(id).and_then(|o| o.parent) {
+                    Some(op) => self.doc.world_matrix(op).ok_or(OpError::MissingObject(op))?,
+                    None => forge_geometry::glam::Mat4::IDENTITY,
+                };
+                let m = to_new * old_parent_world;
+                ops.push(Box::new(SetAnimation { id, animation: Some(anim.map_positions(|v| m.transform_point3(v))) }));
+            }
+        }
+        ops.push(Box::new(SetSelection { ids: vec![empty_id] }));
+        self.execute("Group", Batch::new(ops))?;
+        Ok(Some(empty_id))
+    }
+
     /// Separate by Loose Parts (P): split a mesh object into one object per connected piece, as ONE
     /// undo step. Pieces are groups of faces that share vertices; the piece holding the lowest face
     /// stays in `id` (together with vertices no face uses), every other piece becomes a new object
