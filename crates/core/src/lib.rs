@@ -16,6 +16,7 @@ pub mod project;
 pub mod scene_cache;
 pub mod scene_query;
 pub mod timeline;
+pub mod tree;
 
 pub use animation::Animation;
 pub use document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, ObjectRole, Transform};
@@ -29,3 +30,4 @@ pub use project::Project;
 pub use scene_cache::SceneCache;
 pub use scene_query::{objects_in_rect, scene_bounds};
 pub use timeline::{Moved, Timeline};
+pub use tree::{ancestors, can_parent, descendants, outliner_order, roots};
