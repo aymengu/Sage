@@ -103,6 +103,13 @@ impl Blender {
         self.objs.len()
     }
 
+    /// The slots to list in the outliner, in the document's order (creation order: ids only grow), so a
+    /// camera or light added after a delete shows up at the end like in Blender. Slots without an object
+    /// are not listed.
+    pub(crate) fn outliner_rows(&self) -> Vec<usize> {
+        self.proj.doc().objects().filter_map(|(id, _)| self.objs.iter().position(|o| *o == id)).collect()
+    }
+
     /// Is slot `i` hidden (the document's `visible` flag is off)?
     pub(crate) fn is_hidden(&self, i: usize) -> bool {
         !self.proj.doc().object(self.objs[i]).is_none_or(|o| o.visible)
