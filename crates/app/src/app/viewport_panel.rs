@@ -59,7 +59,7 @@ impl Blender {
             d.text(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
         }
         if let Some(m) = &self.modal {
-            let nm = match m.mode { 'g' => "Move", 'r' => "Rotate", 'i' => "Inset", 'b' => "Bevel", 'l' => "Loop Cut", _ => "Scale" };
+            let nm = match m.mode { 'g' => "Move", 'r' => "Rotate", 'i' => "Inset", 'b' => "Bevel", 'l' => "Loop Cut", 'e' => "Edge Slide", _ => "Scale" };
             let axs = if m.ax >= 0 { format!("  along {}", ["X", "Y", "Z"][m.ax as usize]) } else { String::new() };
             let vals: V3 = match m.mode { 'g' => self.obj_pos(m.i), 'r' => self.cube_rot().map(|a| a / D2R), _ => self.cube_scl() };
             let t = if let Some(p) = &m.pre {

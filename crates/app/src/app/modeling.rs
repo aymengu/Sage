@@ -14,7 +14,7 @@ pub(crate) struct EditPre {
     pub(crate) sel: Selection,
     /// Select mode when the tool started (a loop cut in face mode drops to edge mode; Esc goes back).
     pub(crate) sel_mode: SelectMode,
-    /// 'i' inset, 'b' bevel, 'l' loop cut.
+    /// 'i' inset, 'b' bevel, 'l' loop cut, 'e' edge slide.
     pub(crate) kind: char,
     /// Loop cut: number of cuts.
     pub(crate) n: usize,
@@ -179,6 +179,7 @@ impl Blender {
         let tried = match kind {
             'i' => probe.inset(&sel, 0.3),
             'b' => probe.bevel(&sel, 0.1 * unit),
+            'e' => probe.edge_slide(&edges, 0.1).map(|_| vec![]),
             _ => probe.loop_cut(&sel, 1, 0.5),
         };
         if let Err(e) = tried {
@@ -219,6 +220,13 @@ impl Blender {
                 let st = if pre.n > 1 { format!("Bevel    Width {w:.3}    {} segments    (wheel / Up / Down to change)", pre.n) } else { format!("Bevel    Width {w:.3}    (wheel / Up / Down: segments)") };
                 (work.bevel_with(&pre.sel, w, pre.n, true), st)
             }
+            'e' => {
+                // Mouse right slides toward the left of the chain, mouse left toward the right.
+                let t = (dx / 300.0).clamp(-0.99, 0.99);
+                let edges = pre.sel.edges_in(&pre.mesh);
+                let r = work.edge_slide(&edges, t);
+                (r, format!("Edge Slide    {:+.0}%    (mouse left / right)", t * 100.0))
+            }
             _ => {
                 let f = if pre.n == 1 { (0.5 + dx / 400.0).clamp(0.02, 0.98) } else { 0.5 };
                 let s = if pre.n == 1 { format!("Loop Cut    1 cut at {:.0}%    (wheel / Up / Down: more cuts)", f * 100.0) } else { format!("Loop Cut    {} cuts    (wheel / Up / Down to change)", pre.n) };
@@ -228,6 +236,8 @@ impl Blender {
         // Inset keeps the picked faces in place; the other tools select what they created.
         let kept = if pre.kind == 'i' { pre.sel.faces.clone() } else { BTreeSet::new() };
         match res {
+            // Edge slide moves vertices only: the selection stays exactly as it was.
+            Ok(_) if pre.kind == 'e' => self.ed.mesh.pos = work.pos,
             Ok(sel) => self.put_edit_mesh(work, &sel, &kept),
             Err(_) => {
                 let (mesh, sel) = (pre.mesh.clone(), pre.sel.clone());

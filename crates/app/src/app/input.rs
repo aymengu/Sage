@@ -406,6 +406,7 @@ impl Blender {
             "left" if m.shift => self.set_frame(1),
             "right" if m.shift => self.set_frame(250),
             "i" if !rep && self.edit && over_vp => self.edit_op_start('i'),
+            "t" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.edit_op_start('e'),
             "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.merge_selected(),
             "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
             "i" if !rep && !self.edit => self.toggle_key(),

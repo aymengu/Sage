@@ -422,6 +422,7 @@ impl Blender {
                         's' => "Scale",
                         'i' => "Inset",
                         'b' => "Bevel",
+                        'e' => "Edge Slide",
                         _ => "Loop Cut",
                     }
                 };
