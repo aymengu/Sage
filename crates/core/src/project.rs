@@ -506,6 +506,59 @@ impl Project {
         n
     }
 
+    /// Apply Transform (Ctrl A): bake the object's base transform (location, rotation, scale) into
+    /// its mesh and reset the transform to identity, as ONE undo step. The object does not move in the
+    /// world (the vertices carry the transform), its children do not move either (their local
+    /// transforms and position keys are carried into the new space), and a mirroring scale flips the
+    /// face winding so the surface still faces outward. Topology is unchanged (attributes such as a
+    /// sculpt mask stay). An identity transform is no step. Refused with nothing changed: not a mesh
+    /// (`NotAMesh`), a transform scaled to nothing or a child that would need a skew
+    /// (`CannotKeepWorld`), and an object with keyframes (`EditRefused`: its keys are in the old space).
+    pub fn apply_transform(&mut self, id: ObjectId) -> Result<(), OpError> {
+        let mesh_id = self.mesh_id_of(id)?;
+        let t = self.doc.object(id).ok_or(OpError::MissingObject(id))?.transform;
+        if t == Transform::IDENTITY {
+            return Ok(());
+        }
+        if self.doc.animation(id).is_some_and(|a| !a.is_empty()) {
+            return Err(OpError::EditRefused("Apply Transform: the object has keyframes".into()));
+        }
+        let m = t.matrix();
+        if m.determinant().abs() < 1e-12 {
+            return Err(OpError::CannotKeepWorld(id));
+        }
+        let base = self.doc.mesh(mesh_id).ok_or(OpError::MissingMesh(mesh_id))?.clone();
+        let mut edit = EditMesh::from_mesh(&base);
+        for p in edit.pos.iter_mut() {
+            *p = m.transform_point3(Vec3::from_array(*p)).to_array();
+        }
+        if m.determinant() < 0.0 {
+            for f in edit.faces.iter_mut() {
+                f.reverse();
+            }
+        }
+        let mesh = edit.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?;
+        let mut ops: Vec<Box<dyn Op>> = vec![
+            Box::new(SetMesh { id: mesh_id, mesh: Arc::new(mesh) }),
+            Box::new(SetTransform { id, transform: Transform::IDENTITY }),
+        ];
+        let children: Vec<(ObjectId, Transform)> = self.doc.objects().filter(|(_, o)| o.parent == Some(id)).map(|(c, o)| (c, o.transform)).collect();
+        for (c, ct) in children {
+            let local = m * ct.matrix();
+            let (scale, rotation, translation) = local.to_scale_rotation_translation();
+            let nt = Transform { translation, rotation, scale };
+            let tol = 1e-3 * (1.0 + local.to_cols_array().iter().fold(0.0f32, |a, v| a.max(v.abs())));
+            if !local.abs_diff_eq(nt.matrix(), tol) {
+                return Err(OpError::CannotKeepWorld(c));
+            }
+            ops.push(Box::new(SetTransform { id: c, transform: nt }));
+            if let Some(anim) = self.doc.animation(c).filter(|a| !a.is_empty()) {
+                ops.push(Box::new(SetAnimation { id: c, animation: Some(anim.map_positions(|v| m.transform_point3(v))) }));
+            }
+        }
+        self.execute("Apply Transform", Batch::new(ops))
+    }
+
     /// Delete the selected objects as one undo step (all-or-nothing).
     ///
     /// Parents and children may be selected in any order: the deepest go first, so a selected parent
