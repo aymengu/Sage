@@ -10,6 +10,9 @@ pub const POSITION: &str = "position";
 pub enum MeshError {
     FaceTooSmall { face: usize },
     IndexOutOfRange { face: usize, index: u32, points: usize },
+    /// Stored data that does not fit together (a file that was damaged or edited by hand): the
+    /// offsets, attribute lengths or creases disagree. The text says which.
+    Inconsistent(String),
 }
 
 impl fmt::Display for MeshError {
@@ -19,6 +22,7 @@ impl fmt::Display for MeshError {
             Self::IndexOutOfRange { face, index, points } => {
                 write!(f, "face {face} references point {index}, mesh has {points}")
             }
+            Self::Inconsistent(why) => write!(f, "inconsistent mesh data: {why}"),
         }
     }
 }
@@ -89,6 +93,46 @@ impl Mesh {
             &[0, 4, 7, 3], // -x
         ];
         Self::from_polygons(positions, &faces).expect("cube is valid")
+    }
+
+    /// Checks that the stored data is self-consistent, WITHOUT panicking: use it on a mesh that came
+    /// from outside (a project file), because `face`, `positions` and the rest trust their data.
+    pub fn validate(&self) -> Result<(), MeshError> {
+        let bad = |why: String| Err(MeshError::Inconsistent(why));
+        let Some(positions) = self.points.vec3s(POSITION) else {
+            return bad("no position attribute".into());
+        };
+        let points = positions.len();
+        if self.points.len() != points {
+            return bad(format!("{} points but {} positions", self.points.len(), points));
+        }
+        let offsets = &self.face_offsets;
+        if offsets.first() != Some(&0) {
+            return bad("face offsets do not start at 0".into());
+        }
+        if offsets.last().map(|l| *l as usize) != Some(self.corner_points.len()) {
+            return bad("face offsets do not end at the corner count".into());
+        }
+        if offsets.windows(2).any(|w| w[0] > w[1]) {
+            return bad("face offsets go backwards".into());
+        }
+        let faces = offsets.len() - 1;
+        if self.faces.len() != faces {
+            return bad(format!("{} faces but {} face-attribute rows", faces, self.faces.len()));
+        }
+        for fi in 0..faces {
+            let corners = &self.corner_points[offsets[fi] as usize..offsets[fi + 1] as usize];
+            if corners.len() < 3 {
+                return Err(MeshError::FaceTooSmall { face: fi });
+            }
+            if let Some(&index) = corners.iter().find(|&&c| c as usize >= points) {
+                return Err(MeshError::IndexOutOfRange { face: fi, index, points });
+            }
+        }
+        if let Some(((a, b), _)) = self.creases.iter().find(|((a, b), _)| *a as usize >= points || *b as usize >= points) {
+            return bad(format!("crease ({a}, {b}) names a point the mesh does not have"));
+        }
+        Ok(())
     }
 
     pub fn point_count(&self) -> usize {
@@ -221,6 +265,23 @@ mod tests {
             Mesh::from_polygons(pos, &[&[0, 1, 9]]),
             Err(MeshError::IndexOutOfRange { index: 9, .. })
         ));
+    }
+
+    #[test]
+    fn a_mesh_built_the_normal_way_validates_and_a_damaged_one_does_not() {
+        assert_eq!(Mesh::cube(1.0).validate(), Ok(()));
+        assert_eq!(Mesh::default().validate(), Ok(()));
+        let json = serde_json::to_string(&Mesh::cube(1.0)).unwrap();
+        let load = |v: serde_json::Value| serde_json::from_value::<Mesh>(v).unwrap();
+        let tweak = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+            f(&mut v);
+            load(v)
+        };
+        assert!(matches!(tweak(&|v| v["corner_points"][0] = 99.into()).validate(), Err(MeshError::IndexOutOfRange { index: 99, .. })));
+        assert!(matches!(tweak(&|v| v["face_offsets"][1] = 100.into()).validate(), Err(MeshError::Inconsistent(_))));
+        assert!(matches!(tweak(&|v| { v["face_offsets"] = serde_json::json!([0, 3, 2, 12]); }).validate(), Err(MeshError::Inconsistent(_))));
+        assert!(matches!(tweak(&|v| { v["creases"] = serde_json::json!([[[0, 50], 1.0]]); }).validate(), Err(MeshError::Inconsistent(_))));
     }
 
     #[test]

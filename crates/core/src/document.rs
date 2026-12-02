@@ -1,6 +1,6 @@
 use crate::animation::Animation;
 use crate::ids::{MeshId, ObjectId};
-use forge_geometry::Mesh;
+use forge_geometry::{Mesh, MeshError};
 use forge_geometry::glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -81,6 +81,45 @@ pub enum ObjectKind {
     Light(LightData),
     // later: Curves(CurvesId), Armature, Volume, ...
 }
+
+/// Why a project file was refused. Nothing is half-loaded: the caller keeps what it had.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadError {
+    /// The file could not be read or written.
+    Io(String),
+    /// The text is not a document.
+    Json(String),
+    /// Written by a newer version of the program.
+    NewerVersion { found: u32, supported: u32 },
+    BadMesh { mesh: MeshId, error: MeshError },
+    MissingMesh { object: ObjectId, mesh: MeshId },
+    MissingParent { object: ObjectId, parent: ObjectId },
+    /// A parent cycle (or a chain deeper than the hierarchy limit) through this object.
+    BrokenHierarchy(ObjectId),
+    /// An id is at or above the counter, so a new id could collide with it.
+    IdCounterTooLow { next_id: u64, highest: u64 },
+    AnimationForMissingObject(ObjectId),
+    SelectionMissing(ObjectId),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "file error: {e}"),
+            Self::Json(e) => write!(f, "not a project file: {e}"),
+            Self::NewerVersion { found, supported } => write!(f, "saved by a newer version (format {found}, this one reads up to {supported})"),
+            Self::BadMesh { mesh, error } => write!(f, "mesh {} is damaged: {error}", mesh.0),
+            Self::MissingMesh { object, mesh } => write!(f, "object {} uses mesh {} which is not in the file", object.0, mesh.0),
+            Self::MissingParent { object, parent } => write!(f, "object {} has parent {} which is not in the file", object.0, parent.0),
+            Self::BrokenHierarchy(o) => write!(f, "object {} is part of a parent cycle", o.0),
+            Self::IdCounterTooLow { next_id, highest } => write!(f, "id {highest} is in use but the id counter is only {next_id}"),
+            Self::AnimationForMissingObject(o) => write!(f, "keyframes for object {} which is not in the file", o.0),
+            Self::SelectionMissing(o) => write!(f, "object {} is selected but not in the file", o.0),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
 
 /// What an object stands for beyond its kind. Files written before roles existed load as `Normal`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +257,65 @@ impl Document {
     }
     pub fn format_version(&self) -> u32 {
         self.format_version
+    }
+
+    /// Parses AND checks a saved document: this is the door for files. `from_json` only parses, and a
+    /// parsed document can still break the rules the ops keep (see `validate`).
+    pub fn load_json(s: &str) -> Result<Self, LoadError> {
+        let doc = Self::from_json(s).map_err(|e| LoadError::Json(e.to_string()))?;
+        doc.validate()?;
+        Ok(doc)
+    }
+
+    /// Does this document keep the invariants every op preserves? Documents built through ops always
+    /// do; one read from a file may not (damaged, hand-edited, written by a newer version). Checks:
+    /// the format is not newer than this build, every mesh is self-consistent, every mesh object has
+    /// its mesh, every parent exists and the hierarchy has no cycle, every id (objects, meshes, keys,
+    /// selection) is below `next_id` (ids are never reused), and nothing animated or selected is missing.
+    pub fn validate(&self) -> Result<(), LoadError> {
+        if self.format_version > FORMAT_VERSION {
+            return Err(LoadError::NewerVersion { found: self.format_version, supported: FORMAT_VERSION });
+        }
+        for (id, mesh) in &self.meshes {
+            mesh.validate().map_err(|error| LoadError::BadMesh { mesh: *id, error })?;
+        }
+        for (id, o) in &self.objects {
+            if let ObjectKind::Mesh(m) = &o.kind {
+                if !self.meshes.contains_key(m) {
+                    return Err(LoadError::MissingMesh { object: *id, mesh: *m });
+                }
+            }
+            if let Some(p) = o.parent {
+                if !self.objects.contains_key(&p) {
+                    return Err(LoadError::MissingParent { object: *id, parent: p });
+                }
+            }
+        }
+        for id in self.objects.keys() {
+            if self.world_matrix(*id).is_none() {
+                return Err(LoadError::BrokenHierarchy(*id));
+            }
+        }
+        let highest = self
+            .objects
+            .keys()
+            .map(|i| i.0)
+            .chain(self.meshes.keys().map(|i| i.0))
+            .chain(self.animation.keys().map(|i| i.0))
+            .chain(self.selection.iter().map(|i| i.0))
+            .max();
+        if let Some(h) = highest {
+            if h >= self.next_id {
+                return Err(LoadError::IdCounterTooLow { next_id: self.next_id, highest: h });
+            }
+        }
+        if let Some(id) = self.animation.keys().find(|i| !self.objects.contains_key(i)) {
+            return Err(LoadError::AnimationForMissingObject(*id));
+        }
+        if let Some(id) = self.selection.iter().find(|i| !self.objects.contains_key(i)) {
+            return Err(LoadError::SelectionMissing(*id));
+        }
+        Ok(())
     }
 
     // ---- writes (crate-private: reachable only via Ops) ----

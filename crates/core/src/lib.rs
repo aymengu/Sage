@@ -15,7 +15,7 @@ pub mod project;
 pub mod timeline;
 
 pub use animation::Animation;
-pub use document::{CameraData, Document, LightData, Object, ObjectKind, ObjectRole, Transform};
+pub use document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, ObjectRole, Transform};
 pub use edit::EditSession;
 pub use eval::{EvaluatedObject, evaluate_object, evaluate_object_at, evaluate_scene, evaluate_scene_at};
 pub use forge_geometry as geometry;
