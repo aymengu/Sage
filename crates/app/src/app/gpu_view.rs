@@ -338,9 +338,10 @@ impl Blender {
         self.ed.checkpoint();
         // Transform, app state and mesh are ONE undo step (`commit_joined` below).
         self.tl.begin(&mut self.proj, "Import model", before);
+        // The cube may have been deleted: it gets a new object first (same step).
+        self.live_add(1);
         self.live_xf(1, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
-        self.deleted[1] = false;
         self.sel = Some(1);
         self.edit = false;
         self.modal = None;

@@ -95,6 +95,21 @@ impl Object {
     pub fn new(name: impl Into<String>, kind: ObjectKind) -> Self {
         Self { name: name.into(), kind, transform: Transform::IDENTITY, visible: true, parent: None }
     }
+
+    /// The camera of the default scene (what `Project::add_default_camera` adds). A plain value, so a
+    /// caller that deleted its camera can put a new one back with `AddObject` inside any step.
+    pub fn default_camera() -> Self {
+        let mut object = Self::new("Camera", ObjectKind::Camera(CameraData { fov_y_degrees: 39.6 }));
+        object.transform = Transform::looking_at(Vec3::new(7.36, -6.93, 4.96), Vec3::ZERO, Vec3::Z);
+        object
+    }
+
+    /// The light of the default scene (what `Project::add_default_light` adds).
+    pub fn default_light() -> Self {
+        let mut object = Self::new("Light", ObjectKind::Light(LightData { energy: 1000.0, color: [1.0; 3] }));
+        object.transform = Transform::from_translation(Vec3::new(4.08, 1.0, 5.9));
+        object
+    }
 }
 
 /// The saved scene. Fields are private: reads are public, writes are

@@ -194,18 +194,14 @@ impl Project {
     /// Add the default camera (the one of `default_scene`) as one undo step. Selection is untouched.
     pub fn add_default_camera(&mut self) -> Result<ObjectId, OpError> {
         let id = self.new_object_id();
-        let mut object = Object::new("Camera", ObjectKind::Camera(CameraData { fov_y_degrees: 39.6 }));
-        object.transform = Transform::looking_at(Vec3::new(7.36, -6.93, 4.96), Vec3::ZERO, Vec3::Z);
-        self.execute("Add Camera", AddObject { id, object })?;
+        self.execute("Add Camera", AddObject { id, object: Object::default_camera() })?;
         Ok(id)
     }
 
     /// Add the default light (the one of `default_scene`) as one undo step. Selection is untouched.
     pub fn add_default_light(&mut self) -> Result<ObjectId, OpError> {
         let id = self.new_object_id();
-        let mut object = Object::new("Light", ObjectKind::Light(LightData { energy: 1000.0, color: [1.0; 3] }));
-        object.transform = Transform::from_translation(Vec3::new(4.08, 1.0, 5.9));
-        self.execute("Add Light", AddObject { id, object })?;
+        self.execute("Add Light", AddObject { id, object: Object::default_light() })?;
         Ok(id)
     }
 

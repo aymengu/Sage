@@ -162,17 +162,11 @@ impl Blender {
                 }
             } else if self.tool == 8 {
                 if let Some(q) = self.unproject(area, p) {
-                    if self.deleted[1] {
-                        let op: Box<dyn Op> = Box::new(Batch::new(vec![Box::new(SetVisible { id: self.objs[1], visible: true }), self.xf_op(1, Some([q[0], q[1], 0.0]), None, None)]));
-                        let before = self.snapshot();
-                        self.deleted[1] = false;
-                        self.sel = Some(1);
-                        if let Err(e) = self.tl.execute(&mut self.proj, "Add Cube", op, Some(before)) {
-                            self.say(format!("Add Cube: {e}"));
-                        }
-                        self.say("Cube added");
-                    } else {
+                    if self.exists(1) {
                         self.say("The Cube is already in the scene");
+                    } else if !self.add_slots("Add Cube", [false, true, false], Some([q[0], q[1], 0.0])).is_empty() {
+                        self.sel = Some(1);
+                        self.say("Cube added");
                     }
                 }
             } else if self.tool == 1 {
