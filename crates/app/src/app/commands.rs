@@ -41,7 +41,7 @@ impl Blender {
     pub(crate) fn add_obj(&mut self, i: usize) {
         if self.exists(i) {
             self.say(format!("{} is already in the scene", NAMES[i]));
-        } else if !self.add_slots(&format!("Add {}", NAMES[i]), [0, 1, 2].map(|k| k == i), Some(self.cursor)).is_empty() {
+        } else if !self.add_slots(&format!("Add {}", NAMES[i]), |k| k == i, Some(self.cursor)).is_empty() {
             self.sel = Some(i);
             self.say(format!("{} added", NAMES[i]));
         }
@@ -70,7 +70,7 @@ impl Blender {
     }
 
     pub(crate) fn sel_next(&mut self) {
-        let vis: Vec<usize> = (0..3).filter(|i| self.visible(*i)).collect();
+        let vis: Vec<usize> = (0..self.nslots()).filter(|i| self.visible(*i)).collect();
         if !vis.is_empty() {
             let n = vis.iter().position(|i| Some(*i) == self.sel).map(|k| (k + 1) % vis.len()).unwrap_or(0);
             self.sel = Some(vis[n]);
@@ -93,19 +93,19 @@ impl Blender {
             Cmd::Redo => self.redo_step(),
             Cmd::HideSel => {
                 if let Some(s) = self.sel {
-                    self.set_visible("Hide", [0, 1, 2].map(|i| (i == s).then_some(false)));
+                    self.set_visible("Hide", |i| (i == s).then_some(false));
                     self.sel = None;
                 }
             }
             Cmd::HideUns => {
                 if let Some(s) = self.sel {
-                    self.set_visible("Hide Unselected", [0, 1, 2].map(|i| (i != s).then_some(false)));
+                    self.set_visible("Hide Unselected", |i| (i != s).then_some(false));
                 }
             }
             Cmd::Deselect => self.sel = None,
-            Cmd::UnhideAll => self.set_visible("Unhide All", [Some(true); 3]),
+            Cmd::UnhideAll => self.set_visible("Unhide All", |_| Some(true)),
             Cmd::Restore => {
-                if self.add_slots("Restore Deleted", [true; 3], Some(self.cursor)).is_empty() {
+                if self.add_slots("Restore Deleted", |_| true, Some(self.cursor)).is_empty() {
                     self.say("Nothing to restore");
                 } else {
                     self.say("Restored the deleted objects (new ones: camera and light at their defaults, the cube at the 3D cursor)");
@@ -142,7 +142,7 @@ impl Blender {
             }
             Cmd::SelObj(i) => {
                 if self.exists(i) {
-                    self.set_visible("Show", [0, 1, 2].map(|k| (k == i).then_some(true)));
+                    self.set_visible("Show", |k| (k == i).then_some(true));
                     self.sel = Some(i);
                 }
             }
