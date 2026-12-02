@@ -200,6 +200,20 @@ impl Document {
     pub fn mesh(&self, id: MeshId) -> Option<&Arc<Mesh>> {
         self.meshes.get(&id)
     }
+    /// A name no object uses yet, Blender style: `Cube` -> `Cube.001` -> `Cube.002`. A trailing
+    /// `.NNN` on `base` is dropped first, so duplicating `Cube.001` gives `Cube.002`, not `Cube.001.001`.
+    /// The name `base` itself is returned when it is free.
+    pub fn unique_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.objects().any(|(_, o)| o.name == n);
+        if !taken(base) {
+            return base.to_string();
+        }
+        let stem = match base.rsplit_once('.') {
+            Some((stem, tail)) if tail.len() == 3 && tail.bytes().all(|b| b.is_ascii_digit()) => stem,
+            _ => base,
+        };
+        (1u32..).map(|i| format!("{stem}.{i:03}")).find(|n| !taken(n)).expect("u32 range is not exhausted")
+    }
     pub fn animation(&self, id: ObjectId) -> Option<&Animation> {
         self.animation.get(&id)
     }

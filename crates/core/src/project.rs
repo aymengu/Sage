@@ -290,6 +290,35 @@ impl Project {
         self.execute("Reparent", Batch::new(ops))
     }
 
+    /// Duplicate an object as one undo step (Shift+D). The copy gets a unique name (`Cube.001`), the
+    /// same transform, visibility and parent, its own keyframes, and a mesh of its own (a new
+    /// `MeshId` holding the same `Arc`, so it costs nothing until one of them is edited, and an edit
+    /// of one never touches the other). It is not an `EndlessWorld`: the role is not copied. Children
+    /// are not duplicated. The copy becomes the selection. Refused with nothing changed for a
+    /// missing object.
+    pub fn duplicate_object(&mut self, id: ObjectId) -> Result<ObjectId, OpError> {
+        let source = self.doc.object(id).ok_or(OpError::MissingObject(id))?.clone();
+        let animation = self.doc.animation(id).cloned();
+        let mut object = source;
+        object.name = self.doc.unique_name(&object.name);
+        object.role = crate::document::ObjectRole::Normal;
+        let new_id = self.new_object_id();
+        let mut ops: Vec<Box<dyn Op>> = Vec::new();
+        if let ObjectKind::Mesh(m) = &object.kind {
+            let mesh = self.doc.mesh(*m).ok_or(OpError::MissingMesh(*m))?.clone();
+            let new_mesh = self.new_mesh_id();
+            object.kind = ObjectKind::Mesh(new_mesh);
+            ops.push(Box::new(AddMesh { id: new_mesh, mesh }));
+        }
+        ops.push(Box::new(AddObject { id: new_id, object }));
+        if animation.is_some() {
+            ops.push(Box::new(SetAnimation { id: new_id, animation }));
+        }
+        ops.push(Box::new(SetSelection { ids: vec![new_id] }));
+        self.execute("Duplicate", Batch::new(ops))?;
+        Ok(new_id)
+    }
+
     /// Delete the selected objects as one undo step (all-or-nothing).
     pub fn delete_selected(&mut self) -> Result<(), OpError> {
         let ids = self.doc.selection().to_vec();
