@@ -108,3 +108,24 @@ fn the_objects_children_follow_it_and_keep_their_own_world_place() {
     assert!(world(&p, b).abs_diff_eq(wb, 1e-4));
     assert!(world(&p, c).abs_diff_eq(wc, 1e-4), "the child of the moved object must not jump");
 }
+
+#[test]
+fn position_keys_follow_so_the_animated_pose_keeps_its_world_place_and_undo_restores_them() {
+    use forge_core::ops::SetKey;
+    let (mut p, a, b) = two();
+    place(&mut p, a, Transform { translation: Vec3::new(2.0, 1.0, 0.0), rotation: Quat::from_rotation_z(0.6), scale: Vec3::splat(2.0) });
+    for (f, v) in [(1, Vec3::new(0.0, 0.0, 0.0)), (10, Vec3::new(4.0, -1.0, 2.0))] {
+        p.execute("k", SetKey { id: b, frame: f, value: Some(v) }).unwrap();
+    }
+    p.clear_history();
+    let keys_before = p.doc().animation(b).cloned();
+    let at = |p: &Project, f| p.doc().world_matrix_at(b, f).unwrap();
+    let (w1, w10, w5) = (at(&p, 1), at(&p, 10), at(&p, 5));
+    p.reparent_keeping_world(b, Some(a)).unwrap();
+    for (f, w) in [(1, w1), (5, w5), (10, w10)] {
+        assert!(at(&p, f).abs_diff_eq(w, 1e-3), "frame {f} jumped");
+    }
+    assert!(p.undo());
+    assert_eq!(p.doc().animation(b).cloned(), keys_before);
+    assert!(!p.can_undo());
+}

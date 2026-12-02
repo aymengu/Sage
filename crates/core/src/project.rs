@@ -1,6 +1,6 @@
 use crate::document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
-use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetMesh, SetParent, SetSelection, SetTransform};
+use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetAnimation, SetMesh, SetParent, SetSelection, SetTransform};
 use forge_geometry::{EditMesh, Mesh};
 use forge_geometry::glam::Vec3;
 use std::sync::Arc;
@@ -256,8 +256,8 @@ impl Project {
 
     /// Put `id` under `parent` (`None` = top level) **without moving it in the world**, as one undo
     /// step: a `SetParent` plus a `SetTransform` that compensates for the new parent's matrix (Blender's
-    /// default; the bare `SetParent` op keeps the LOCAL transform instead). The base transforms are used,
-    /// not an animated pose, and the object's position keys are left alone (see the README's known gaps).
+    /// default; the bare `SetParent` op keeps the LOCAL transform instead). The base transform is
+    /// compensated and the object's position keys are carried into the new parent's space in the same step.
     /// Refused with nothing changed when the move would be a cycle / a missing object (as `SetParent`) or
     /// when the new local matrix has a skew (`CannotKeepWorld`).
     pub fn reparent_keeping_world(&mut self, id: ObjectId, parent: Option<ObjectId>) -> Result<(), OpError> {
@@ -276,10 +276,18 @@ impl Project {
         if !local.abs_diff_eq(t.matrix(), 1e-3 * (1.0 + local.to_cols_array().iter().fold(0.0f32, |a, v| a.max(v.abs())))) {
             return Err(OpError::CannotKeepWorld(id));
         }
-        self.execute(
-            "Reparent",
-            Batch::new(vec![Box::new(SetParent { id, parent }), Box::new(SetTransform { id, transform: t })]),
-        )
+        let mut ops: Vec<Box<dyn Op>> = vec![Box::new(SetParent { id, parent }), Box::new(SetTransform { id, transform: t })];
+        // Position keys are in the old parent's space: carry them into the new one so the animated
+        // pose keeps its world place too.
+        if let Some(anim) = self.doc.animation(id).filter(|a| !a.is_empty()) {
+            let old_parent_world = match self.doc.object(id).and_then(|o| o.parent) {
+                Some(op) => self.doc.world_matrix(op).ok_or(OpError::MissingObject(op))?,
+                None => forge_geometry::glam::Mat4::IDENTITY,
+            };
+            let to_new = parent_world.inverse() * old_parent_world;
+            ops.push(Box::new(SetAnimation { id, animation: Some(anim.map_positions(|v| to_new.transform_point3(v))) }));
+        }
+        self.execute("Reparent", Batch::new(ops))
     }
 
     /// Delete the selected objects as one undo step (all-or-nothing).

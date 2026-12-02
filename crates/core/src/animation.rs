@@ -52,6 +52,11 @@ impl Animation {
         Some(*a.1 + (*b.1 - *a.1) * t)
     }
 
+    /// A copy with every position key passed through `f` (used to move keys between coordinate spaces).
+    pub fn map_positions(&self, f: impl Fn(Vec3) -> Vec3) -> Animation {
+        Animation { position: self.position.iter().map(|(fr, v)| (*fr, f(*v))).collect() }
+    }
+
     /// Set (`Some`) or remove (`None`) the key at `frame`; returns what was there.
     pub(crate) fn set_position_key(&mut self, frame: i32, value: Option<Vec3>) -> Option<Vec3> {
         match value {
