@@ -692,6 +692,37 @@ impl Blender {
         let n = edges.len();
         self.say(if all_sharp { format!("Crease cleared on {n} edge(s)") } else { format!("Crease set on {n} edge(s)") });
     }
+
+    /// Ctrl E / Ctrl Shift E (also Edit menu): step the crease of the selected edges by `delta`
+    /// (+0.1 / -0.1, clamped 0..=1) as one undo step, and say the value they now have (or that the
+    /// selected edges differ, in which case each moved by the step from its own value).
+    pub(crate) fn adjust_crease(&mut self, delta: f32) {
+        if !self.edit {
+            return self.say("Crease works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        let edges: Vec<(usize, usize)> = self.ed.select.edges.iter().copied().collect();
+        if edges.is_empty() {
+            return self.say("Crease: select at least one edge first");
+        }
+        // The selection is the same before and after, so the checkpoint can follow the change; this
+        // way a no-op leaves no dangling checkpoint behind.
+        let before = self.ed.mesh.clone();
+        if self.ed.mesh.adjust_crease(&edges, delta) == 0 {
+            return self.say("Crease unchanged (already at the limit)");
+        }
+        let after = std::mem::replace(&mut self.ed.mesh, before);
+        self.ed.checkpoint();
+        self.ed.mesh = after;
+        self.commit_edit("Crease", None);
+        self.gpu.drop_frame();
+        match self.ed.mesh.crease_of(&edges) {
+            Some(v) => self.say(format!("Crease {:.1} on {} edge(s)", v, edges.len())),
+            None => self.say(format!("Crease stepped on {} edge(s) (values differ)", edges.len())),
+        }
+    }
 }
 
 /// The patch cage of the editable object. `refine` makes tiny cages finer (see the call site); `on_limit`
