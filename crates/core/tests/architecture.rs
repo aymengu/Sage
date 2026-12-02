@@ -64,3 +64,46 @@ fn every_op_returns_its_inverse() {
     // One extra signature: the trait declaration itself.
     assert_eq!(signatures, impls + 1, "an Op impl has an `apply` that does not return its inverse");
 }
+
+/// Handoff rule 5, enforced: no secret is ever committed. Scans the tracked text of the repo for
+/// the shapes of GitHub tokens and private keys. The patterns are assembled at run time so this
+/// file does not match itself.
+#[test]
+fn no_secrets_in_the_repo() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !matches!(name.as_str(), "target" | ".git" | "node_modules") {
+                    walk(&path, out);
+                }
+            } else if name != "Cargo.lock" {
+                out.push(path);
+            }
+        }
+    }
+    let needles = [
+        ["github", "_pat_"].concat(),
+        ["ghp", "_"].concat(),
+        ["gho", "_"].concat(),
+        ["ghs", "_"].concat(),
+        ["-----BEGIN ", "PRIVATE KEY"].concat(),
+        ["-----BEGIN RSA ", "PRIVATE KEY"].concat(),
+        ["AK", "IA"].concat(),
+    ];
+    let mut files = Vec::new();
+    walk(&root(), &mut files);
+    assert!(files.len() > 20, "found only {} files: the walk itself is broken", files.len());
+    for file in files {
+        let Ok(text) = fs::read_to_string(&file) else { continue }; // binary: skipped
+        for needle in &needles {
+            let at = text.find(needle.as_str()).filter(|i| {
+                // `AKIA` / `ghp_` inside a longer word (a name, a hash) is not a key: need a token-like tail.
+                let tail: String = text[*i + needle.len()..].chars().take(16).collect();
+                tail.len() == 16 && tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || needle.starts_with("-----")
+            });
+            assert!(at.is_none(), "{} looks like it contains a secret ({}...): remove it and revoke it", file.display(), &needle[..needle.len().min(6)]);
+        }
+    }
+}
