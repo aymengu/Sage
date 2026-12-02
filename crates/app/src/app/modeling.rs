@@ -115,6 +115,24 @@ impl Blender {
         }
     }
 
+    /// M in Edit Mode: merge the selected vertices into one at their average (Merge at Center). One undo step.
+    pub(crate) fn merge_selected(&mut self) {
+        if !self.edit {
+            return self.say("Merge works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        match m.merge_vertices(&self.ed.select.verts) {
+            Err(e) => self.say(e),
+            Ok(new) => {
+                self.ed.checkpoint();
+                self.ed.mode = SelectMode::Vertex;
+                self.put_edit_mesh(m, &new, &BTreeSet::new());
+                self.commit_edit("Merge", None);
+                self.say("Merged at center");
+            }
+        }
+    }
+
     /// I (inset), Ctrl B (bevel) and Ctrl R (loop cut) in Edit Mode.
     pub(crate) fn edit_op_start(&mut self, kind: char) {
         if !self.edit {
