@@ -173,7 +173,7 @@ impl Blender {
                 if self.kf[i].remove(&f).is_some() {
                     self.say(format!("Removed keyframe on {} @ {}", NAMES[i], f));
                 } else {
-                    let p = self.pos[i];
+                    let p = self.obj_pos(i);
                     self.kf[i].insert(f, p);
                     self.say(format!("Keyframe on {} @ {}", NAMES[i], f));
                 }

@@ -18,12 +18,12 @@ impl Blender {
                 let (x0, x1) = (sp.iter().map(|a| a[0]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[0]).fold(f32::MIN, f32::max));
                 let (y0, y1) = (sp.iter().map(|a| a[1]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[1]).fold(f32::MIN, f32::max));
                 if p[0] >= x0 - 2.0 && p[0] <= x1 + 2.0 && p[1] >= y0 - 2.0 && p[1] <= y1 + 2.0 {
-                    offer(1, pr.q(self.pos[1])[2]);
+                    offer(1, pr.q(self.obj_pos(1))[2]);
                 }
             }
         }
         if self.visible(2) && !self.view.cam && !self.world {
-            let q = pr.q(self.pos[2]);
+            let q = pr.q(self.obj_pos(2));
             if pr.ok(q) {
                 let s = pr.s(q);
                 let rr = (0.22 * pr.fp / if pr.ortho { pr.dist } else { q[2] }).max(4.0);
@@ -35,14 +35,14 @@ impl Blender {
         if self.visible(0) && !self.view.cam && !self.world {
             let (y, pi, _) = self.cam_orient();
             let cb = basis(y, pi);
-            let k = |a: f32, b: f32, z: f32| [0, 1, 2].map(|i| self.pos[0][i] + cb.r[i] * a + cb.u[i] * b + cb.f[i] * z);
+            let k = |a: f32, b: f32, z: f32| [0, 1, 2].map(|i| self.obj_pos(0)[i] + cb.r[i] * a + cb.u[i] * b + cb.f[i] * z);
             let pts = [k(0., 0., 0.), k(-0.75, 0.42, 1.4), k(0.75, 0.42, 1.4), k(0.75, -0.42, 1.4), k(-0.75, -0.42, 1.4)];
             let sp: Vec<[f32; 2]> = pts.iter().filter_map(|q| pr.pt(*q)).collect();
             if sp.len() == 5 {
                 let (x0, x1) = (sp.iter().map(|a| a[0]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[0]).fold(f32::MIN, f32::max));
                 let (y0, y1) = (sp.iter().map(|a| a[1]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[1]).fold(f32::MIN, f32::max));
                 if p[0] >= x0 - 2.0 && p[0] <= x1 + 2.0 && p[1] >= y0 - 2.0 && p[1] <= y1 + 2.0 {
-                    offer(0, pr.q(self.pos[0])[2] - 50.0);
+                    offer(0, pr.q(self.obj_pos(0))[2] - 50.0);
                 }
             }
         }
@@ -241,7 +241,7 @@ impl Blender {
                 return;
             }
             // No undo step yet: the mesh edit commits as one step when the move is confirmed.
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.pos[1], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(1), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -252,7 +252,7 @@ impl Blender {
                 return;
             }
             self.push_undo();
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.pos[i], rot: self.rot, scl: self.scl, cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -266,7 +266,7 @@ impl Blender {
         let pr = self.proj(area);
         let t = d[0] - d[1];
         if m.mode == 'g' {
-            let at = if m.obj { m.pos } else { self.pos[1] };
+            let at = if m.obj { m.pos } else { self.obj_pos(1) };
             let depth = (if pr.ortho { pr.dist } else { pr.q(at)[2] }).max(0.05);
             let k = depth / pr.fp;
             let mut w = [0, 1, 2].map(|n: usize| pr.b.r[n] * d[0] * k - pr.b.u[n] * d[1] * k);
@@ -284,8 +284,8 @@ impl Blender {
                 }
                 self.pos[m.i] = np;
             } else {
-                let l0 = rotinv(w, self.rot);
-                let l = [l0[0] / self.scl[0], l0[1] / self.scl[1], l0[2] / self.scl[2]];
+                let l0 = rotinv(w, self.cube_rot());
+                let l = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
                 for k2 in &m.sel {
                     self.ed.mesh.pos[*k2] = add(m.cv[*k2], l);
                 }
@@ -426,8 +426,8 @@ impl Blender {
                     let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
                     let kk = depth / pr.fp;
                     let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
-                    let l0 = rotinv(w, self.rot);
-                    let lv = [l0[0] / self.scl[0], l0[1] / self.scl[1], l0[2] / self.scl[2]];
+                    let l0 = rotinv(w, self.cube_rot());
+                    let lv = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
                     nv[i] = add(self.ed.mesh.pos[i], mul(lv, f));
                 }
                 _ => {}

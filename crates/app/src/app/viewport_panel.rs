@@ -61,7 +61,7 @@ impl Blender {
         if let Some(m) = &self.modal {
             let nm = match m.mode { 'g' => "Move", 'r' => "Rotate", 'i' => "Inset", 'b' => "Bevel", 'l' => "Loop Cut", _ => "Scale" };
             let axs = if m.ax >= 0 { format!("  along {}", ["X", "Y", "Z"][m.ax as usize]) } else { String::new() };
-            let vals: V3 = match m.mode { 'g' => self.pos[m.i], 'r' => self.rot.map(|a| a / D2R), _ => self.scl };
+            let vals: V3 = match m.mode { 'g' => self.obj_pos(m.i), 'r' => self.cube_rot().map(|a| a / D2R), _ => self.cube_scl() };
             let t = if let Some(p) = &m.pre {
                 p.status.clone()
             } else if m.obj { format!("{nm}{axs}    X: {:.3}  Y: {:.3}  Z: {:.3}", vals[0], vals[1], vals[2]) } else { format!("{nm}{axs}    {} vertices", m.sel.len()) };

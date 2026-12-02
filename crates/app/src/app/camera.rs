@@ -5,12 +5,12 @@ use crate::prelude::*;
 impl Blender {
     // ── scene math ──
     pub(crate) fn cube_t(&self, a: V3) -> V3 {
-        let s = [a[0] * self.scl[0], a[1] * self.scl[1], a[2] * self.scl[2]];
-        add(rotv(s, self.rot), self.pos[1])
+        let s = [a[0] * self.cube_scl()[0], a[1] * self.cube_scl()[1], a[2] * self.cube_scl()[2]];
+        add(rotv(s, self.cube_rot()), self.obj_pos(1))
     }
 
     pub(crate) fn cam_orient(&self) -> (f32, f32, f32) {
-        let p = self.pos[0];
+        let p = self.obj_pos(0);
         let d = dot(p, p).sqrt().max(1e-3);
         (p[0].atan2(-p[1]), (p[2] / d).asin(), d)
     }
@@ -77,7 +77,7 @@ impl Blender {
     }
 
     pub(crate) fn frame_selected(&mut self) {
-        self.view.t = self.sel.map(|i| self.pos[i]).unwrap_or([0.0; 3]);
+        self.view.t = self.sel.map(|i| self.obj_pos(i)).unwrap_or([0.0; 3]);
         self.view.zoom = if self.sel.is_some() { 2.9 } else { 1.0 };
     }
 
