@@ -36,12 +36,12 @@ impl Blender {
             Act::Cmd(cmd) => self.exec(cmd, cx),
             Act::Tab(i) => self.switch_tab(i),
             Act::Sel(i) => {
-                self.set_visible("Show", [0, 1, 2].map(|k| (k == i).then_some(true)));
+                self.set_visible("Show", |k| (k == i).then_some(true));
                 self.sel = Some(i);
             }
             Act::Eye(i) => {
                 let hide = !self.is_hidden(i);
-                self.set_visible(if hide { "Hide" } else { "Show" }, [0, 1, 2].map(|k| (k == i).then_some(!hide)));
+                self.set_visible(if hide { "Hide" } else { "Show" }, |k| (k == i).then_some(!hide));
                 if hide && self.sel == Some(i) {
                     self.sel = None;
                 }
@@ -164,7 +164,7 @@ impl Blender {
                 if let Some(q) = self.unproject(area, p) {
                     if self.exists(1) {
                         self.say("The Cube is already in the scene");
-                    } else if !self.add_slots("Add Cube", [false, true, false], Some([q[0], q[1], 0.0])).is_empty() {
+                    } else if !self.add_slots("Add Cube", |k| k == 1, Some([q[0], q[1], 0.0])).is_empty() {
                         self.sel = Some(1);
                         self.say("Cube added");
                     }
@@ -416,7 +416,7 @@ impl Blender {
             "a" if m.alt && !self.edit && !rep => self.sel = None,
             "h" if !rep => {
                 if m.alt {
-                    self.set_visible("Unhide All", [Some(true); 3]);
+                    self.set_visible("Unhide All", |_| Some(true));
                 } else if m.shift {
                     self.exec(Cmd::HideUns, cx);
                 } else {

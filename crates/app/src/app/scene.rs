@@ -17,7 +17,7 @@ fn cube_mesh() -> forge_geometry::Mesh {
 
 /// The built-in scene as a document of three objects (camera, cube, light, the order of the app's
 /// fixed slots), and the edit session opened on the cube. `Blender.objs` names the three objects.
-pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
+pub(crate) fn cube_project() -> (Project, EditSession, Vec<ObjectId>) {
     let mesh = cube_mesh();
     let mut proj = Project::new();
     let cam = proj.add_default_camera().expect("an empty project accepts the camera");
@@ -25,7 +25,7 @@ pub(crate) fn cube_project() -> (Project, EditSession, [ObjectId; 3]) {
     let light = proj.add_default_light().expect("the light is a plain object");
     proj.clear_history();
     let ed = EditSession::open(&proj, cube_id).expect("the cube is a mesh object");
-    (proj, ed, [cam, cube_id, light])
+    (proj, ed, vec![cam, cube_id, light])
 }
 
 impl Blender {
@@ -97,18 +97,24 @@ impl Blender {
         Box::new(SetTransform { id: self.objs[i], transform: t })
     }
 
+    /// How many slots there are. Still three (camera, cube, light: what `NAMES`, `new_slot_ops` and the
+    /// `i == 1` special cases assume); every loop over the slots asks this instead of writing `3`.
+    pub(crate) fn nslots(&self) -> usize {
+        self.objs.len()
+    }
+
     /// Is slot `i` hidden (the document's `visible` flag is off)?
     pub(crate) fn is_hidden(&self, i: usize) -> bool {
         !self.proj.doc().object(self.objs[i]).is_none_or(|o| o.visible)
     }
 
-    /// Show / hide slots as ONE undo step; `want[i]` is `Some(visible)` for the slots to change.
+    /// Show / hide slots as ONE undo step; `want(i)` is `Some(visible)` for the slots to change.
     /// Slots that already are as wanted are skipped; no change, no step. Call it BEFORE changing the
     /// selection in the same action, so the step records the state from before.
-    pub(crate) fn set_visible(&mut self, label: &str, want: [Option<bool>; 3]) {
-        let ops: Vec<Box<dyn Op>> = (0..3)
+    pub(crate) fn set_visible(&mut self, label: &str, want: impl Fn(usize) -> Option<bool>) {
+        let ops: Vec<Box<dyn Op>> = (0..self.nslots())
             .filter_map(|i| {
-                let v = want[i]?;
+                let v = want(i)?;
                 // A deleted slot has no object to show or hide (an op on it would refuse the whole step).
                 (self.exists(i) && self.is_hidden(i) == v).then(|| Box::new(SetVisible { id: self.objs[i], visible: v }) as Box<dyn Op>)
             })
@@ -165,7 +171,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { objs: self.objs, sel: self.sel }
+        Snap { objs: self.objs.clone(), sel: self.sel }
     }
 
     /// Leaving the Test world (undo, open): its camera sits at walking height, which would be inside the
@@ -222,11 +228,11 @@ impl Blender {
     /// Give each slot in `want` that has no object a new one, as ONE undo step. Slots that exist are
     /// skipped; nothing to add means no step. Returns the slots added (empty on error, which is said).
     /// The cube goes to `at`; the camera and the light start at their defaults.
-    pub(crate) fn add_slots(&mut self, label: &str, want: [bool; 3], at: Option<V3>) -> Vec<usize> {
+    pub(crate) fn add_slots(&mut self, label: &str, want: impl Fn(usize) -> bool, at: Option<V3>) -> Vec<usize> {
         let mut ops: Vec<Box<dyn Op>> = vec![];
-        let mut ids = self.objs;
+        let mut ids = self.objs.clone();
         let mut added = vec![];
-        let missing: Vec<usize> = (0..3).filter(|i| want[*i] && !self.exists(*i)).collect();
+        let missing: Vec<usize> = (0..self.nslots()).filter(|i| want(*i) && !self.exists(*i)).collect();
         for i in missing {
             let (o, id) = self.new_slot_ops(i, if i == 1 { at } else { None });
             ops.extend(o);
@@ -350,9 +356,9 @@ impl Blender {
             select: self.ed.select.clone(),
             mode: self.ed.mode,
             world: self.world(),
-            present: [0, 1, 2].map(|i| self.exists(i)),
-            xf: [0, 1, 2].map(|i| self.base_xf(i)),
-            anim: [0, 1, 2].map(|i| self.proj.doc().animation(self.objs[i]).cloned()),
+            present: (0..self.nslots()).map(|i| self.exists(i)).collect(),
+            xf: (0..self.nslots()).map(|i| self.base_xf(i)).collect(),
+            anim: (0..self.nslots()).map(|i| self.proj.doc().animation(self.objs[i]).cloned()).collect(),
         });
         self.say("Saved");
     }
@@ -366,7 +372,7 @@ impl Blender {
                 self.ed.checkpoint();
                 // App state, objects, transforms, keyframes and the mesh are ONE undo step.
                 self.tl.begin(&mut self.proj, "Open scene", before);
-                for i in 0..3 {
+                for i in 0..self.nslots().min(s.present.len()) {
                     let id = self.objs[i];
                     let mut added = None;
                     // The cube slot is the Test world or not, as saved.
@@ -410,7 +416,7 @@ impl Blender {
                 // The saved selection; the slots are the objects just made current. The world role was
                 // restored by the ops above, so only the view needs to follow.
                 let mut snap = s.snap;
-                snap.objs = self.objs;
+                snap.objs = self.objs.clone();
                 self.apply_snap(snap);
                 self.leave_world_view(was);
                 self.edit = false;

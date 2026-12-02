@@ -30,7 +30,7 @@ use crate::prelude::*;
 pub(crate) struct Snap {
     /// The document object of each slot (camera, cube, light). A slot that was deleted and added
     /// again names a NEW object (ids are never reused), so the ids travel with undo / redo.
-    pub(crate) objs: [ObjectId; 3],
+    pub(crate) objs: Vec<ObjectId>,
     pub(crate) sel: Option<usize>,
 }
 /// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
@@ -45,9 +45,9 @@ pub(crate) struct Saved {
     pub(crate) world: bool,
     /// Which of the three slots (camera, cube, light) had an object, and their base transforms and
     /// keyframes. Opening re-adds the missing ones and removes the extra ones.
-    pub(crate) present: [bool; 3],
-    pub(crate) xf: [Transform; 3],
-    pub(crate) anim: [Option<Animation>; 3],
+    pub(crate) present: Vec<bool>,
+    pub(crate) xf: Vec<Transform>,
+    pub(crate) anim: Vec<Option<Animation>>,
 }
 #[derive(Clone)]
 pub(crate) struct Modal {
@@ -110,7 +110,7 @@ pub(crate) struct Blender {
     /// Only `EditSession::commit` writes to it, through `tl`.
     proj: Project,
     /// The document objects of the three fixed slots (camera, cube, light).
-    objs: [ObjectId; 3],
+    objs: Vec<ObjectId>,
     /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
     /// which of vertex / edge / face a click picks (`ed.mode`). Tools change the working copy freely;
     /// `commit_edit` makes a tool one undo step in `proj`.
