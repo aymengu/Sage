@@ -32,6 +32,8 @@ pub(crate) struct Snap {
     /// again names a NEW object (ids are never reused), so the ids travel with undo / redo.
     pub(crate) objs: Vec<ObjectId>,
     pub(crate) sel: Option<usize>,
+    /// Which slot the edit session / Test world work on (`Blender.mesh_slot`), so undo and redo put it back.
+    pub(crate) mesh_slot: usize,
 }
 /// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
 /// a project file, README What next 0c).
