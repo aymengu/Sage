@@ -6,9 +6,10 @@ impl Blender {
     // ───────────────────────── viewport ─────────────────────────
     pub(crate) fn viewport(&mut self, d: &mut Dl, r: R4) {
         let [x, y, w, h] = r;
-        let (hh, tbw) = (40.0, 40.0);
+        let hh = if self.sculpt { 46.0 } else { 26.0 };
+        let tbw = 124.0;
         d.rect(r, 5.0, c(0x1c1c1c));
-        let area = [x + tbw - 6.0, y + hh, w - tbw + 6.0, h - hh];
+        let area = [x + tbw, y + hh, w - tbw, h - hh];
         self.vp = Some(area);
         if self.view.shading >= 2 {
             d.rect(area, 0.0, if self.view.shading == 3 { c(0x58564a) } else { c(0x4b4a40) });
@@ -41,7 +42,7 @@ impl Blender {
         }
         d.clip = None;
         // text overlay
-        let ox = x + tbw + 2.0;
+        let ox = x + tbw + 8.0;
         d.text(ox, y + hh + 12.0, &self.view.name(), 10.0, c(0xe4e4e4), 0);
         if self.gpu.on {
             let (gw, gh) = self.gpu.size;
@@ -118,7 +119,13 @@ impl Blender {
                         d.ring([b[0] - 1.0, b[1] - 1.0], 3.2, 1.2, st);
                         d.line([b[0] + 1.5, b[1] + 1.5], [b[0] + 4.0, b[1] + 4.0], 1.2, st);
                     }
-                    1 => d.lines(&[[b[0] - 4.0, b[1], b[0] + 4.0, b[1]], [b[0], b[1] - 4.0, b[0], b[1] + 4.0]], 1.2, st),
+                    1 => {
+                        d.lines(&[[b[0] - 4.0, b[1], b[0] + 4.0, b[1]], [b[0], b[1] - 4.0, b[0], b[1] + 4.0]], 1.2, st);
+                        d.tri([b[0] + 4.5, b[1]], 1.6, 1.0, st);
+                        d.tri([b[0] - 4.5, b[1]], 1.6, -1.0, st);
+                        d.poly(&[[b[0], b[1] - 5.8], [b[0] - 1.6, b[1] - 3.4], [b[0] + 1.6, b[1] - 3.4]], st);
+                        d.poly(&[[b[0], b[1] + 5.8], [b[0] - 1.6, b[1] + 3.4], [b[0] + 1.6, b[1] + 3.4]], st);
+                    }
                     2 => {
                         d.frame([b[0] - 4.0, b[1] - 2.5, 6.0, 5.0], 0.5, 1.2, st);
                         d.tri([b[0] + 3.5, b[1]], 2.0, -1.0, st);
@@ -129,130 +136,86 @@ impl Blender {
                     }
                 }
                 d.hit([b[0] - 9.0, b[1] - 9.0, 18.0, 18.0], Act::VB(j));
+                d.tip([b[0] - 9.0, b[1] - 9.0, 18.0, 18.0], ["Zoom (drag)", "Pan (drag)", "Camera View", "Perspective / Orthographic"][j as usize]);
             }
         }
-        // left toolbar
-        if self.sculpt {
-            d.rect([x + 8.0, y + hh + 8.0, 26.0, 11.0 * 24.0], 3.0, c(0x222222));
-            for i in 0..11usize {
-                let br = [x + 8.0, y + hh + 8.0 + i as f32 * 24.0, 26.0, 23.0];
-                if self.brush == i {
-                    d.rect(br, 3.0, c(0x3d6fe0));
-                } else if self.hov(br) {
-                    d.rect(br, 3.0, c(0x2c2c2c));
-                }
-                d.text(br[0] + 13.0, br[1] + 11.5, BAB[i], 9.5, if self.brush == i { c(0xffffff) } else { c(0xcccccc) }, 1);
-                d.hit(br, Act::Brush(i));
+        // left toolbar: every tool is its icon and its name
+        let rowh = 26.0;
+        let n = if self.sculpt { BRUSHES.len() } else { TOOLS.len() };
+        let cols = [0xf2c46a, 0xf0705a, 0xf5d442, 0x7fd4ee, 0xe8a04c];
+        d.rect([x + 4.0, y + hh + 4.0, tbw - 8.0, n as f32 * rowh + 8.0], 4.0, c(0x222222));
+        for k in 0..n {
+            let br = [x + 8.0, y + hh + 8.0 + k as f32 * rowh, tbw - 16.0, rowh - 2.0];
+            let (on, name) = if self.sculpt { (self.brush == k, BRUSHES[k]) } else { (self.tool == TOOLS[k].0, TOOLS[k].1) };
+            if on {
+                d.rect(br, 3.0, c(0x3d6fe0));
+            } else if self.hov(br) {
+                d.rect(br, 3.0, c(0x2f2f2f));
             }
-        } else {
-            d.rect([x + 8.0, y + hh + 8.0, 26.0, 9.0 * 29.0], 3.0, c(0x222222));
-            let cols = [0xf2c46a, 0xf0705a, 0x6fd0f0, 0x8cd860, 0xf0a050, 0xc0a0f0, 0xf5d442, 0x7fd4ee, 0xe8a04c];
-            for i in 0..9usize {
-                let br = [x + 8.0, y + hh + 8.0 + i as f32 * 29.0, 26.0, 27.0];
-                if self.tool == i {
-                    d.rect(br, 3.0, c(0x3a3a3a));
-                } else if self.hov(br) {
-                    d.rect(br, 3.0, c(0x2c2c2c));
-                }
-                tool_icon(d, i, [br[0] + 13.0, br[1] + 13.5], if self.tool == i { c(0xffffff) } else { c(cols[i]) });
-                d.hit(br, Act::Tool(i));
+            let m = [br[0] + 13.0, br[1] + br[3] / 2.0];
+            let col = if on { c(0xffffff) } else { c(cols[k % cols.len()]) };
+            if self.sculpt {
+                brush_icon(d, k, m, col);
+            } else {
+                tool_icon(d, TOOLS[k].0, m, col);
             }
+            d.text(br[0] + 29.0, br[1] + br[3] / 2.0, name, 10.5, if on { c(0xffffff) } else { c(0xdddddd) }, 0);
+            d.hit(br, if self.sculpt { Act::Brush(k) } else { Act::Tool(TOOLS[k].0) });
         }
         // header
-        d.rect([x, y, w, hh], 5.0, c(0x1d1d1d));
+        d.rect([x, y, w, 26.0], 5.0, c(0x1d1d1d));
+        let wide = w > 1180.0;
+        let lab = |s: &'static str| -> &'static str { if wide { s } else { "" } };
+        let shades: [(&'static str, &'static str, fn(&mut Dl, [f32; 2], Hsla)); 4] = [("Wire", "Wireframe (Shift Z)", icon_wire), ("Solid", "Solid", icon_solid), ("Material", "Material Preview", icon_material), ("Render", "Rendered", icon_render)];
+        let toggles: [(&'static str, &'static str, fn(&mut Dl, [f32; 2], Hsla), u8, bool); 3] = [
+            ("X-Ray", "X-Ray (Alt Z)", icon_xray, 0, self.view.xray),
+            ("Overlays", "Overlays", icon_overlays, 1, self.view.overlays),
+            ("Gizmo", "Gizmo", icon_gizmo, 2, self.view.gizmo),
+        ];
+        // The right side is placed first, so the left side knows how much room it has.
+        let rw: f32 = shades.iter().map(|s| Self::ibtn_w(lab(s.0)) + 3.0).sum::<f32>() + toggles.iter().map(|t| Self::ibtn_w(lab(t.0)) + 3.0).sum::<f32>() + 8.0;
+        let mut rx = x + w - 6.0 - rw;
+        let right0 = rx;
+        for (label, tip, icon, k, on) in toggles {
+            rx = self.ibtn(d, rx, y + 5.0, lab(label), tip, Act::Vtog(k), on, icon);
+        }
+        rx += 8.0;
+        for (i, (label, tip, icon)) in shades.into_iter().enumerate() {
+            rx = self.ibtn(d, rx, y + 5.0, lab(label), tip, Act::Shade(i), self.view.shading == i, icon);
+        }
         let mut hx = x + 6.0;
-        d.rect([hx, y + 4.0, 26.0, 16.0], 3.0, c(0x2b2b2b));
-        d.rect([hx + 5.0, y + 9.0, 9.0, 6.0], 0.5, c(0xf5a54a));
-        d.chevron([hx + 20.0, y + 12.0]);
-        hx += 30.0;
         let mode = if self.edit { "Edit Mode" } else if self.sculpt { "Sculpt Mode" } else { "Object Mode" };
         let mw = mode.len() as f32 * 6.2 + 22.0;
-        d.rect([hx, y + 4.0, mw, 16.0], 3.0, if self.menu.map(|m| m.0) == Some(10) { c(0x3d6fe0) } else { c(0x2b2b2b) });
-        d.text(hx + 8.0, y + 12.0, mode, 10.0, c(0xdddddd), 0);
-        d.chevron([hx + mw - 8.0, y + 12.0]);
-        d.hit([hx, y + 4.0, mw, 16.0], Act::Menu(10, hx, y + 22.0));
+        d.rect([hx, y + 5.0, mw, 16.0], 3.0, if self.menu.map(|m| m.0) == Some(10) { c(0x3d6fe0) } else if self.hov([hx, y + 5.0, mw, 16.0]) { c(0x3a3a3a) } else { c(0x2b2b2b) });
+        d.text(hx + 8.0, y + 13.0, mode, 10.0, c(0xdddddd), 0);
+        d.chevron([hx + mw - 8.0, y + 13.0]);
+        d.hit([hx, y + 5.0, mw, 16.0], Act::Menu(10, hx, y + 24.0));
+        d.tip([hx, y + 5.0, mw, 16.0], "Interaction Mode (Tab)");
         hx += mw + 6.0;
         if self.edit {
             for (i, (n, m)) in [("Vert", SelectMode::Vertex), ("Edge", SelectMode::Edge), ("Face", SelectMode::Face)].into_iter().enumerate() {
-                hx = self.hbtn(d, hx, y + 4.0, n, Act::Cmd(Cmd::SelMode(i as u8)), self.ed.mode == m);
+                hx = self.hbtn(d, hx, y + 5.0, n, Act::Cmd(Cmd::SelMode(i as u8)), self.ed.mode == m);
             }
+            hx += 4.0;
         }
         for (id, n) in [(11, "View"), (12, "Select"), (13, "Add"), (14, "Object")] {
-            if hx > x + w - 260.0 {
+            if hx + n.len() as f32 * 6.4 + 14.0 > right0 - 80.0 {
                 break;
             }
-            hx = self.hmenu(d, hx, y + 4.0, n, id);
+            hx = self.hmenu(d, hx, y + 5.0, n, id);
         }
-        if w > 560.0 {
-            hx += 6.0;
-            hx = self.hbtn(d, hx, y + 4.0, "Test", Act::Cmd(Cmd::TestWorld), self.world());
-            hx = self.hbtn(d, hx, y + 4.0, if self.snap { "Snap On" } else { "Snap Off" }, Act::Cmd(Cmd::Snap), self.snap);
-            let _ = self.hbtn(d, hx, y + 4.0, "Global", Act::Noop, false);
+        hx += 6.0;
+        let sl = if hx + 70.0 < right0 { "Snap" } else { "" };
+        if hx + Self::ibtn_w(sl) < right0 {
+            let _ = self.ibtn(d, hx, y + 5.0, sl, "Snap (Shift Tab)", Act::Cmd(Cmd::Snap), self.snap, icon_snap);
         }
-        // right: shading group + toggles
-        let rx = x + w - 8.0;
-        let sx = rx - 4.0 * 16.0;
-        d.rect([sx, y + 4.0, 64.0, 16.0], 3.0, c(0x2b2b2b));
-        for i in 0..4usize {
-            let br = [sx + i as f32 * 16.0, y + 4.0, 16.0, 16.0];
-            let on = self.view.shading == i;
-            if on {
-                d.rect(br, 3.0, c(0x3d6fe0));
-            }
-            let col = if on { c(0xffffff) } else { c(0xcccccc) };
-            let m = [br[0] + 8.0, br[1] + 8.0];
-            match i {
-                0 => {
-                    d.ring(m, 4.0, 1.0, col);
-                    d.line([m[0] - 4.0, m[1]], [m[0] + 4.0, m[1]], 0.8, col);
-                }
-                1 => d.circle(m, 4.0, col),
-                2 => {
-                    d.ring(m, 4.0, 1.0, col);
-                    d.circle([m[0] - 1.0, m[1]], 2.0, col);
-                }
-                _ => {
-                    d.ring(m, 4.0, 1.0, col);
-                    d.circle([m[0] - 1.2, m[1] - 1.2], 1.4, col);
-                }
-            }
-            d.hit(br, Act::Shade(i));
-        }
-        let mut tx = sx - 4.0;
-        for (k, on) in [(2u8, self.view.gizmo), (1, self.view.overlays), (0, self.view.xray)] {
-            let br = [tx - 17.0, y + 4.0, 17.0, 16.0];
-            d.rect(br, 3.0, if on { c(0x3d6fe0) } else if self.hov(br) { c(0x3a3a3a) } else { c(0x2b2b2b) });
-            let col = if on { c(0xffffff) } else { c(0xbbbbbb) };
-            let m = [br[0] + 8.5, br[1] + 8.0];
-            match k {
-                0 => {
-                    d.frame([m[0] - 3.5, m[1] - 3.5, 5.0, 5.0], 0.0, 1.0, col);
-                    d.frame([m[0] - 1.5, m[1] - 1.5, 5.0, 5.0], 0.0, 1.0, col);
-                }
-                1 => {
-                    d.ring([m[0] - 1.5, m[1]], 3.0, 1.0, col);
-                    d.ring([m[0] + 1.5, m[1]], 3.0, 1.0, col);
-                }
-                _ => {
-                    d.line([m[0] - 3.0, m[1] + 3.0], [m[0] + 3.0, m[1] - 3.0], 1.2, col);
-                    d.tri([m[0] + 3.0, m[1] - 3.0], 1.8, 1.0, col);
-                }
-            }
-            d.hit(br, Act::Vtog(k));
-            tx -= 20.0;
-        }
-        // second header row
-        let y2 = y + 22.0;
+        // second header row (sculpt only): the brush and its two settings
         if self.sculpt {
-            let mut bx = x + 6.0;
-            let nm = BRUSHES[self.brush.min(10)];
-            let bw = nm.len() as f32 * 6.2 + 26.0;
-            d.rect([bx, y2, bw, 16.0], 3.0, c(0x2b2b2b));
-            d.text(bx + 8.0, y2 + 8.0, nm, 10.0, c(0xdddddd), 0);
-            d.chevron([bx + bw - 8.0, y2 + 8.0]);
-            bx += bw + 4.0;
-            for (k, name, key, def, lo, hi, dec) in [(0, "Size", "brush_size", 100.0, 5.0, 250.0, 0u8), (1, "Strength", "brush_str", 0.5, 0.0, 1.0, 3u8)] {
-                let _ = k;
+            let y2 = y + 26.0;
+            let mut bx = x + 8.0;
+            d.text(bx, y2 + 8.0, &format!("Brush: {}", BRUSHES[self.brush.min(3)]), 10.0, c(0xdddddd), 0);
+            bx += 130.0;
+            for (name, key, def, lo, hi, dec) in [("Size", "brush_size", 100.0, 5.0, 250.0, 0u8), ("Strength", "brush_str", 0.5, 0.0, 1.0, 3u8)] {
                 if bx + 130.0 > x + w - 6.0 {
                     break;
                 }
@@ -264,18 +227,6 @@ impl Blender {
                 d.text(sr[0] + sr[2] - 6.0, y2 + 8.0, &format!("{:.*}", dec as usize, v), 9.5, c(0xdddddd), 2);
                 d.hit(sr, Act::Slide(key, lo, hi, dec, sr[0], sr[2]));
                 bx += 128.0;
-            }
-        } else if w > 200.0 {
-            let g = [x + 6.0, y2, 82.0, 16.0];
-            d.rect(g, 3.0, c(0x2b2b2b));
-            d.rect([g[0] + 1.0, g[1], 16.0, 16.0], 3.0, c(0x3d6fe0));
-            for k in 0..5usize {
-                let m = [g[0] + 9.0 + k as f32 * 16.0, g[1] + 8.0];
-                let col = if k == 0 { c(0xffffff) } else { c(0xe8a04c) };
-                d.frame([m[0] - 3.0, m[1] - 3.0, 6.0, 6.0], 0.0, 1.0, col);
-                if k == 0 || k == 1 {
-                    d.rect([m[0] - 1.5, m[1] - 1.5, 3.0, 3.0], 0.0, col);
-                }
             }
         }
     }

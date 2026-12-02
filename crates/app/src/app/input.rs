@@ -14,7 +14,6 @@ impl Blender {
 
     pub(crate) fn do_act(&mut self, a: Act, p: [f32; 2], cx: &mut App) {
         let om = self.menu.take();
-        let od = self.dd.take();
         if self.help {
             self.help = false;
             if matches!(a, Act::CloseMenu) {
@@ -22,15 +21,10 @@ impl Blender {
             }
         }
         match a {
-            Act::Noop | Act::CloseMenu => {}
+            Act::CloseMenu => {}
             Act::Menu(id, x, y) => {
                 if om.map(|q| q.0) != Some(id) {
                     self.menu = Some((id, x, y));
-                }
-            }
-            Act::Dd(k, o, r) => {
-                if od.map(|q| q.0) != Some(k) {
-                    self.dd = Some((k, o, r));
                 }
             }
             Act::Cmd(cmd) => self.exec(cmd, cx),
@@ -101,12 +95,11 @@ impl Blender {
                 _ => self.set_frame(250),
             },
             Act::Key => self.toggle_key(),
-            Act::ShelfTab(i) => self.shelf = i,
         }
     }
 
     pub(crate) fn on_down(&mut self, e: &MouseDownEvent, cx: &mut App) {
-        let p = [f32::from(e.position.x), f32::from(e.position.y)];
+        let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         self.mouse = p;
         self.last = p;
         self.mv = 0.0;
@@ -189,7 +182,7 @@ impl Blender {
     }
 
     pub(crate) fn on_move(&mut self, e: &MouseMoveEvent) {
-        let p = [f32::from(e.position.x), f32::from(e.position.y)];
+        let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         self.mouse = p;
         let (dx, dy) = (p[0] - self.last[0], p[1] - self.last[1]);
         self.last = p;
@@ -279,7 +272,7 @@ impl Blender {
     }
 
     pub(crate) fn on_scroll(&mut self, e: &ScrollWheelEvent) {
-        let p = [f32::from(e.position.x), f32::from(e.position.y)];
+        let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
         let m = e.modifiers;
         if self.modal.as_ref().is_some_and(|m| m.pre.is_some()) {
@@ -363,9 +356,8 @@ impl Blender {
         }
         if k == "escape" {
             self.wld.keys_clear();
-            if self.menu.is_some() || self.dd.is_some() || self.help {
+            if self.menu.is_some() || self.help {
                 self.menu = None;
-                self.dd = None;
                 self.help = false;
             } else if self.playing != 0 {
                 self.playing = 0;
@@ -373,6 +365,14 @@ impl Blender {
             return;
         }
         let over_vp = self.vp.is_some_and(|v| inr(v, self.mouse));
+        if ctrl && m.alt && !rep {
+            match k {
+                "=" | "+" => return self.ui_step(1),
+                "-" => return self.ui_step(-1),
+                "0" => return self.ui_step(0),
+                _ => {}
+            }
+        }
         if self.world() && !self.edit && !self.sculpt && !ctrl && !m.alt && self.world_key(k, m.shift, rep) {
             return;
         }
@@ -421,7 +421,10 @@ impl Blender {
             "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.merge_selected(),
             "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
             "i" if !rep && !self.edit => self.toggle_key(),
-            "q" if !rep => self.tool = (self.tool + 1) % 9,
+            "q" if !rep => {
+                let k = TOOLS.iter().position(|t| t.0 == self.tool).unwrap_or(0);
+                self.tool = TOOLS[(k + 1) % TOOLS.len()].0;
+            }
             "tab" if m.shift => self.exec(Cmd::Snap, cx),
             "tab" if !rep => {
                 if self.edit || self.sculpt {
@@ -480,7 +483,7 @@ impl Blender {
             return;
         }
         if self.sculpt {
-            let b = match k { "x" => Some(0), "c" => Some(1), "g" => Some(2), "s" => Some(3), "m" => Some(4), _ => None };
+            let b = match k { "x" => Some(0), "c" => Some(1), "g" => Some(2), "s" => Some(3), _ => None };
             if let Some(b) = b {
                 self.brush = b;
                 self.say(BRUSHES[b]);

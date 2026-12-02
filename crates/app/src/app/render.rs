@@ -3,9 +3,10 @@ use crate::prelude::*;
 impl Render for Blender {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sz = window.viewport_size();
-        let (w, h) = (f32::from(sz.width), f32::from(sz.height));
+        let s = self.ui;
+        let (w, h) = (f32::from(sz.width) / s, f32::from(sz.height) / s);
         self.tick(window);
-        self.gpu.scale = window.scale_factor();
+        self.gpu.scale = window.scale_factor() * s;
         if self.poll_import() {
             window.request_animation_frame();
         }
@@ -66,13 +67,13 @@ impl Render for Blender {
             root = root.child(
                 canvas(
                     |_b: Bounds<Pixels>, _w: &mut Window, _c: &mut App| (),
-                    move |b: Bounds<Pixels>, _: (), win: &mut Window, _c: &mut App| paint_prims(&prims, b.origin, win),
+                    move |b: Bounds<Pixels>, _: (), win: &mut Window, _c: &mut App| paint_prims(&prims, b.origin, s, win),
                 )
                 .absolute()
                 .size_full(),
             );
             for l in layer.lbls {
-                root = root.child(lbl_div(l));
+                root = root.child(lbl_div(l, s));
             }
         }
         root

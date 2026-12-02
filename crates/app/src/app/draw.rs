@@ -325,3 +325,85 @@ pub(crate) fn tool_icon(d: &mut Dl, i: usize, m: [f32; 2], col: Hsla) {
         }
     }
 }
+
+// ───────────────────────── header and outliner icons (centre `m`, about 14 px) ─────────────────────────
+pub(crate) fn icon_eye(d: &mut Dl, m: [f32; 2], open: bool, col: Hsla) {
+    let top: Vec<[f32; 4]> = (0..8).map(|k| {
+        let (a, b) = (k as f32 / 8.0, (k + 1) as f32 / 8.0);
+        let f = |t: f32| [m[0] - 6.0 + 12.0 * t, m[1] - (std::f32::consts::PI * t).sin() * 3.6];
+        [f(a)[0], f(a)[1], f(b)[0], f(b)[1]]
+    }).collect();
+    let bot: Vec<[f32; 4]> = (0..8).map(|k| {
+        let (a, b) = (k as f32 / 8.0, (k + 1) as f32 / 8.0);
+        let f = |t: f32| [m[0] - 6.0 + 12.0 * t, m[1] + (std::f32::consts::PI * t).sin() * 3.6];
+        [f(a)[0], f(a)[1], f(b)[0], f(b)[1]]
+    }).collect();
+    d.lines(&top, 1.1, col);
+    d.lines(&bot, 1.1, col);
+    if open {
+        d.circle(m, 1.9, col);
+    } else {
+        d.line([m[0] - 5.0, m[1] + 4.5], [m[0] + 5.0, m[1] - 4.5], 1.2, col);
+    }
+}
+pub(crate) fn icon_wire(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.ring(m, 4.6, 1.1, col);
+    d.line([m[0] - 4.6, m[1]], [m[0] + 4.6, m[1]], 0.9, col);
+    d.line([m[0], m[1] - 4.6], [m[0], m[1] + 4.6], 0.9, col);
+}
+pub(crate) fn icon_solid(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.circle(m, 4.6, col);
+}
+pub(crate) fn icon_material(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.ring(m, 4.6, 1.1, col);
+    d.circle([m[0] - 1.2, m[1] + 0.6], 2.6, col);
+}
+pub(crate) fn icon_render(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.ring(m, 4.6, 1.1, col);
+    d.circle([m[0] - 1.4, m[1] - 1.4], 1.5, col);
+}
+pub(crate) fn icon_xray(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.frame([m[0] - 5.0, m[1] - 5.0, 7.0, 7.0], 0.0, 1.1, col);
+    d.frame([m[0] - 2.0, m[1] - 2.0, 7.0, 7.0], 0.0, 1.1, col);
+}
+pub(crate) fn icon_overlays(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.ring([m[0] - 2.2, m[1]], 3.6, 1.1, col);
+    d.ring([m[0] + 2.2, m[1]], 3.6, 1.1, col);
+}
+pub(crate) fn icon_gizmo(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    d.line([m[0] - 4.0, m[1] + 4.0], [m[0] + 3.0, m[1] - 3.0], 1.3, col);
+    d.tri([m[0] + 4.5, m[1] - 4.5], 2.2, 1.0, col);
+    d.line([m[0] - 4.0, m[1] + 4.0], [m[0] - 4.0, m[1] - 3.0], 1.0, col);
+    d.line([m[0] - 4.0, m[1] + 4.0], [m[0] + 3.0, m[1] + 4.0], 1.0, col);
+}
+pub(crate) fn icon_snap(d: &mut Dl, m: [f32; 2], col: Hsla) {
+    // a magnet: a U with two tips
+    let pts: Vec<[f32; 2]> = (0..=10).map(|k| {
+        let a = std::f32::consts::PI * k as f32 / 10.0;
+        [m[0] + a.cos() * 4.0, m[1] - 0.5 + a.sin() * 4.0]
+    }).collect();
+    let segs: Vec<[f32; 4]> = pts.windows(2).map(|w| [w[0][0], w[0][1], w[1][0], w[1][1]]).collect();
+    d.lines(&segs, 1.6, col);
+    d.line([m[0] - 4.0, m[1] - 0.5], [m[0] - 4.0, m[1] - 4.5], 1.6, col);
+    d.line([m[0] + 4.0, m[1] - 0.5], [m[0] + 4.0, m[1] - 4.5], 1.6, col);
+}
+/// Sculpt brushes (index into `BRUSHES`).
+pub(crate) fn brush_icon(d: &mut Dl, i: usize, m: [f32; 2], col: Hsla) {
+    let p = |x: f32, y: f32| [m[0] + x, m[1] + y];
+    match i {
+        0 => {
+            d.circle(p(-2.5, 2.5), 3.0, col);
+            d.line(p(0.0, 0.0), p(5.5, -5.5), 1.8, col);
+        }
+        1 => d.poly(&[p(-6.0, 3.0), p(-3.0, -3.0), p(6.0, -3.0), p(3.0, 3.0)], col),
+        2 => tool_icon(d, 2, m, col),
+        _ => {
+            let pts: Vec<[f32; 2]> = (0..=12).map(|k| {
+                let t = k as f32 / 12.0;
+                p(-6.0 + 12.0 * t, (t * std::f32::consts::TAU * 1.5).sin() * 2.5)
+            }).collect();
+            let segs: Vec<[f32; 4]> = pts.windows(2).map(|w| [w[0][0], w[0][1], w[1][0], w[1][1]]).collect();
+            d.lines(&segs, 1.3, col);
+        }
+    }
+}

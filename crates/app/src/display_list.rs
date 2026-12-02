@@ -30,10 +30,12 @@ pub(crate) struct Dl {
     pub(crate) li: usize,
     pub(crate) hits: Vec<(R4, Act)>,
     pub(crate) clip: Option<R4>,
+    /// Hover labels: (area, text). The overlay shows the last one under the mouse.
+    pub(crate) tips: Vec<(R4, String)>,
 }
 impl Dl {
     pub(crate) fn new() -> Self {
-        Dl { layers: vec![Layer::default(), Layer::default()], li: 0, hits: vec![], clip: None }
+        Dl { layers: vec![Layer::default(), Layer::default()], li: 0, hits: vec![], clip: None, tips: vec![] }
     }
     pub(crate) fn cur(&mut self) -> &mut Layer {
         let i = self.li;
@@ -41,6 +43,9 @@ impl Dl {
     }
     pub(crate) fn hit(&mut self, r: R4, a: Act) {
         self.hits.push((r, a));
+    }
+    pub(crate) fn tip(&mut self, r: R4, s: &str) {
+        self.tips.push((r, s.to_string()));
     }
     pub(crate) fn rect(&mut self, r: R4, rad: f32, col: Hsla) {
         self.rect_b(r, rad, col, 0.0, none());
@@ -160,16 +165,16 @@ impl Dl {
     }
 }
 
-pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, window: &mut Window) {
-    let pt = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
+pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, ui: f32, window: &mut Window) {
+    let pt = |x: f32, y: f32| point(o.x + px(x * ui), o.y + px(y * ui));
     for p in prims {
         match p {
             Prim::Rect { r, rad, col, bw, bc } => {
-                let b = Bounds::new(pt(r[0], r[1]), size(px(r[2]), px(r[3])));
+                let b = Bounds::new(pt(r[0], r[1]), size(px(r[2] * ui), px(r[3] * ui)));
                 let mut q = fill(b, *col);
-                q.corner_radii = Corners::all(px(*rad));
+                q.corner_radii = Corners::all(px(*rad * ui));
                 if *bw > 0.0 {
-                    q.border_widths = Edges::all(px(*bw));
+                    q.border_widths = Edges::all(px(*bw * ui));
                     q.border_color = *bc;
                 }
                 window.paint_quad(q);
@@ -186,11 +191,11 @@ pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, window: &mut Window)
                 }
             }
             Prim::Img { r, img } => {
-                let b = Bounds::new(pt(r[0], r[1]), size(px(r[2]), px(r[3])));
+                let b = Bounds::new(pt(r[0], r[1]), size(px(r[2] * ui), px(r[3] * ui)));
                 let _ = window.paint_image(b, Corners::all(px(0.0)), img.clone(), 0, false);
             }
             Prim::Lines { s, w, col } => {
-                let mut pb = PathBuilder::stroke(px(*w));
+                let mut pb = PathBuilder::stroke(px(*w * ui));
                 for g in s {
                     pb.move_to(pt(g[0], g[1]));
                     pb.line_to(pt(g[2], g[3]));
@@ -203,16 +208,16 @@ pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, window: &mut Window)
     }
 }
 
-pub(crate) fn lbl_div(l: Lbl) -> gpui::Div {
+pub(crate) fn lbl_div(l: Lbl, s: f32) -> gpui::Div {
     let d = div()
         .absolute()
-        .left(px(l.x))
-        .top(px(l.y))
-        .w(px(l.w))
-        .h(px(l.h))
+        .left(px(l.x * s))
+        .top(px(l.y * s))
+        .w(px(l.w * s))
+        .h(px(l.h * s))
         .flex()
         .items_center()
-        .text_size(px(l.sz))
+        .text_size(px(l.sz * s))
         .text_color(l.col)
         .whitespace_nowrap();
     let d = match l.al {

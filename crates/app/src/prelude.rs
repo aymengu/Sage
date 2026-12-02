@@ -19,7 +19,7 @@ pub(crate) use std::time::Instant;
 
 pub(crate) use crate::{
     actions::*,
-    app::{menu_items, tool_icon, Blender, Drag, GAx, Modal, Saved, Snap},
+    app::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, menu_items, tool_icon, Blender, Drag, GAx, Modal, Saved, Snap},
     clip::*,
     consts::*,
     display_list::*,

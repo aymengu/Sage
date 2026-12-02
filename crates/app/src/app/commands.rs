@@ -19,6 +19,13 @@ impl Blender {
         self.view.shading = match i { 3 => 2, 4 => 3, _ => 1 };
     }
 
+    /// Make the whole interface larger (+1), smaller (-1) or default size (0).
+    pub(crate) fn ui_step(&mut self, dir: i32) {
+        self.ui = if dir == 0 { UI_SCALE_DEFAULT } else { (self.ui + 0.1 * dir as f32).clamp(UI_SCALE_MIN, UI_SCALE_MAX) };
+        self.ui = (self.ui * 10.0).round() / 10.0;
+        self.say(format!("UI scale {:.0}%", self.ui * 100.0));
+    }
+
     pub(crate) fn set_mode(&mut self, m: u8) {
         if m != 0 && (self.sel != Some(self.mesh_slot) || !self.exists(self.mesh_slot)) {
             self.say("Select the Cube first");
@@ -86,6 +93,9 @@ impl Blender {
             Cmd::Save => self.save_scene(),
             Cmd::Open => self.open_scene(),
             Cmd::Quit => cx.quit(),
+            Cmd::UiUp => self.ui_step(1),
+            Cmd::UiDown => self.ui_step(-1),
+            Cmd::UiReset => self.ui_step(0),
             Cmd::ImportObj => self.import_obj_dialog(cx),
             Cmd::ClearImport => self.clear_import(),
             Cmd::EditImported => self.edit_imported(),
