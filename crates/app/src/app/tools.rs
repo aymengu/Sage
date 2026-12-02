@@ -251,7 +251,7 @@ impl Blender {
                 self.say("Only the Cube has rotation and scale");
                 return;
             }
-            self.push_undo();
+            self.begin_xf(nm);
             self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
@@ -282,7 +282,7 @@ impl Blender {
                 if self.snap {
                     np = np.map(|v| (v * 4.0).round() / 4.0);
                 }
-                self.pos[m.i] = np;
+                self.live_xf(m.i, Some(np), None, None);
             } else {
                 let l0 = rotinv(w, self.cube_rot());
                 let l = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
@@ -307,13 +307,14 @@ impl Blender {
         } else if m.obj {
             if m.mode == 'r' {
                 let ax = if m.ax >= 0 { m.ax as usize } else { 2 };
-                self.rot = m.rot;
+                let mut rr = m.rot;
                 let mut av = m.rot[ax] + t * 0.01;
                 if self.snap {
                     let stp = 5.0 * D2R;
                     av = (av / stp).round() * stp;
                 }
-                self.rot[ax] = av;
+                rr[ax] = av;
+                self.live_xf(1, None, Some(rr), None);
             } else {
                 let mut f = (t * 0.005 + 1.0).max(0.01);
                 if self.snap {
@@ -325,7 +326,7 @@ impl Blender {
                         s[n] = (m.scl[n] * f).clamp(0.01, 100.0);
                     }
                 }
-                self.scl = s;
+                self.live_xf(1, None, None, Some(s));
             }
         } else {
             let mut cen = [0.0_f32; 3];
@@ -351,7 +352,13 @@ impl Blender {
     pub(crate) fn modal_end(&mut self, ok: bool) {
         let Some(m) = self.modal.take() else { return };
         if ok {
-            // An object move already has its undo step (pushed when it started); a mesh tool commits now.
+            // An object move is one open group since it started: close it. A mesh tool commits now.
+            if m.obj {
+                self.tl.seal(&mut self.proj);
+                if self.proj.doc().animation(self.objs[m.i]).is_some_and(|a| !a.is_empty()) && m.mode == 'g' {
+                    self.say("Moved the base position; this object has keyframes, so they still decide where it shows");
+                }
+            }
             if !m.obj {
                 let label = if m.back.is_some() {
                     "Extrude"
@@ -370,10 +377,10 @@ impl Blender {
             return;
         }
         if m.obj {
-            self.tl.cancel_last(&mut self.proj);
-            self.pos[m.i] = m.pos;
-            self.rot = m.rot;
-            self.scl = m.scl;
+            // Esc: the open group is undone and the app state it recorded comes back.
+            if let Some(before) = self.tl.cancel_open(&mut self.proj) {
+                self.apply_snap(before);
+            }
         } else if let Some(p) = m.pre.as_deref() {
             self.edit_op_restore(p);
         } else if let Some(b) = m.back {

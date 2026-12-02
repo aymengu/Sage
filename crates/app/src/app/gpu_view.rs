@@ -336,9 +336,9 @@ impl Blender {
         let name = imp.name.clone();
         let before = self.snapshot();
         self.ed.checkpoint();
-        self.pos[1] = [ctr.x, ctr.y, ctr.z];
-        self.rot = [0.0; 3];
-        self.scl = [1.0; 3];
+        // Transform, app state and mesh are ONE undo step (`commit_joined` below).
+        self.tl.begin(&mut self.proj, "Import model", before);
+        self.live_xf(1, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
         self.hidden[1] = false;
         self.deleted[1] = false;
         self.sel = Some(1);
@@ -349,7 +349,9 @@ impl Blender {
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases = creases;
         self.world = false;
-        self.commit_edit("Import model", Some(before));
+        if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Import model") {
+            self.say(format!("Import model: {e}"));
+        }
         self.gpu.imported = None;
         self.gpu.imp_gpu = None;
         self.gpu.drop_frame();
