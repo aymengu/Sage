@@ -739,6 +739,27 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Dissolve Faces: merges the selected faces that touch along an edge into one polygon each (a
+    /// connected patch of selected faces becomes one face with the patch's outline). Only edges with a
+    /// selected face on BOTH sides go; the border between a selected and an unselected face
+    /// stays, so the polygon never swallows its neighbours (that is what dissolving the faces' own
+    /// edges would do). Refused, with nothing changed, when no two selected faces share an edge, or
+    /// for the reasons `dissolve_edges` refuses (a patch around a hole). Returns the new polygons'
+    /// vertices.
+    pub fn dissolve_faces(&mut self, faces: &std::collections::BTreeSet<usize>) -> Result<Vec<usize>, String> {
+        let ef = self.edge_faces();
+        let inner: std::collections::BTreeSet<(usize, usize)> = ef
+            .iter()
+            .filter(|(_, fs)| fs.len() == 2 && fs[0] != fs[1] && fs.iter().all(|f| faces.contains(f)))
+            .map(|(e, _)| *e)
+            .collect();
+        if inner.is_empty() {
+            return Err("Dissolve Faces: select at least two faces that share an edge".into());
+        }
+        let sel = crate::select::Selection::from_edges(self, &inner);
+        self.dissolve_edges(&sel)
+    }
+
     /// Removes each selected edge that two different faces share, merging the faces on both sides into
     /// one polygon (Blender's Dissolve Edges). Faces joined through a chain of selected edges become one
     /// polygon. Refused, with nothing changed, when no selected edge has two faces, or when a merge would
@@ -1696,5 +1717,49 @@ mod tests {
         assert!(m.merge_by_distance(&[true; 8], 10.0).is_err(), "everything into one point");
         assert_eq!((m.pos.clone(), m.faces.clone()), before);
         assert_eq!(m.merge_by_distance(&[true; 8], 0.5).unwrap(), (0, vec![]), "cube corners are 2 apart");
+    }
+
+    /// A flat grid of 3x3 quads (4x4 vertices); face index = y * 3 + x.
+    fn grid3() -> EditMesh {
+        let pos = (0..16).map(|i| [(i % 4) as f32, (i / 4) as f32, 0.]).collect();
+        let mut faces = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                let i = y * 4 + x;
+                faces.push(vec![i, i + 1, i + 5, i + 4]);
+            }
+        }
+        EditMesh::new(pos, faces)
+    }
+
+    #[test]
+    fn dissolve_faces_merges_only_the_selected_patch() {
+        let mut m = grid3();
+        let sel: std::collections::BTreeSet<usize> = [0, 1].into_iter().collect();
+        m.dissolve_faces(&sel).unwrap();
+        assert_eq!(m.faces.len(), 8, "two quads became one, the other seven are untouched");
+        assert_eq!(m.faces.iter().filter(|f| f.len() == 6).count(), 1, "a 2x1 patch is a hexagon outline");
+        assert_eq!(m.faces.iter().filter(|f| f.len() == 4).count(), 7);
+    }
+
+    #[test]
+    fn dissolve_faces_does_not_swallow_unselected_neighbours() {
+        let mut m = grid3();
+        let sel: std::collections::BTreeSet<usize> = [4].into_iter().chain([1, 3]).collect();
+        // Faces 1, 3, 4: 4 touches both 1 and 3, so they become one L-shaped polygon, and 0, 2 stay quads.
+        m.dissolve_faces(&sel).unwrap();
+        assert_eq!(m.faces.len(), 7);
+        assert_eq!(m.faces.iter().filter(|f| f.len() == 8).count(), 1, "an L of three quads has 8 corners");
+    }
+
+    #[test]
+    fn dissolve_faces_needs_two_touching_faces() {
+        let mut m = grid3();
+        let before = (m.pos.clone(), m.faces.clone());
+        for set in [vec![], vec![4], vec![0, 8]] {
+            let sel: std::collections::BTreeSet<usize> = set.into_iter().collect();
+            assert!(m.dissolve_faces(&sel).is_err());
+        }
+        assert_eq!((m.pos.clone(), m.faces.clone()), before, "a refusal changes nothing");
     }
 }

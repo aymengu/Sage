@@ -102,8 +102,13 @@ impl Blender {
             return self.say("Dissolve works in Edit Mode");
         }
         let mut m = self.edit_mesh();
-        // Vertex mode dissolves the two-edge vertices (what dissolving a loop leaves behind); edge / face mode the edges.
-        let res = if self.ed.mode == SelectMode::Vertex { m.dissolve_vertices(&self.ed.select.verts) } else { m.dissolve_edges(&self.ed.select) };
+        // Vertex mode dissolves the two-edge vertices (what dissolving a loop leaves behind), edge mode the edges,
+        // face mode merges the picked faces (only the edges between two picked faces go).
+        let res = match self.ed.mode {
+            SelectMode::Vertex => m.dissolve_vertices(&self.ed.select.verts),
+            SelectMode::Edge => m.dissolve_edges(&self.ed.select),
+            SelectMode::Face => m.dissolve_faces(&self.ed.select.faces),
+        };
         match res {
             Err(e) => self.say(e),
             Ok(new) => {
