@@ -815,6 +815,56 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Removes each selected vertex that has exactly two edges (it only bends or splits an outline, like
+    /// the ones dissolving a loop leaves behind) from the faces around it, so the faces stay as they are
+    /// minus that corner. Vertices with other edge counts, and vertices whose face would drop below three
+    /// corners, are left alone. A crease survives onto the joined edge only when both halves had the same
+    /// value. Refused, with nothing changed, when no vertex qualifies. Returns the two neighbours of every
+    /// removed vertex (the vertices that now end the joined edges).
+    pub fn dissolve_vertices(&mut self, verts: &[bool]) -> Result<Vec<usize>, String> {
+        let mut nbrs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.pos.len()];
+        for f in &self.faces {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                nbrs[a].insert(b);
+                nbrs[b].insert(a);
+            }
+        }
+        let mut smallest = vec![usize::MAX; self.pos.len()];
+        for f in &self.faces {
+            for v in f {
+                smallest[*v] = smallest[*v].min(f.len());
+            }
+        }
+        let mut gone: HashSet<usize> = HashSet::new();
+        for v in 0..self.pos.len() {
+            // A neighbour already removed would change what "two edges" means, so take them one at a time.
+            if verts.get(v).copied().unwrap_or(false) && nbrs[v].len() == 2 && smallest[v] != usize::MAX && smallest[v] > 3 && nbrs[v].iter().all(|n| !gone.contains(n)) {
+                gone.insert(v);
+            }
+        }
+        if gone.is_empty() {
+            return Err("Dissolve: select vertices that have exactly two edges (and sit on faces of four or more corners)".into());
+        }
+        let mut creases = self.creases.clone();
+        let mut keep: Vec<usize> = vec![];
+        for v in &gone {
+            let n: Vec<usize> = nbrs[*v].iter().copied().collect();
+            let (c1, c2) = (creases.remove(&key(*v, n[0])), creases.remove(&key(*v, n[1])));
+            if let (Some(a), Some(b)) = (c1, c2) {
+                if (a - b).abs() < 1e-6 {
+                    creases.insert(key(n[0], n[1]), a);
+                }
+            }
+            keep.extend(n);
+        }
+        let faces: Vec<Vec<usize>> = self.faces.iter().map(|f| f.iter().copied().filter(|v| !gone.contains(v)).collect()).collect();
+        let mut out = EditMesh { pos: self.pos.clone(), faces, creases };
+        let sel_new = out.compact(&keep);
+        *self = out;
+        Ok(sel_new)
+    }
+
     /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
     /// are left out).
     fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
@@ -1210,6 +1260,65 @@ mod tests {
     }
 
     #[test]
+    fn dissolving_the_leftover_vertices_of_a_dissolved_ring_gives_the_cube_back() {
+        let mut m = cube();
+        let ring = m.loop_cut(&flags(8, &[0, 4]), 1, 0.5).unwrap();
+        let mut on = vec![false; m.pos.len()];
+        for v in &ring {
+            on[*v] = true;
+        }
+        m.dissolve_edges(&on).unwrap();
+        let ring: Vec<usize> = (0..m.pos.len()).filter(|v| m.pos[*v][2].abs() < 1e-6).collect();
+        assert_eq!(ring.len(), 4);
+        let mut on = vec![false; m.pos.len()];
+        for v in &ring {
+            on[*v] = true;
+        }
+        let ends = m.dissolve_vertices(&on).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), ends.len()), (8, 6, 8));
+        assert!(m.faces.iter().all(|f| f.len() == 4));
+        assert_sound(&m, "cube again");
+    }
+
+    #[test]
+    fn dissolve_vertices_leaves_real_corners_and_small_faces_alone_and_refuses_cleanly() {
+        let mut c = cube();
+        let before = c.clone();
+        assert!(c.dissolve_vertices(&vec![true; 8]).is_err(), "cube corners have three edges");
+        assert_eq!(c, before);
+        let mut tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], vec![vec![0, 1, 2]]);
+        let t = tri.clone();
+        assert!(tri.dissolve_vertices(&[true, true, true]).is_err());
+        assert_eq!(tri, t);
+    }
+
+    #[test]
+    fn dissolve_vertices_joins_equal_creases_and_drops_unequal_ones() {
+        let mut a = cube();
+        let ring = a.loop_cut(&flags(8, &[0, 4]), 1, 0.5).unwrap();
+        let mut on = vec![false; a.pos.len()];
+        for v in &ring {
+            on[*v] = true;
+        }
+        a.dissolve_edges(&on).unwrap();
+        let mids: Vec<usize> = (0..a.pos.len()).filter(|v| a.pos[*v][2].abs() < 1e-6).collect();
+        let (mut eq, mut ne) = (a.clone(), a.clone());
+        for (m, second) in [(&mut eq, 0.5), (&mut ne, 0.9)] {
+            let v = mids[0];
+            let nb: Vec<usize> = (0..m.pos.len()).filter(|w| m.has_edge(v, *w)).collect();
+            assert_eq!(nb.len(), 2);
+            m.creases.insert(key(v, nb[0]), 0.5);
+            m.creases.insert(key(v, nb[1]), second);
+        }
+        let mut on = vec![false; eq.pos.len()];
+        on[mids[0]] = true;
+        eq.dissolve_vertices(&on).unwrap();
+        ne.dissolve_vertices(&on).unwrap();
+        assert_eq!(eq.creases.values().copied().collect::<Vec<_>>(), vec![0.5]);
+        assert!(ne.creases.is_empty());
+    }
+
+    #[test]
     fn bevel_keeps_creases_on_edges_that_survive() {
         let mut m = cube();
         m.creases.insert((1, 5), 1.0); // a vertical edge that is not bevelled
@@ -1240,11 +1349,12 @@ mod tests {
         for round in 0..400 {
             let density = 0.15 + rnd() * 0.7;
             let sel: Vec<bool> = (0..n).map(|_| rnd() < density).collect();
-            for op in 0..5 {
+            for op in 0..6 {
                 let mut m = base.clone();
                 let r = match op {
                     0 => m.bevel_with(&sel, 0.02 + rnd() * 0.3, 1 + (rnd() * 5.0) as usize, rnd() < 0.5),
                     4 => m.dissolve_edges(&sel),
+                    5 => m.dissolve_vertices(&sel),
                     1 => m.inset(&sel, rnd() * 0.9),
                     2 => m.loop_cut(&sel, 1 + (rnd() * 3.0) as usize, rnd()),
                     _ => m.extrude(&sel),

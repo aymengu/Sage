@@ -96,19 +96,21 @@ impl Blender {
         }
     }
 
-    /// Ctrl X in Edit Mode: dissolve the selected edges (merge the faces on both sides). One undo step.
+    /// Ctrl X in Edit Mode: dissolve the selected edges (merge the faces on both sides), or in vertex mode the selected two-edge vertices. One undo step.
     pub(crate) fn dissolve_selected(&mut self) {
         if !self.edit {
             return self.say("Dissolve works in Edit Mode");
         }
         let mut m = self.edit_mesh();
-        match m.dissolve_edges(&self.ed.select) {
+        // Vertex mode dissolves the two-edge vertices (what dissolving a loop leaves behind); edge / face mode the edges.
+        let res = if self.ed.mode == SelectMode::Vertex { m.dissolve_vertices(&self.ed.select.verts) } else { m.dissolve_edges(&self.ed.select) };
+        match res {
             Err(e) => self.say(e),
             Ok(new) => {
                 self.ed.checkpoint();
                 self.put_edit_mesh(m, &new, &BTreeSet::new());
                 self.commit_edit("Dissolve", None);
-                self.say("Dissolved the selected edges");
+                self.say("Dissolved the selection");
             }
         }
     }
