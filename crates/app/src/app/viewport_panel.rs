@@ -54,7 +54,17 @@ impl Blender {
         d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);
         if self.edit {
             let s = &self.ed.select;
-            d.text(ox, y + hh + 36.0, &format!("Vertices  {}/{}    Edges  {}    Faces  {}/{}", s.vert_count(), self.ed.mesh.pos.len(), s.edges.len(), s.faces.len(), self.ed.mesh.faces.len()), 10.0, c(0xcccccc), 0);
+            // The crease of the picked edges stays on screen: one value when they agree, "mixed" when not.
+            let crease = if s.edges.is_empty() {
+                String::new()
+            } else {
+                let picked: Vec<(usize, usize)> = s.edges.iter().copied().collect();
+                match self.ed.mesh.crease_of(&picked) {
+                    Some(v) => format!("    Crease  {v:.2}"),
+                    None => "    Crease  mixed".to_string(),
+                }
+            };
+            d.text(ox, y + hh + 36.0, &format!("Vertices  {}/{}    Edges  {}    Faces  {}/{}{crease}", s.vert_count(), self.ed.mesh.pos.len(), s.edges.len(), s.faces.len(), self.ed.mesh.faces.len()), 10.0, c(0xcccccc), 0);
         } else if self.sculpt {
             d.text(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
         }
