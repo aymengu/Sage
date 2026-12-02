@@ -147,3 +147,61 @@ fn evaluation_shares_meshes_with_the_document() {
     }
     let _ = b;
 }
+
+#[test]
+fn duplicate_selected_copies_all_in_one_step_with_unique_names() {
+    use forge_core::ops::SetSelection;
+    let mut p = Project::new();
+    let a = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
+    let b = p.add_mesh_object("Cube", Mesh::cube(2.0)).unwrap(); // same name on purpose
+    p.execute("Sel", SetSelection { ids: vec![a, b] }).unwrap();
+    let copies = p.duplicate_selected().unwrap();
+    assert_eq!(copies.len(), 2);
+    let mut names: Vec<_> = copies.iter().map(|c| p.doc().object(*c).unwrap().name.clone()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 2, "unique inside the batch: {names:?}");
+    assert_eq!(p.doc().objects().count(), 4);
+    assert_eq!(p.doc().selection().len(), 2);
+    assert!(copies.iter().all(|c| p.doc().selection().contains(c)));
+    assert!(p.undo());
+    assert_eq!(p.doc().objects().count(), 2, "one step for both");
+    assert_eq!(p.doc().selection(), &[a, b]);
+    assert!(p.redo());
+    assert_eq!(p.doc().objects().count(), 4);
+}
+
+#[test]
+fn duplicate_selected_keeps_a_selected_group_together() {
+    use forge_core::ops::SetSelection;
+    let mut p = Project::new();
+    let parent = p.add_mesh_object("Parent", Mesh::cube(1.0)).unwrap();
+    let child = p.add_mesh_object("Child", Mesh::cube(1.0)).unwrap();
+    let lone = p.add_mesh_object("Lone", Mesh::cube(1.0)).unwrap();
+    p.reparent_keeping_world(child, Some(parent)).unwrap();
+    p.reparent_keeping_world(lone, Some(parent)).unwrap();
+    // Select the child first, then the parent: order of selection must not matter.
+    p.execute("Sel", SetSelection { ids: vec![child, parent] }).unwrap();
+    let copies = p.duplicate_selected().unwrap();
+    let parent_copy = copies.iter().copied().find(|c| p.doc().object(*c).unwrap().parent.is_none()).unwrap();
+    let child_copy = copies.iter().copied().find(|c| *c != parent_copy).unwrap();
+    assert_eq!(p.doc().object(child_copy).unwrap().parent, Some(parent_copy), "under the copy, not the original");
+
+    // A selected child whose parent is NOT selected stays under the original parent.
+    p.execute("Sel", SetSelection { ids: vec![lone] }).unwrap();
+    let c = p.duplicate_selected().unwrap()[0];
+    assert_eq!(p.doc().object(c).unwrap().parent, Some(parent));
+}
+
+#[test]
+fn duplicate_selected_with_nothing_selected_is_no_step() {
+    use forge_core::ops::SetSelection;
+    let mut p = Project::new();
+    let a = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
+    p.execute("Sel", SetSelection { ids: vec![] }).unwrap();
+    let (rev, label) = (p.revision(), p.undo_label().map(str::to_string));
+    assert_eq!(p.duplicate_selected().unwrap(), vec![]);
+    assert_eq!(p.revision(), rev);
+    assert_eq!(p.undo_label().map(str::to_string), label);
+    let _ = a;
+}

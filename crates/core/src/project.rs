@@ -329,6 +329,64 @@ impl Project {
         Ok(new_id)
     }
 
+    /// Duplicate every selected object as one undo step (Shift+D on a selection). Each copy is made
+    /// like [`Project::duplicate_object`]; names stay unique inside the batch; when an object and its
+    /// parent are both selected the copy hangs under the parent's COPY (the group keeps its shape),
+    /// otherwise under the original parent. The copies become the selection. An empty selection is
+    /// `Ok(vec![])` and no step. All-or-nothing.
+    pub fn duplicate_selected(&mut self) -> Result<Vec<ObjectId>, OpError> {
+        let mut ids: Vec<ObjectId> = self.doc.selection().to_vec();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        for id in &ids {
+            self.doc.object(*id).ok_or(OpError::MissingObject(*id))?;
+        }
+        // Parents before children, so a copy's parent already exists when it is added.
+        let depth = |doc: &Document, mut id: ObjectId| {
+            let mut d = 0;
+            while let Some(p) = doc.object(id).and_then(|o| o.parent) {
+                d += 1;
+                id = p;
+            }
+            d
+        };
+        ids.sort_by_key(|id| depth(&self.doc, *id));
+        let mut copy_of = std::collections::HashMap::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut ops: Vec<Box<dyn Op>> = Vec::new();
+        let mut made = Vec::new();
+        for id in ids {
+            let mut object = self.doc.object(id).expect("checked above").clone();
+            let animation = self.doc.animation(id).cloned();
+            object.name = self.doc.unique_name_avoiding(&object.name, &names);
+            names.push(object.name.clone());
+            object.role = crate::document::ObjectRole::Normal;
+            if let Some(p) = object.parent {
+                if let Some(pc) = copy_of.get(&p) {
+                    object.parent = Some(*pc);
+                }
+            }
+            let new_id = self.new_object_id();
+            if let ObjectKind::Mesh(m) = &object.kind {
+                let mesh = self.doc.mesh(*m).ok_or(OpError::MissingMesh(*m))?.clone();
+                let new_mesh = self.new_mesh_id();
+                object.kind = ObjectKind::Mesh(new_mesh);
+                ops.push(Box::new(AddMesh { id: new_mesh, mesh }));
+            }
+            ops.push(Box::new(AddObject { id: new_id, object }));
+            if animation.is_some() {
+                ops.push(Box::new(SetAnimation { id: new_id, animation }));
+            }
+            copy_of.insert(id, new_id);
+            made.push(new_id);
+        }
+        ops.push(Box::new(SetSelection { ids: made.clone() }));
+        self.execute("Duplicate", Batch::new(ops))?;
+        Ok(made)
+    }
+
     /// Delete the selected objects as one undo step (all-or-nothing).
     pub fn delete_selected(&mut self) -> Result<(), OpError> {
         let ids = self.doc.selection().to_vec();
