@@ -164,7 +164,7 @@ impl Blender {
                 if let Some(q) = self.unproject(area, p) {
                     if self.exists(1) {
                         self.say("The Cube is already in the scene");
-                    } else if !self.add_slots("Add Cube", [false, true, false], Some([q[0], q[1], 0.0])).is_empty() {
+                    } else if !self.add_slots("Add Cube", |k| k == 1, Some([q[0], q[1], 0.0])).is_empty() {
                         self.sel = Some(1);
                         self.say("Cube added");
                     }
