@@ -171,7 +171,7 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { objs: self.objs.clone(), sel: self.sel }
+        Snap { objs: self.objs.clone(), sel: self.sel, mesh_slot: self.mesh_slot }
     }
 
     /// Leaving the Test world (undo, open): its camera sits at walking height, which would be inside the
@@ -188,6 +188,7 @@ impl Blender {
     pub(crate) fn apply_snap(&mut self, s: Snap) {
         self.objs = s.objs;
         self.sel = s.sel;
+        self.mesh_slot = s.mesh_slot;
         // Undo / redo of a delete + add moves the cube slot to another object: edit that one.
         self.retarget_edit();
     }
