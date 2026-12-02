@@ -53,7 +53,7 @@ impl WorldState {
 
 impl Blender {
     pub(crate) fn zoom_max(&self) -> f32 {
-        if self.world { WORLD_ZOOM_MAX } else { 80.0 }
+        if self.world() { WORLD_ZOOM_MAX } else { 80.0 }
     }
 
     /// Turns the editable object into the endless world's window and shows it as patch surface. Undoable.
@@ -62,7 +62,7 @@ impl Blender {
         let cv: Vec<V3> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
         let cf: Vec<Vec<usize>> = window_faces().iter().map(|f| f.iter().map(|i| *i as usize).collect()).collect();
         // Loading again from inside the world keeps the camera from before the first load.
-        let view_before = if self.world { self.wld.view_before.take() } else { Some(self.view.clone()) };
+        let view_before = if self.world() { self.wld.view_before.take() } else { Some(self.view.clone()) };
         let before = self.snapshot();
         self.ed.checkpoint();
         // Transform, app state and mesh are ONE undo step (`commit_joined` below).
@@ -71,6 +71,7 @@ impl Blender {
         self.live_add(1);
         self.live_xf(1, Some([0.0; 3]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
+        self.live_role(1, ObjectRole::EndlessWorld);
         self.sel = Some(1);
         self.edit = false;
         self.sculpt = false;
@@ -79,8 +80,7 @@ impl Blender {
         self.ed.mesh.pos = cv;
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases.clear();
-        self.world = true;
-        // The mesh and the world flag undo together. Walking only re-centres the working copy
+        // The mesh and the world role (a document op in the same group) undo together. Walking only re-centres the working copy
         // (see `world_step`): that is session state and is never committed.
         if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Test world") {
             self.say(format!("Test world: {e}"));
@@ -133,7 +133,7 @@ impl Blender {
     }
 
     pub(crate) fn on_key_up(&mut self, e: &KeyUpEvent) {
-        if self.world {
+        if self.world() {
             self.wld.keys.remove(e.keystroke.key.as_str());
             self.wld.run = e.keystroke.modifiers.shift;
         }
@@ -141,7 +141,7 @@ impl Blender {
 
     /// Per-frame walking: input, gravity, collision, re-centring the window, camera.
     pub(crate) fn walk_tick(&mut self, dt: f32, window: &mut Window) {
-        if !self.world || self.edit || self.sculpt || self.modal.is_some() || self.wld.heights.is_empty() {
+        if !self.world() || self.edit || self.sculpt || self.modal.is_some() || self.wld.heights.is_empty() {
             return;
         }
         let held = |ks: &[&str]| ks.iter().any(|k| self.wld.keys.contains(*k));

@@ -342,6 +342,8 @@ impl Blender {
         self.live_add(1);
         self.live_xf(1, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
+        // Importing into the Test world makes it an ordinary mesh again.
+        self.live_role(1, ObjectRole::Normal);
         self.sel = Some(1);
         self.edit = false;
         self.modal = None;
@@ -349,7 +351,6 @@ impl Blender {
         self.ed.mesh.pos = cv;
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases = creases;
-        self.world = false;
         if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Import model") {
             self.say(format!("Import model: {e}"));
         }
@@ -513,7 +514,9 @@ impl Blender {
         // A quick preview is on screen and the cage has been still long enough: build the exact surface now.
         let same_cage = self.gpu.patch_gpu.as_ref().is_some_and(|(key, _)| key == &gk);
         let preview_pending = use_patch && self.gpu.patch_fast && !self.gpu.patch_exact_done && same_cage;
-        let rest = if self.world { PATCH_REST_WORLD } else { PATCH_REST };
+        // Read once: `patch` below borrows `self.gpu` mutably, and `world()` borrows all of `self`.
+        let in_world = self.world();
+        let rest = if in_world { PATCH_REST_WORLD } else { PATCH_REST };
         let rested = preview_pending && self.gpu.patch_edit_at.elapsed() >= rest;
         // The exact surface that replaces a preview is fitted on a worker thread (the UI never stalls): start the
         // fit once the cage rests, and swap the result in when it is done.
@@ -546,7 +549,7 @@ impl Blender {
                 // normal jumps across patch edges stay under about half a degree.
                 // The quick preview skips that refinement and the exact limit-patch fit, which is what made dragging slow.
                 // In the Test world the preview cage sits on the limit points, so it already lies on the exact surface.
-                let cage = make_cage(&self.ed.mesh.faces, &world, &self.ed.mesh.creases, if live { 24 } else { 100 }, live && self.world);
+                let cage = make_cage(&self.ed.mesh.faces, &world, &self.ed.mesh.creases, if live { 24 } else { 100 }, live && in_world);
                 let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
                 let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
                 match up {
@@ -569,7 +572,7 @@ impl Blender {
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
             // The endless world fades into its sky: fog (the same colour as the sky's horizon) that is 98% thick at
             // 85% of the way to the window's rim, so the rim and the far cells never show.
-            let fog = if self.world {
+            let fog = if in_world {
                 let d = forge_geometry::world_horizon() * WORLD_FOG_AT;
                 [SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2], d]
             } else {
@@ -585,10 +588,10 @@ impl Blender {
             // Polygons (quads): what was drawn this frame, and what the surface holds at its deepest level.
             // In the world the surface is analytic (bicubic patches), so its "full detail" count is taken at the
             // world's own deep level even when nothing is zoomed in: patches x 4^level, a theoretical count.
-            let level = if self.world { f.stats.lmax.max(WORLD_FULL_LEVEL) } else { f.stats.lmax };
+            let level = if in_world { f.stats.lmax.max(WORLD_FULL_LEVEL) } else { f.stats.lmax };
             self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(level as i32)));
             let mut pixels = f.rgba;
-            if self.world {
+            if in_world {
                 let sky = SkyView { right: view.right, up: view.up, forward: view.forward, focal_px: view.focal_px, center_px: view.center_px, world_up: Vec3::Z };
                 fill_sky(&mut pixels, w, h, &sky, &SkyColors::default());
             }

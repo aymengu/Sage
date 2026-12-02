@@ -22,9 +22,9 @@ use crate::prelude::*;
 
 // ───────────────────────── app state ─────────────────────────
 /// App state that does not live in the `Project` yet (README, What next 0b-app): the object
-/// selection, the world flag and which document object each slot names. Transforms, keyframes,
-/// visibility (step 4a) and existence (step 4b: a deleted slot has no object in the document) are in
-/// the `Project`. The mesh and its edit selection are NOT here: they are the `Project` mesh and
+/// selection and which document object each slot names. Transforms, keyframes, visibility (step 4a),
+/// existence (step 4b: a deleted slot has no object in the document) and the Test world flag (step 5:
+/// the cube object's `ObjectRole`) are in the `Project`. The mesh and its edit selection are NOT here: they are the `Project` mesh and
 /// `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
 #[derive(Clone)]
 pub(crate) struct Snap {
@@ -32,8 +32,6 @@ pub(crate) struct Snap {
     /// again names a NEW object (ids are never reused), so the ids travel with undo / redo.
     pub(crate) objs: [ObjectId; 3],
     pub(crate) sel: Option<usize>,
-    /// The test world is loaded (see `test_world.rs`).
-    pub(crate) world: bool,
 }
 /// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
 /// a project file, README What next 0c).
@@ -43,6 +41,8 @@ pub(crate) struct Saved {
     pub(crate) mesh: EditMesh,
     pub(crate) select: Selection,
     pub(crate) mode: SelectMode,
+    /// The cube slot was the Test world (its `ObjectRole`); opening restores the role.
+    pub(crate) world: bool,
     /// Which of the three slots (camera, cube, light) had an object, and their base transforms and
     /// keyframes. Opening re-adds the missing ones and removes the extra ones.
     pub(crate) present: [bool; 3],
@@ -124,8 +124,6 @@ pub(crate) struct Blender {
     ann: Vec<Vec<[f32; 2]>>,
     meas: Vec<V3>,
     snap: bool,
-    /// The "Test" world is the editable object: hides the cage wireframe, enables fly keys and a deeper zoom.
-    pub(crate) world: bool,
     /// The endless world's window and player (see `test_world.rs`).
     wld: test_world::WorldState,
     shelf: usize,
@@ -173,7 +171,6 @@ impl Blender {
             ann: vec![],
             meas: vec![],
             snap: false,
-            world: false,
             wld: test_world::WorldState::new(),
             shelf: 0,
             toast: Some(("Welcome — press F1 for shortcuts".to_string(), Instant::now())),
@@ -209,6 +206,13 @@ impl Blender {
 
     pub(crate) fn visible(&self, i: usize) -> bool {
         self.exists(i) && !self.is_hidden(i)
+    }
+
+    /// Is the editable object the endless Test world? The flag is the cube object's role in the
+    /// document (`SetRole`), so it undoes with the mesh it describes. It hides the cage wireframe and
+    /// enables fly keys and a deeper zoom. A deleted cube is not a world.
+    pub(crate) fn world(&self) -> bool {
+        self.proj.doc().object(self.objs[1]).is_some_and(|o| o.role == ObjectRole::EndlessWorld)
     }
 
     pub(crate) fn editing(&self) -> bool {

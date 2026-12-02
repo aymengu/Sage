@@ -1,6 +1,6 @@
 //! Scene state, the single undo timeline and save/load. Object transforms, keyframes, visibility and
-//! existence (delete / add) are document state; `Snap` keeps the object selection, the world flag and
-//! which document object each slot names (README What next 0b).
+//! existence (delete / add) and the Test world flag (`ObjectRole`) are document state; `Snap` keeps the
+//! object selection and which document object each slot names (README What next 0b).
 //!
 //! **Undo has one timeline** (`Blender.tl`, `forge_core::Timeline`): a step is app state (`Snap`),
 //! a committed mesh edit in the `Project`, or both. Mesh tools change `ed.mesh` freely and call
@@ -111,6 +111,17 @@ impl Blender {
         }
     }
 
+    /// Give slot `i` a role inside the open group (`Timeline::begin`); the Test world is the cube
+    /// slot's `ObjectRole::EndlessWorld`. A deleted slot has no object to change.
+    pub(crate) fn live_role(&mut self, i: usize, role: ObjectRole) {
+        if !self.exists(i) {
+            return;
+        }
+        if let Err(e) = self.tl.live(&mut self.proj, Box::new(SetRole { id: self.objs[i], role })) {
+            self.say(format!("Role: {e}"));
+        }
+    }
+
     /// Start an undoable object change whose ops follow often (a drag): see `Timeline::begin`.
     pub(crate) fn begin_xf(&mut self, label: &str) {
         let before = self.snapshot();
@@ -139,19 +150,23 @@ impl Blender {
 
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
-        Snap { objs: self.objs, sel: self.sel, world: self.world }
+        Snap { objs: self.objs, sel: self.sel }
     }
 
-    pub(crate) fn apply_snap(&mut self, s: Snap) {
-        // Leaving the Test world: its camera sits at walking height, which would be inside the restored object.
-        if self.world && !s.world {
+    /// Leaving the Test world (undo, open): its camera sits at walking height, which would be inside the
+    /// restored object, so the view from before the world comes back. `was` is `world()` from BEFORE the
+    /// history moved: the flag is the document's now, so it is already the new value when this runs.
+    fn leave_world_view(&mut self, was: bool) {
+        if was && !self.world() {
             if let Some(v) = self.wld.view_before.clone() {
                 self.view = v;
             }
         }
+    }
+
+    pub(crate) fn apply_snap(&mut self, s: Snap) {
         self.objs = s.objs;
         self.sel = s.sel;
-        self.world = s.world;
         // Undo / redo of a delete + add moves the cube slot to another object: edit that one.
         self.retarget_edit();
     }
@@ -268,12 +283,13 @@ impl Blender {
     }
 
     pub(crate) fn undo_step(&mut self) {
-        let now = self.snapshot();
+        let (now, was) = (self.snapshot(), self.world());
         match self.tl.undo(&mut self.proj, &mut self.ed, move || now) {
             Some(m) => {
                 if let Some(s) = m.restore {
                     self.apply_snap(s);
                 }
+                self.leave_world_view(was);
                 self.follow_project(m.mesh);
                 self.say("Undo");
             }
@@ -282,12 +298,13 @@ impl Blender {
     }
 
     pub(crate) fn redo_step(&mut self) {
-        let now = self.snapshot();
+        let (now, was) = (self.snapshot(), self.world());
         match self.tl.redo(&mut self.proj, &mut self.ed, move || now) {
             Some(m) => {
                 if let Some(s) = m.restore {
                     self.apply_snap(s);
                 }
+                self.leave_world_view(was);
                 self.follow_project(m.mesh);
                 self.say("Redo");
             }
@@ -303,7 +320,6 @@ impl Blender {
         self.sculpt = false;
         self.edit = false;
         self.modal = None;
-        self.world = false;
         self.sel = Some(1);
         self.cursor = [0.0; 3];
         self.view = View::new();
@@ -317,6 +333,7 @@ impl Blender {
             mesh: self.ed.mesh.clone(),
             select: self.ed.select.clone(),
             mode: self.ed.mode,
+            world: self.world(),
             present: [0, 1, 2].map(|i| self.exists(i)),
             xf: [0, 1, 2].map(|i| self.base_xf(i)),
             anim: [0, 1, 2].map(|i| self.proj.doc().animation(self.objs[i]).cloned()),
@@ -329,23 +346,34 @@ impl Blender {
     pub(crate) fn open_scene(&mut self) {
         match self.saved.clone() {
             Some(s) => {
-                let before = self.snapshot();
+                let (before, was) = (self.snapshot(), self.world());
                 self.ed.checkpoint();
                 // App state, objects, transforms, keyframes and the mesh are ONE undo step.
                 self.tl.begin(&mut self.proj, "Open scene", before);
                 for i in 0..3 {
                     let id = self.objs[i];
                     let mut added = None;
+                    // The cube slot is the Test world or not, as saved.
+                    let role = if s.world { ObjectRole::EndlessWorld } else { ObjectRole::Normal };
                     let ops: Vec<Box<dyn Op>> = match (self.exists(i), s.present[i]) {
-                        (true, true) => vec![
-                            Box::new(SetTransform { id, transform: s.xf[i] }),
-                            Box::new(SetAnimation { id, animation: s.anim[i].clone() }),
-                        ],
+                        (true, true) => {
+                            let mut ops: Vec<Box<dyn Op>> = vec![
+                                Box::new(SetTransform { id, transform: s.xf[i] }),
+                                Box::new(SetAnimation { id, animation: s.anim[i].clone() }),
+                            ];
+                            if i == 1 {
+                                ops.push(Box::new(SetRole { id, role }));
+                            }
+                            ops
+                        }
                         (true, false) => vec![Box::new(RemoveObject { id })],
                         (false, true) => {
                             let (mut ops, new) = self.new_slot_ops(i, None);
                             ops.push(Box::new(SetTransform { id: new, transform: s.xf[i] }));
                             ops.push(Box::new(SetAnimation { id: new, animation: s.anim[i].clone() }));
+                            if i == 1 {
+                                ops.push(Box::new(SetRole { id: new, role }));
+                            }
                             added = Some(new);
                             ops
                         }
@@ -363,10 +391,12 @@ impl Blender {
                         Err(e) => self.say(format!("Open scene: {e}")),
                     }
                 }
-                // The saved selection and world flag; the slots are the objects just made current.
+                // The saved selection; the slots are the objects just made current. The world role was
+                // restored by the ops above, so only the view needs to follow.
                 let mut snap = s.snap;
                 snap.objs = self.objs;
                 self.apply_snap(snap);
+                self.leave_world_view(was);
                 self.edit = false;
                 self.modal = None;
                 // Without a cube there is no mesh to commit (the group still closes as one step).

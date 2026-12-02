@@ -334,7 +334,7 @@ impl Blender {
             return;
         }
         let over_vp = self.vp.is_some_and(|v| inr(v, self.mouse));
-        if self.world && !self.edit && !self.sculpt && !ctrl && !m.alt && self.world_key(k, m.shift, rep) {
+        if self.world() && !self.edit && !self.sculpt && !ctrl && !m.alt && self.world_key(k, m.shift, rep) {
             return;
         }
         if ctrl && !m.alt {

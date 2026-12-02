@@ -163,7 +163,7 @@ impl Blender {
         }
         if w > 560.0 {
             hx += 6.0;
-            hx = self.hbtn(d, hx, y + 4.0, "Test", Act::Cmd(Cmd::TestWorld), self.world);
+            hx = self.hbtn(d, hx, y + 4.0, "Test", Act::Cmd(Cmd::TestWorld), self.world());
             hx = self.hbtn(d, hx, y + 4.0, if self.snap { "Snap On" } else { "Snap Off" }, Act::Cmd(Cmd::Snap), self.snap);
             let _ = self.hbtn(d, hx, y + 4.0, "Global", Act::Noop, false);
         }
