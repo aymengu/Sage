@@ -6,6 +6,11 @@ pub(crate) type R4 = [f32; 4];
 pub(crate) const NR: f32 = 0.05;
 pub(crate) const D2R: f32 = PI / 180.0;
 pub(crate) const TABS: [&str; 5] = ["Layout", "Modeling", "Sculpting", "Shading", "Rendering"];
+/// Which slot is which (README step 6: these three names are the only place that says so; the code
+/// asks `SLOT_CUBE` for "the editable / Test world object" instead of writing 1).
+pub(crate) const SLOT_CAMERA: usize = 0;
+pub(crate) const SLOT_CUBE: usize = 1;
+pub(crate) const SLOT_LIGHT: usize = 2;
 pub(crate) const NAMES: [&str; 3] = ["Camera", "Cube", "Light"];
 pub(crate) const CAMP: V3 = [7.36, -6.93, 4.96];
 pub(crate) const LITP: V3 = [4.08, 1.0, 5.9];

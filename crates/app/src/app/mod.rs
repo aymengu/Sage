@@ -149,7 +149,7 @@ impl Blender {
         Self {
             focus: cx.focus_handle(),
             tab: 0,
-            sel: Some(1),
+            sel: Some(SLOT_CUBE),
             view: View::new(),
             tool: 0,
             frame: 1,
@@ -215,14 +215,14 @@ impl Blender {
     /// document (`SetRole`), so it undoes with the mesh it describes. It hides the cage wireframe and
     /// enables fly keys and a deeper zoom. A deleted cube is not a world.
     pub(crate) fn world(&self) -> bool {
-        self.proj.doc().object(self.objs[1]).is_some_and(|o| o.role == ObjectRole::EndlessWorld)
+        self.proj.doc().object(self.objs[SLOT_CUBE]).is_some_and(|o| o.role == ObjectRole::EndlessWorld)
     }
 
     pub(crate) fn editing(&self) -> bool {
-        self.edit && self.sel == Some(1) && self.visible(1)
+        self.edit && self.sel == Some(SLOT_CUBE) && self.visible(SLOT_CUBE)
     }
 
     pub(crate) fn sculpt_ok(&self) -> bool {
-        self.sculpt && self.sel == Some(1) && self.visible(1)
+        self.sculpt && self.sel == Some(SLOT_CUBE) && self.visible(SLOT_CUBE)
     }
 }

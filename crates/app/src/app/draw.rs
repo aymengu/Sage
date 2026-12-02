@@ -45,8 +45,8 @@ impl Blender {
             }
         }
         let mut obs: Vec<(f32, u8)> = vec![];
-        if self.visible(1) {
-            obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_pos(1))[2] }, 1));
+        if self.visible(SLOT_CUBE) {
+            obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_pos(SLOT_CUBE))[2] }, 1));
         }
         // The Test world hides the camera and light: they are not part of it.
         if v.overlays && !v.cam && !self.world() && self.visible(0) {
@@ -90,8 +90,8 @@ impl Blender {
                 d.lines(&[[s[0] - 11., s[1], s[0] - 5., s[1]], [s[0] + 5., s[1], s[0] + 11., s[1]], [s[0], s[1] - 11., s[0], s[1] - 5.], [s[0], s[1] + 5., s[0], s[1] + 11.]], 1.2, w);
                 d.circle(s, 1.2, w);
             }
-            if self.sel == Some(1) && self.visible(1) {
-                if let Some(s) = pr.pt(self.obj_pos(1)) {
+            if self.sel == Some(SLOT_CUBE) && self.visible(SLOT_CUBE) {
+                if let Some(s) = pr.pt(self.obj_pos(SLOT_CUBE)) {
                     d.ring(s, 5.0, 1.2, c(0xff9a8a));
                     d.circle(s, 1.5, c(0xffffff));
                 }
@@ -117,7 +117,7 @@ impl Blender {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
-        let sel = self.sel == Some(1);
+        let sel = self.sel == Some(SLOT_CUBE);
         let wn = self.world_normals(&verts);
         let mut faces: Vec<(usize, f32)> = vec![];
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {

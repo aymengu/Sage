@@ -6,7 +6,7 @@ impl Blender {
     // ── scene math ──
     pub(crate) fn cube_t(&self, a: V3) -> V3 {
         let s = [a[0] * self.cube_scl()[0], a[1] * self.cube_scl()[1], a[2] * self.cube_scl()[2]];
-        add(rotv(s, self.cube_rot()), self.obj_pos(1))
+        add(rotv(s, self.cube_rot()), self.obj_pos(SLOT_CUBE))
     }
 
     pub(crate) fn cam_orient(&self) -> (f32, f32, f32) {
