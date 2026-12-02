@@ -1831,19 +1831,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
-name = "forge-app"
-version = "0.1.0"
-dependencies = [
- "forge-core",
- "forge-geometry",
- "forge-patch",
- "forge-render",
- "gpui",
- "image",
- "smallvec",
-]
-
-[[package]]
 name = "forge-core"
 version = "0.1.0"
 dependencies = [
@@ -1860,19 +1847,6 @@ dependencies = [
  "glam",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "forge-patch"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "forge-geometry",
- "glam",
- "naga 30.0.2",
- "pollster 0.4.0",
- "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -4886,6 +4860,32 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "sage"
+version = "0.1.0"
+dependencies = [
+ "forge-core",
+ "forge-geometry",
+ "forge-render",
+ "gpui",
+ "image",
+ "sage-patch",
+ "smallvec",
+]
+
+[[package]]
+name = "sage-patch"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "forge-geometry",
+ "glam",
+ "naga 30.0.2",
+ "pollster 0.4.0",
+ "serde_json",
+ "wgpu",
+]
 
 [[package]]
 name = "same-file"

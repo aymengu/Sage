@@ -24,7 +24,7 @@ fn dependencies(krate: &str) -> Vec<String> {
     names
 }
 
-const UI_OR_GPU: &[&str] = &["gpui", "wgpu", "winit", "forge-render", "forge-patch", "forge-app"];
+const UI_OR_GPU: &[&str] = &["gpui", "wgpu", "winit", "forge-render", "sage-patch", "sage"];
 
 /// Rule 5: `geometry` and `core` never depend on gpui or wgpu (nor on the crates built on them).
 #[test]

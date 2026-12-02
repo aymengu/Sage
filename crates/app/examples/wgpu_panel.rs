@@ -4,8 +4,8 @@
 //! gpui `RenderImage`, and shows it with `img()`. Drag to orbit, scroll to zoom.
 //! The overlay shows the per-frame cost of each stage so you can judge feasibility:
 //!
-//!   cargo run -p forge-app --example wgpu_panel --release
-//!   SPIKE_W=1920 SPIKE_H=1080 cargo run -p forge-app --example wgpu_panel --release
+//!   cargo run -p sage --example wgpu_panel --release
+//!   SPIKE_W=1920 SPIKE_H=1080 cargo run -p sage --example wgpu_panel --release
 //!
 //! Read the numbers like this: `render+readback` is GPU work plus copying pixels to the CPU,
 //! `convert` is the RGBA->BGRA pass, and `total` is everything this view does per frame

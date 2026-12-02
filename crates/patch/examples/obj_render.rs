@@ -1,6 +1,6 @@
-//! Renders an OBJ cage with the patch pipeline: `cargo run --release -p forge-patch --example obj_render -- model.obj out.ppm`.
+//! Renders an OBJ cage with the patch pipeline: `cargo run --release -p sage-patch --example obj_render -- model.obj out.ppm`.
 use forge_geometry::obj::parse_obj;
-use forge_patch::{Cage, PatchParams, PatchRenderer, PatchView};
+use sage_patch::{Cage, PatchParams, PatchRenderer, PatchView};
 use glam::vec3;
 
 fn main() {

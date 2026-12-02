@@ -2,8 +2,8 @@
 //! The fixtures in `blender_ref/` are the cage (`.json`, with each edge's Blender crease) and
 //! Blender's level-2 mesh. Blender evaluates the limit surface, so its vertices must lie on ours.
 
-use forge_patch::cage::{SHARPNESS_INFINITE, blender_crease_to_sharpness};
-use forge_patch::{Cage, limit};
+use sage_patch::cage::{SHARPNESS_INFINITE, blender_crease_to_sharpness};
+use sage_patch::{Cage, limit};
 use glam::Vec3;
 
 fn fixture(name: &str) -> String {

@@ -1,5 +1,5 @@
 //! GPU-rendered solid for the 3D viewport (on by default, toggle: Shift+G), plus OBJ import.
-//! Shift+P swaps the cube's flat faces for the GPU patch surface (`forge-patch`): the edit
+//! Shift+P swaps the cube's flat faces for the GPU patch surface (`sage-patch`): the edit
 //! cage's quads become smooth patches that the GPU culls and subdivides per frame.
 //!
 //! The cube and an optional imported mesh are rendered by `forge-render` with *exactly*
@@ -9,7 +9,7 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use forge_patch::{exact_fit, fill_sky, limit_positions, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer, SkyColors, SkyView, SKY_HORIZON};
+use sage_patch::{exact_fit, fill_sky, limit_positions, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer, SkyColors, SkyView, SKY_HORIZON};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};

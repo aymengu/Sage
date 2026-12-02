@@ -1,11 +1,11 @@
 //! Compare the crease-aware limit patches with a Blender reference:
-//! `cargo run --release -p forge-patch --example crease_check -- DIR CASE [MIN_QUADS]`
+//! `cargo run --release -p sage-patch --example crease_check -- DIR CASE [MIN_QUADS]`
 //! `DIR` holds `CASE.json` (cage + per-edge Blender crease) and `CASE_L6.obj` (or `_L2`; whatever
 //! `OBJ` env var names). Blender's subdivided vertices lie on its limit surface, so each one is
 //! matched with the nearest point of the patch surface. `MIN_QUADS` refines the cage first (the
 //! app refines cages under 100 quads); 0 keeps the raw cage.
-use forge_patch::cage::blender_crease_to_sharpness;
-use forge_patch::{Cage, limit};
+use sage_patch::cage::blender_crease_to_sharpness;
+use sage_patch::{Cage, limit};
 use glam::Vec3;
 use std::collections::HashMap;
 

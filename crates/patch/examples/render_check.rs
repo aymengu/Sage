@@ -1,6 +1,6 @@
 //! Renders a refined cube cage with the patch pipeline and writes `patch_check.ppm`
-//! (a quick visual check that works headless): `cargo run -p forge-patch --example render_check`.
-use forge_patch::{Cage, PatchParams, PatchRenderer, PatchView};
+//! (a quick visual check that works headless): `cargo run -p sage-patch --example render_check`.
+use sage_patch::{Cage, PatchParams, PatchRenderer, PatchView};
 use glam::{Vec3, vec3};
 
 fn main() {
