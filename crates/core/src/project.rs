@@ -618,6 +618,66 @@ impl Project {
         Ok(made)
     }
 
+    /// Set Origin to Geometry: move the object's origin to the centre of its mesh's bounding box, as
+    /// ONE undo step. Nothing moves in the world: the vertices shift by the opposite amount, the
+    /// object's translation moves by the same offset through its own rotation and scale, and children
+    /// (local transforms and position keys) are carried so they keep their place too. An already
+    /// centred mesh (within 1e-6) is no step. Refused with nothing changed: `NotAMesh`, an empty mesh
+    /// (`EditRefused`), an object with keyframes (`EditRefused`), a transform scaled to nothing or a
+    /// child that would need a skew (`CannotKeepWorld`).
+    pub fn set_origin_to_geometry(&mut self, id: ObjectId) -> Result<(), OpError> {
+        let mesh_id = self.mesh_id_of(id)?;
+        let t = self.doc.object(id).ok_or(OpError::MissingObject(id))?.transform;
+        let base = self.doc.mesh(mesh_id).ok_or(OpError::MissingMesh(mesh_id))?.clone();
+        let mut edit = EditMesh::from_mesh(&base);
+        if edit.pos.is_empty() {
+            return Err(OpError::EditRefused("Set Origin: the mesh is empty".into()));
+        }
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in &edit.pos {
+            let v = Vec3::from_array(*p);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        let c = (lo + hi) * 0.5;
+        if c.length() < 1e-6 {
+            return Ok(());
+        }
+        if self.doc.animation(id).is_some_and(|a| !a.is_empty()) {
+            return Err(OpError::EditRefused("Set Origin: the object has keyframes".into()));
+        }
+        let m = t.matrix();
+        if m.determinant().abs() < 1e-12 {
+            return Err(OpError::CannotKeepWorld(id));
+        }
+        for p in edit.pos.iter_mut() {
+            *p = (Vec3::from_array(*p) - c).to_array();
+        }
+        let mesh = edit.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?;
+        let shift = forge_geometry::glam::Mat4::from_translation(c);
+        let (scale, rotation, translation) = (m * shift).to_scale_rotation_translation();
+        let mut ops: Vec<Box<dyn Op>> = vec![
+            Box::new(SetMesh { id: mesh_id, mesh: Arc::new(mesh) }),
+            Box::new(SetTransform { id, transform: Transform { translation, rotation, scale } }),
+        ];
+        let back = forge_geometry::glam::Mat4::from_translation(-c);
+        let children: Vec<(ObjectId, Transform)> = self.doc.objects().filter(|(_, o)| o.parent == Some(id)).map(|(k, o)| (k, o.transform)).collect();
+        for (k, kt) in children {
+            let local = back * kt.matrix();
+            let (scale, rotation, translation) = local.to_scale_rotation_translation();
+            let nt = Transform { translation, rotation, scale };
+            let tol = 1e-3 * (1.0 + local.to_cols_array().iter().fold(0.0f32, |a, v| a.max(v.abs())));
+            if !local.abs_diff_eq(nt.matrix(), tol) {
+                return Err(OpError::CannotKeepWorld(k));
+            }
+            ops.push(Box::new(SetTransform { id: k, transform: nt }));
+            if let Some(anim) = self.doc.animation(k).filter(|a| !a.is_empty()) {
+                ops.push(Box::new(SetAnimation { id: k, animation: Some(anim.map_positions(|v| v - c)) }));
+            }
+        }
+        self.execute("Set Origin", Batch::new(ops))
+    }
+
     /// Apply Transform (Ctrl A): bake the object's base transform (location, rotation, scale) into
     /// its mesh and reset the transform to identity, as ONE undo step. The object does not move in the
     /// world (the vertices carry the transform), its children do not move either (their local
