@@ -11,6 +11,8 @@ pub struct DepthBuffer {
     w: usize,
     h: usize,
     d: Vec<f32>,
+    /// Per cell: how fast the winning triangle's nearness changes across one cell (`|dn/dx| + |dn/dy|`).
+    slope: Vec<f32>,
 }
 
 impl DepthBuffer {
@@ -19,7 +21,7 @@ impl DepthBuffer {
         let cell = if cell.is_finite() && cell > 0.0 { cell } else { 1.0 };
         let (cw, ch) = (((w / cell).ceil().max(1.0)) as usize, ((h / cell).ceil().max(1.0)) as usize);
         let (cw, ch) = (cw.min(4096), ch.min(4096));
-        Self { x0, y0, cell, w: cw, h: ch, d: vec![f32::NEG_INFINITY; cw * ch] }
+        Self { x0, y0, cell, w: cw, h: ch, d: vec![f32::NEG_INFINITY; cw * ch], slope: vec![0.0; cw * ch] }
     }
 
     /// Draws one triangle; each corner is `[x, y, nearness]`. Corners outside the rectangle are fine.
@@ -43,6 +45,12 @@ impl DepthBuffer {
         let (max_x, max_y) = (max_x as usize, max_y as usize);
         let inv = 1.0 / area;
         let eps = -1e-4;
+        // The plane's tilt: a steep (grazing) face changes depth a lot inside one cell, so a point that sits
+        // exactly on it can read as "behind" the cell centre's depth. `visible` forgives that much.
+        let gx = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) * inv;
+        let gy = ((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0])) * inv;
+        let tilt = gx.abs() + gy.abs();
+        let tilt = if tilt.is_finite() { tilt } else { 0.0 };
         for y in min_y..=max_y {
             let py = y as f32 + 0.5;
             for x in min_x..=max_x {
@@ -52,9 +60,10 @@ impl DepthBuffer {
                 let w2 = 1.0 - w0 - w1;
                 if w0 >= eps && w1 >= eps && w2 >= eps {
                     let n = w0 * a[2] + w1 * b[2] + w2 * c[2];
-                    let cellv = &mut self.d[y * self.w + x];
-                    if n > *cellv {
-                        *cellv = n;
+                    let k = y * self.w + x;
+                    if n > self.d[k] {
+                        self.d[k] = n;
+                        self.slope[k] = tilt;
                     }
                 }
             }
@@ -71,10 +80,47 @@ impl DepthBuffer {
     }
 
     /// True when a point with nearness `n` at the screen point is not hidden: nothing nearer than
-    /// `n + bias` was drawn there. The bias keeps an edge from hiding behind the faces it belongs to.
+    /// `n + bias` (plus the slope allowance) was drawn there. The bias keeps an edge from hiding behind the
+    /// faces it belongs to; the slope allowance (one cell of the face's tilt, at most 3 % of `n`) keeps an
+    /// edge on a steep face from flickering in and out while the view turns.
     pub fn visible(&self, x: f32, y: f32, n: f32, bias: f32) -> bool {
-        n + bias >= self.nearness_at(x, y)
+        let (cx, cy) = (((x - self.x0) / self.cell).floor(), ((y - self.y0) / self.cell).floor());
+        if cx < 0.0 || cy < 0.0 || cx >= self.w as f32 || cy >= self.h as f32 {
+            return true;
+        }
+        let k = cy as usize * self.w + cx as usize;
+        let allow = self.slope[k].min(n.abs() * 0.03);
+        n + bias + allow >= self.d[k]
     }
+}
+
+/// Turns per-sample visibility along an edge into the index ranges to draw. A single hidden sample between
+/// two visible ones is depth noise and is bridged; a lone visible sample is a speck and is dropped (unless
+/// the edge is only a few samples long). Ranges are inclusive `(first, last)` sample indices.
+pub fn visible_runs(vis: &[bool]) -> Vec<(usize, usize)> {
+    let n = vis.len();
+    let mut v = vis.to_vec();
+    for i in 1..n.saturating_sub(1) {
+        if !vis[i] && vis[i - 1] && vis[i + 1] {
+            v[i] = true;
+        }
+    }
+    let mut out = vec![];
+    let mut start: Option<usize> = None;
+    for i in 0..=n {
+        match (i < n && v[i], start) {
+            (true, None) => start = Some(i),
+            (false, Some(j)) => {
+                out.push((j, i - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if n > 4 {
+        out.retain(|(a, b)| b > a);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -93,6 +139,29 @@ mod tests {
         assert!(!b.visible(20.0, 20.0, 0.5, 0.01), "farther point is hidden");
         assert!(b.visible(20.0, 20.0, 2.0, 0.01), "nearer point shows");
         assert!(b.visible(20.0, 20.0, 0.995, 0.01), "bias lets a point on the face itself show");
+    }
+
+    #[test]
+    fn a_point_on_a_steep_face_is_not_hidden_by_the_cell_centre_depth() {
+        // Nearness rises 0.2 per cell along x: half a cell away from the centre the plane is 0.1 off.
+        let mut b = DepthBuffer::new(0.0, 0.0, 100.0, 100.0, 1.0);
+        b.triangle([0.0, 0.0, 0.0], [100.0, 0.0, 20.0], [0.0, 100.0, 0.0]);
+        let n_on_plane = 0.2 * 40.9; // the plane at x = 40.9 (cell centre is 40.5)
+        assert!(b.visible(40.9, 10.0, n_on_plane - 0.1, 0.001), "an edge lying on the steep face shows");
+        assert!(!b.visible(40.9, 10.0, n_on_plane - 3.0, 0.001), "far behind it is still hidden");
+    }
+
+    #[test]
+    fn single_gaps_are_bridged_and_specks_dropped() {
+        let t = true;
+        let f = false;
+        assert_eq!(visible_runs(&[t, t, f, t, t, t]), vec![(0, 5)]);
+        assert_eq!(visible_runs(&[f, f, t, f, f, f, t, t, t]), vec![(6, 8)]);
+        assert_eq!(visible_runs(&[t, t, f, f, t, t]), vec![(0, 1), (4, 5)]);
+        // A very short edge keeps its single visible sample.
+        assert_eq!(visible_runs(&[f, t]), vec![(1, 1)]);
+        assert!(visible_runs(&[]).is_empty());
+        assert!(visible_runs(&[f, f, f]).is_empty());
     }
 
     #[test]
