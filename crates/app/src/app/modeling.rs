@@ -194,6 +194,8 @@ impl Blender {
             'i' => probe.inset(&sel, 0.3),
             'b' => probe.bevel(&sel, 0.1 * unit),
             'e' => probe.edge_slide(&edges, 0.1).map(|_| vec![]),
+            'v' if !self.ed.select.verts.iter().any(|x| *x) => Err("Vertex Slide: select a vertex first".to_string()),
+            'v' => Ok(vec![]),
             _ => Ok(vec![]), // loop cut: the edge under the cursor is picked while the tool runs
         };
         if let Err(e) = tried {
@@ -236,11 +238,18 @@ impl Blender {
                 (work.bevel_with(&pre.sel, w, pre.n, true), st)
             }
             'e' => {
-                // Mouse right slides toward the left of the chain, mouse left toward the right.
-                let t = (dx / 300.0).clamp(-0.99, 0.99);
+                // The chain follows the mouse: the sign is chosen so moving toward a side on screen slides that way.
                 let edges = pre.sel.edges_in(&pre.mesh);
+                let t = self.edge_slide_factor(&pre.mesh, &edges, m.start).clamp(-0.99, 0.99);
                 let r = work.edge_slide(&edges, t);
-                (r, format!("Edge Slide    {:+.0}%    (mouse left / right)", t * 100.0))
+                (r, format!("Edge Slide    {:+.0}%    (move the mouse the way you want to slide)", t * 100.0))
+            }
+            'v' => {
+                // Each picked vertex slides along the edge that points most the way the mouse moved.
+                let verts: Vec<usize> = (0..pre.mesh.pos.len()).filter(|k| pre.sel.verts[*k]).collect();
+                let moves = self.vertex_slide_moves(&pre.mesh, &verts, m.start);
+                let r = if moves.is_empty() { Err(String::new()) } else { work.vertex_slide(&moves).map(|_| vec![]) };
+                (r, "Vertex Slide    (move the mouse along the edge you want)".to_string())
             }
             _ => {
                 // Loop cut: hovering picks the edge, sliding measures the mouse along it from the click.
@@ -270,7 +279,7 @@ impl Blender {
         let kept = if pre.kind == 'i' { pre.sel.faces.clone() } else { BTreeSet::new() };
         match res {
             // Edge slide moves vertices only: the selection stays exactly as it was.
-            Ok(_) if pre.kind == 'e' => self.ed.mesh.pos = work.pos,
+            Ok(_) if pre.kind == 'e' || pre.kind == 'v' => self.ed.mesh.pos = work.pos,
             Ok(sel) => self.put_edit_mesh(work, &sel, &kept),
             Err(_) => {
                 let (mesh, sel) = (pre.mesh.clone(), pre.sel.clone());
@@ -286,6 +295,76 @@ impl Blender {
                 p.edge = new_edge;
             }
         }
+    }
+
+    /// G G and T in Edit Mode: Vertex Slide in vertex select mode, Edge Slide otherwise.
+    pub(crate) fn start_slide(&mut self) {
+        let kind = if self.ed.mode == SelectMode::Vertex { 'v' } else { 'e' };
+        self.edit_op_start(kind);
+    }
+
+    fn screen_of(&self, pr: &Proj, p: V3) -> Option<[f32; 2]> {
+        let q = pr.q(self.cube_t(p));
+        pr.ok(q).then(|| pr.s(q))
+    }
+
+    /// Edge Slide amount that makes the chain follow the mouse: a probe slide by 0.5 shows which way
+    /// (and how far) the chain moves on screen, and the mouse movement since the start is measured
+    /// along that. Falls back to 300 px = 100 % when the chain moves less than a few pixels on screen.
+    fn edge_slide_factor(&self, mesh: &EditMesh, edges: &[(usize, usize)], start: [f32; 2]) -> f32 {
+        let mv = [self.mouse[0] - start[0], self.mouse[1] - start[1]];
+        let fallback = mv[0] / 300.0;
+        let Some(area) = self.vp else { return fallback };
+        let pr = self.proj(area);
+        let mut probe = mesh.clone();
+        let Ok(moved) = probe.edge_slide(edges, 0.5) else { return fallback };
+        let (mut d, mut c) = ([0.0_f32; 2], 0.0_f32);
+        for v in moved {
+            if let (Some(a), Some(b)) = (self.screen_of(&pr, mesh.pos[v]), self.screen_of(&pr, probe.pos[v])) {
+                d = [d[0] + b[0] - a[0], d[1] + b[1] - a[1]];
+                c += 1.0;
+            }
+        }
+        if c == 0.0 {
+            return fallback;
+        }
+        let d = [d[0] / c, d[1] / c];
+        let l2 = d[0] * d[0] + d[1] * d[1];
+        if l2 < 4.0 {
+            return fallback;
+        }
+        0.5 * (mv[0] * d[0] + mv[1] * d[1]) / l2
+    }
+
+    /// Vertex Slide: for every picked vertex the neighbour whose edge points most the way the mouse
+    /// moved since `start`, and how far along that edge the mouse has gone (0 until it moves).
+    fn vertex_slide_moves(&self, mesh: &EditMesh, verts: &[usize], start: [f32; 2]) -> Vec<(usize, usize, f32)> {
+        let Some(area) = self.vp else { return vec![] };
+        let pr = self.proj(area);
+        let mv = [self.mouse[0] - start[0], self.mouse[1] - start[1]];
+        let ml = (mv[0] * mv[0] + mv[1] * mv[1]).sqrt();
+        let mut out = vec![];
+        for &v in verts {
+            let Some(sv) = self.screen_of(&pr, mesh.pos[v]) else { continue };
+            let mut best: Option<(usize, f32, f32)> = None; // neighbour, alignment, amount
+            for nb in mesh.neighbors(v) {
+                let Some(sn) = self.screen_of(&pr, mesh.pos[nb]) else { continue };
+                let e = [sn[0] - sv[0], sn[1] - sv[1]];
+                let el = (e[0] * e[0] + e[1] * e[1]).sqrt();
+                if el < 1.0 {
+                    continue;
+                }
+                let along = mv[0] * e[0] + mv[1] * e[1];
+                let align = if ml > 2.0 { along / (ml * el) } else { 0.0 };
+                if best.is_none_or(|b| align > b.1) {
+                    best = Some((nb, align, if ml > 2.0 { (along / (el * el)).clamp(0.0, 0.99) } else { 0.0 }));
+                }
+            }
+            if let Some((nb, _, t)) = best {
+                out.push((v, nb, t));
+            }
+        }
+        out
     }
 
     /// Where `pt` falls along the edge `(a, b)` on screen, 0 at `a` and 1 at `b` (not clamped).

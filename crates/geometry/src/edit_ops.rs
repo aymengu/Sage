@@ -1008,6 +1008,67 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// The vertices that share an edge with `v` (sorted, no repeats; empty when `v` is out of range).
+    pub fn neighbors(&self, v: usize) -> Vec<usize> {
+        let mut out = BTreeSet::new();
+        for face in &self.faces {
+            let l = face.len();
+            for k in 0..l {
+                let (a, b) = (face[k], face[(k + 1) % l]);
+                if a == v && b != v {
+                    out.insert(b);
+                } else if b == v && a != v {
+                    out.insert(a);
+                }
+            }
+        }
+        out.into_iter().filter(|x| *x < self.pos.len()).collect()
+    }
+
+    /// Vertex Slide: every `(vertex, toward, factor)` moves `vertex` along the edge to `toward` by
+    /// `factor` (clamped to 0..=0.99) of that edge's length, measured from where the vertex is now.
+    /// Topology is untouched. Refused, with nothing changed, for an empty list, a NaN factor, an index
+    /// out of range, a pair that is not an edge of the mesh, or a vertex listed twice.
+    pub fn vertex_slide(&mut self, moves: &[(usize, usize, f32)]) -> Result<(), String> {
+        if moves.is_empty() {
+            return Err("Vertex Slide: select a vertex first".into());
+        }
+        let n = self.pos.len();
+        let mut edges = BTreeSet::new();
+        for face in &self.faces {
+            let l = face.len();
+            for k in 0..l {
+                let (a, b) = (face[k], face[(k + 1) % l]);
+                if a < n && b < n {
+                    edges.insert(key(a, b));
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (v, t, f) in moves {
+            if *v >= n || *t >= n {
+                return Err("Vertex Slide: a vertex is not in the mesh".into());
+            }
+            if f.is_nan() {
+                return Err("Vertex Slide: the amount is not a number".into());
+            }
+            if !edges.contains(&key(*v, *t)) {
+                return Err("Vertex Slide: a vertex can only slide along an edge".into());
+            }
+            if !seen.insert(*v) {
+                return Err("Vertex Slide: a vertex was given two directions".into());
+            }
+        }
+        let from = self.pos.clone();
+        for (v, t, f) in moves {
+            let f = f.clamp(0.0, 0.99);
+            for a in 0..3 {
+                self.pos[*v][a] = from[*v][a] + (from[*t][a] - from[*v][a]) * f;
+            }
+        }
+        Ok(())
+    }
+
     /// Edge Slide, geometry half: moves the vertices of the selected edge chains along the edges
     /// beside them, so a loop cut can be shifted between its neighbours without changing the topology.
     /// `factor` is clamped to -0.99..=0.99: positive slides toward the LEFT side of the chain, negative
@@ -1941,6 +2002,36 @@ mod tests {
         assert!(m.edge_slide(&[(5, 6), (5, 9), (5, 1)], 0.5).is_err(), "a fork");
         let mut tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], vec![vec![0, 1, 2], vec![1, 3, 2]]);
         assert!(tri.edge_slide(&[(1, 2)], 0.5).is_err(), "triangles are not slid along");
+        assert_eq!(m.pos, before, "a refusal changes nothing");
+    }
+
+    #[test]
+    fn vertex_slide_moves_along_the_chosen_edge() {
+        let mut m = grid3();
+        let before = m.pos.clone();
+        assert!(m.neighbors(5).contains(&6) && m.neighbors(5).contains(&9) && !m.neighbors(5).contains(&10));
+        m.vertex_slide(&[(5, 6, 0.5)]).unwrap();
+        for a in 0..3 {
+            assert!((m.pos[5][a] - (before[5][a] + before[6][a]) / 2.0).abs() < 1e-5);
+        }
+        assert!((0..m.pos.len()).filter(|v| *v != 5).all(|v| m.pos[v] == before[v]), "only the picked vertex moves");
+        let mut m = grid3();
+        m.vertex_slide(&[(5, 9, 7.0)]).unwrap();
+        assert!(m.pos[5][1] > 1.9 && m.pos[5][1] < 2.0, "clamped short of the neighbour: {:?}", m.pos[5]);
+        let mut m = grid3();
+        m.vertex_slide(&[(5, 6, -1.0)]).unwrap();
+        assert_eq!(m.pos, before, "a negative amount does not move it");
+    }
+
+    #[test]
+    fn vertex_slide_refuses_cleanly() {
+        let mut m = grid3();
+        let before = m.pos.clone();
+        assert!(m.vertex_slide(&[]).is_err());
+        assert!(m.vertex_slide(&[(5, 10, 0.5)]).is_err(), "a diagonal is not an edge");
+        assert!(m.vertex_slide(&[(5, 6, f32::NAN)]).is_err());
+        assert!(m.vertex_slide(&[(5, 999, 0.5)]).is_err());
+        assert!(m.vertex_slide(&[(5, 6, 0.5), (5, 9, 0.5)]).is_err(), "two directions for one vertex");
         assert_eq!(m.pos, before, "a refusal changes nothing");
     }
 

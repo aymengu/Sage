@@ -475,6 +475,7 @@ impl Blender {
                         'i' => "Inset",
                         'b' => "Bevel",
                         'e' => "Edge Slide",
+                        'v' => "Vertex Slide",
                         _ => "Loop Cut",
                     }
                 };

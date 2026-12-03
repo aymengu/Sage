@@ -343,10 +343,10 @@ impl Blender {
                 "enter" | "space" => self.modal_confirm(true),
                 "up" | "=" | "+" => self.modal_step(1),
                 "down" | "-" => self.modal_step(-1),
-                // G G in Edit Mode (Blender): a second G while a plain move runs turns it into Edge Slide.
+                // G G in Edit Mode (Blender): a second G while a plain move runs turns it into Edge Slide (Vertex Slide in vertex mode).
                 "g" if !rep && self.edit && !ctrl && !m.alt && self.modal.as_ref().is_some_and(|m| !m.obj && m.mode == 'g' && m.pre.is_none() && m.back.is_none() && m.ax < 0) => {
                     self.modal_end(false);
-                    self.edit_op_start('e');
+                    self.start_slide();
                 }
                 "x" | "y" | "z" if !rep && self.modal.as_ref().is_some_and(|m| m.pre.is_none()) => {
                     let a = ["x", "y", "z"].iter().position(|q| *q == k).unwrap_or(0) as i32;
@@ -422,7 +422,7 @@ impl Blender {
             "left" if m.shift => self.set_frame(1),
             "right" if m.shift => self.set_frame(250),
             "i" if !rep && self.edit && over_vp => self.edit_op_start('i'),
-            "t" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.edit_op_start('e'),
+            "t" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.start_slide(),
             "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.merge_selected(),
             "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
             "i" if !rep && !self.edit => self.toggle_key(),
@@ -477,6 +477,7 @@ impl Blender {
                 "g" if !rep => self.toggle_gpu_solid(),
                 "p" if !rep => self.toggle_patch_surface(),
                 "e" if !rep && self.edit => self.toggle_crease(),
+                "v" if !rep && self.edit => self.edit_op_start('v'),
                 "l" if !rep && self.edit => self.select_loops(),
                 "c" => {
                     self.cursor = [0.0; 3];
