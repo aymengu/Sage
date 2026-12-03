@@ -355,11 +355,15 @@ impl Blender {
         self.slide_surface = false;
         self.slide_alt = false;
         let mut kind = 'e';
-        if self.ed.mode == SelectMode::Vertex {
-            let mesh = self.edit_mesh();
-            let edges = self.ed.select.edges_in(&mesh);
-            if edges.is_empty() || mesh.edge_slide_plan(&edges).is_err() {
-                kind = 'v';
+        let mesh = self.edit_mesh();
+        let edges = self.ed.select.edges_in(&mesh);
+        let edge_ok = !edges.is_empty() && mesh.edge_slide_plan(&edges).is_ok();
+        if !edge_ok {
+            kind = 'v';
+            // Faces / edges Edge Slide cannot take (a forked selection, like a whole inset / extruded-in
+            // panel with its walls): slide the selection as one shape over the surface instead.
+            if self.ed.mode != SelectMode::Vertex && self.ed.select.verts.iter().any(|x| *x) {
+                self.slide_surface = true;
             }
         }
         self.edit_op_start(kind);
