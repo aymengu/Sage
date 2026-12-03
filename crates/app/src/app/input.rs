@@ -343,6 +343,11 @@ impl Blender {
                 "enter" | "space" => self.modal_confirm(true),
                 "up" | "=" | "+" => self.modal_step(1),
                 "down" | "-" => self.modal_step(-1),
+                // G G in Edit Mode (Blender): a second G while a plain move runs turns it into Edge Slide.
+                "g" if !rep && self.edit && !ctrl && !m.alt && self.modal.as_ref().is_some_and(|m| !m.obj && m.mode == 'g' && m.pre.is_none() && m.back.is_none() && m.ax < 0) => {
+                    self.modal_end(false);
+                    self.edit_op_start('e');
+                }
                 "x" | "y" | "z" if !rep && self.modal.as_ref().is_some_and(|m| m.pre.is_none()) => {
                     let a = ["x", "y", "z"].iter().position(|q| *q == k).unwrap_or(0) as i32;
                     if let Some(mo) = self.modal.as_mut() {
