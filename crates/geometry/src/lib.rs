@@ -19,9 +19,11 @@ pub mod mesh;
 pub mod normals;
 pub mod obj;
 pub mod polygon2d;
+pub mod quad_sphere;
 pub mod raster;
 pub mod select;
 pub mod slide_pick;
+pub mod surface_slide;
 pub mod test_world;
 
 pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};
@@ -34,6 +36,7 @@ pub use endless::{
 pub use geometry_set::GeometrySet;
 pub use glam;
 pub use mesh::{Mesh, MeshError, POSITION};
+pub use quad_sphere::quad_sphere;
 pub use obj::{parse_obj, place_on_ground, ObjError};
 pub use select::{Picked, SelectMode, Selection};
 pub use test_world::{terrain_height, test_world};

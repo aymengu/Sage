@@ -9,10 +9,10 @@
 
 use crate::prelude::*;
 
-/// The built-in cube as a mesh (also what Add puts back after the cube was deleted).
+/// The built-in object as a mesh (also what Add puts back after it was deleted): a quad sphere, a cube
+/// with one subdivision level applied and every point pushed onto the sphere of radius 1 (26 points, 24 quads).
 fn cube_mesh() -> forge_geometry::Mesh {
-    let cube = EditMesh { pos: CV0.to_vec(), faces: CF.iter().map(|f| f.to_vec()).collect(), creases: BTreeMap::new() };
-    cube.to_mesh(None).expect("the built-in cube is a valid mesh")
+    forge_geometry::quad_sphere(1.0, 1).to_mesh(None).expect("the built-in quad sphere is a valid mesh")
 }
 
 /// The built-in scene as a document of three objects (camera, cube, light, the order of the app's
@@ -21,7 +21,7 @@ pub(crate) fn cube_project() -> (Project, EditSession, Vec<ObjectId>) {
     let mesh = cube_mesh();
     let mut proj = Project::new();
     let cam = proj.add_default_camera().expect("an empty project accepts the camera");
-    let cube_id = proj.add_mesh_object("Cube", mesh).expect("the camera does not block the cube");
+    let cube_id = proj.add_mesh_object("Sphere", mesh).expect("the camera does not block the sphere");
     let light = proj.add_default_light().expect("the light is a plain object");
     proj.clear_history();
     let ed = EditSession::open(&proj, cube_id).expect("the cube is a mesh object");

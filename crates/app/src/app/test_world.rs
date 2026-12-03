@@ -133,6 +133,11 @@ impl Blender {
     }
 
     pub(crate) fn on_key_up(&mut self, e: &KeyUpEvent) {
+        // Letting go of Alt in a slide flips the constraint back (Alt is the hold-to-switch key).
+        if self.modal.is_some() && self.slide_alt != e.keystroke.modifiers.alt {
+            self.slide_alt = e.keystroke.modifiers.alt;
+            self.modal_update();
+        }
         if self.world() {
             self.wld.keys.remove(e.keystroke.key.as_str());
             self.wld.run = e.keystroke.modifiers.shift;
