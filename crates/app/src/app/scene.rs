@@ -10,9 +10,9 @@
 use crate::prelude::*;
 
 /// The built-in object as a mesh (also what Add puts back after it was deleted): a quad sphere, a cube
-/// with one subdivision level applied and every point pushed onto the sphere of radius 1 (26 points, 24 quads).
+/// with two subdivision levels applied and every point pushed onto the sphere of radius 1 (98 points, 96 quads).
 fn cube_mesh() -> forge_geometry::Mesh {
-    forge_geometry::quad_sphere(1.0, 1).to_mesh(None).expect("the built-in quad sphere is a valid mesh")
+    forge_geometry::quad_sphere(1.0, 2).to_mesh(None).expect("the built-in quad sphere is a valid mesh")
 }
 
 /// The built-in scene as a document of three objects (camera, cube, light, the order of the app's
