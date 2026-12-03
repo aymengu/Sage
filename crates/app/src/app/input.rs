@@ -106,9 +106,9 @@ impl Blender {
         let m = e.modifiers;
         if self.modal.is_some() {
             if e.button == MouseButton::Left {
-                self.modal_end(true);
+                self.modal_confirm(false);
             } else if e.button == MouseButton::Right {
-                self.modal_end(false);
+                self.modal_cancel();
             }
             return;
         }
@@ -339,8 +339,8 @@ impl Blender {
         }
         if self.modal.is_some() {
             match k {
-                "escape" => self.modal_end(false),
-                "enter" | "space" => self.modal_end(true),
+                "escape" => self.modal_cancel(),
+                "enter" | "space" => self.modal_confirm(true),
                 "up" | "=" | "+" => self.modal_step(1),
                 "down" | "-" => self.modal_step(-1),
                 "x" | "y" | "z" if !rep && self.modal.as_ref().is_some_and(|m| m.pre.is_none()) => {

@@ -12,6 +12,7 @@ mod input;
 mod render;
 mod gpu_view;
 mod modeling;
+mod occlude;
 mod test_world;
 use modeling::EditPre;
 

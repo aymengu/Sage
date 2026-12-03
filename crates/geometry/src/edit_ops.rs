@@ -472,6 +472,35 @@ impl EditMesh {
     }
 
     fn cut_ring(&mut self, a: usize, b: usize, cuts: usize, factor: f32) -> Result<Vec<usize>, String> {
+        let ts: Vec<f32> = (1..=cuts).map(|i| if cuts == 1 { factor.clamp(0.02, 0.98) } else { i as f32 / (cuts + 1) as f32 }).collect();
+        self.cut_ring_ts(a, b, &ts)
+    }
+
+    /// Blender's Ctrl R: cuts `cuts` loops across the ring of quads through the edge `a`-`b`, evenly spaced
+    /// along it, then slides them by `slide` (-1..1, clamped to +-0.98): 0 leaves them where they are (one
+    /// cut sits in the middle), a positive value moves every loop that fraction of the way toward `b`, a
+    /// negative one toward `a` (so one cut at slide `2p - 1` sits at `p` of the way from `a` to `b`).
+    /// Every other edge of the ring follows the same direction through the quads. Returns the new vertices.
+    pub fn loop_cut_ring(&mut self, a: usize, b: usize, cuts: usize, slide: f32) -> Result<Vec<usize>, String> {
+        if !self.faces.iter().any(|f| (0..f.len()).any(|k| key(f[k], f[(k + 1) % f.len()]) == key(a, b))) {
+            return Err("Loop cut: not an edge of the mesh".into());
+        }
+        let cuts = cuts.clamp(1, 64);
+        let s = if slide.is_finite() { slide.clamp(-0.98, 0.98) } else { 0.0 };
+        let ts: Vec<f32> = (1..=cuts)
+            .map(|i| {
+                let t = i as f32 / (cuts + 1) as f32;
+                if s >= 0.0 { t + s * (1.0 - t) } else { t + s * t }
+            })
+            .collect();
+        let mut new = self.cut_ring_ts(a, b, &ts)?;
+        new.sort_unstable();
+        new.dedup();
+        Ok(new)
+    }
+
+    fn cut_ring_ts(&mut self, a: usize, b: usize, ts: &[f32]) -> Result<Vec<usize>, String> {
+        let cuts = ts.len();
         let ef = self.edge_faces();
         // Ring edges with the direction they are walked in; a quad passes the direction on to its
         // opposite edge (corner 0 pairs with corner 3, corner 1 with corner 2).
@@ -500,8 +529,7 @@ impl EditMesh {
         let mut created = vec![];
         for (k, (from, to)) in ring_edges {
             let mut chain = vec![from];
-            for i in 1..=cuts {
-                let t = if cuts == 1 { factor.clamp(0.02, 0.98) } else { i as f32 / (cuts + 1) as f32 };
+            for t in ts.iter().copied() {
                 out.pos.push(lerp(self.pos[from], self.pos[to], t));
                 let id = out.pos.len() - 1;
                 chain.push(id);
@@ -1914,5 +1942,79 @@ mod tests {
         let mut tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], vec![vec![0, 1, 2], vec![1, 3, 2]]);
         assert!(tri.edge_slide(&[(1, 2)], 0.5).is_err(), "triangles are not slid along");
         assert_eq!(m.pos, before, "a refusal changes nothing");
+    }
+
+    // ── Blender-style loop cut by edge (Ctrl R) ──
+
+    #[test]
+    fn ring_cut_in_the_middle_of_a_cube_edge_and_slid_toward_either_end() {
+        let mut m = cube();
+        let new = m.loop_cut_ring(0, 1, 1, 0.0).unwrap();
+        assert_eq!(new.len(), 4, "one loop around the cube");
+        assert_sound(&m, "ring cut");
+        for v in &new {
+            // Edge 0 -> 1 runs along x from -1 to 1 at y = z = -1, so the loop is the plane x = 0.
+            assert!(m.pos[*v][0].abs() < 1e-6, "{:?}", m.pos[*v]);
+        }
+        // Slide 0.5 moves it half way from the middle toward b (x = 1): x = 0.5.
+        let mut m = cube();
+        let new = m.loop_cut_ring(0, 1, 1, 0.5).unwrap();
+        assert!(new.iter().all(|v| (m.pos[*v][0] - 0.5).abs() < 1e-5));
+        // The other direction (edge given as 1 -> 0) measures from the other end.
+        let mut m = cube();
+        let new = m.loop_cut_ring(1, 0, 1, 0.5).unwrap();
+        assert!(new.iter().all(|v| (m.pos[*v][0] + 0.5).abs() < 1e-5));
+        assert_sound(&m, "ring cut flipped");
+    }
+
+    #[test]
+    fn ring_cut_with_several_loops_spaces_them_evenly_and_slides_them_together() {
+        let mut m = cube();
+        let new = m.loop_cut_ring(0, 1, 3, 0.0).unwrap();
+        assert_eq!(new.len(), 12);
+        let mut xs: Vec<f32> = new.iter().map(|v| m.pos[*v][0]).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+        assert_eq!(xs.len(), 3);
+        for (x, want) in xs.iter().zip([-0.5, 0.0, 0.5]) {
+            assert!((x - want).abs() < 1e-5, "{xs:?}");
+        }
+        assert_sound(&m, "three loops");
+        let mut m = cube();
+        let new = m.loop_cut_ring(0, 1, 3, -0.5).unwrap();
+        let mut xs: Vec<f32> = new.iter().map(|v| m.pos[*v][0]).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+        // t = 0.25 / 0.5 / 0.75 slid half way toward a: t * 0.5 = 0.125 / 0.25 / 0.375 of the edge.
+        for (x, want) in xs.iter().zip([-0.75, -0.5, -0.25]) {
+            assert!((x - want).abs() < 1e-5, "{xs:?}");
+        }
+    }
+
+    #[test]
+    fn ring_cut_refuses_what_is_not_an_edge_and_clamps_the_slide() {
+        let mut m = cube();
+        let before = m.clone();
+        assert!(m.loop_cut_ring(0, 6, 1, 0.0).is_err(), "a diagonal is not an edge");
+        assert_eq!(m.pos, before.pos);
+        assert_eq!(m.faces, before.faces);
+        let new = m.loop_cut_ring(0, 1, 1, 50.0).unwrap();
+        assert!(new.iter().all(|v| m.pos[*v][0] < 1.0 && m.pos[*v][0] > 0.9), "slide stops short of the end");
+    }
+
+    #[test]
+    fn extruding_a_face_leaves_no_face_inside() {
+        // Blender's extrude: the picked face moves up, the old one is gone, a ring of walls joins them.
+        let mut m = cube();
+        let sel = flags(8, &[4, 5, 6, 7]);
+        let new = m.extrude(&sel[..]).unwrap();
+        assert_eq!(new.len(), 4);
+        for v in &new {
+            m.pos[*v][2] += 2.0;
+        }
+        assert_eq!(m.faces.len(), 6 + 4, "5 untouched + the moved top + 4 walls");
+        assert_sound(&m, "extruded cube");
+        // No face lies in the plane z = 1 any more (that was the old top, now inside the solid).
+        assert!(m.faces.iter().all(|f| !f.iter().all(|v| (m.pos[*v][2] - 1.0).abs() < 1e-6)));
     }
 }

@@ -1,6 +1,7 @@
 //! Picking, edit-mode selection, G/R/S modal transforms, sculpting, gizmo.
 
 use crate::prelude::*;
+use super::occlude::Occluder;
 
 impl Blender {
     pub(crate) fn pick(&self, r: R4, p: [f32; 2]) -> Option<usize> {
@@ -51,9 +52,17 @@ impl Blender {
 
     // ── edit mode ──
     pub(crate) fn edit_topo(&self, pr: &Proj) -> (Vec<bool>, Vec<(usize, usize)>) {
+        let occ = self.occluder(pr);
+        self.edit_topo_with(pr, occ.as_ref())
+    }
+
+    /// The vertices and edges of the faces that face the camera. With an occluder (solid view) anything
+    /// hidden behind another face is left out, so picking and drawing agree with what is on screen.
+    pub(crate) fn edit_topo_with(&self, pr: &Proj, occ: Option<&Occluder>) -> (Vec<bool>, Vec<(usize, usize)>) {
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let mut vis = vec![false; self.ed.mesh.pos.len()];
         let wn = self.world_normals(&verts);
+        let see = |p: V3| occ.is_none_or(|o| o.point_visible(pr, p));
         let mut seen = HashSet::new();
         let mut edges = vec![];
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {
@@ -65,8 +74,10 @@ impl Blender {
             }
             for j in 0..f.len() {
                 let (a, b) = (f[j], f[(j + 1) % f.len()]);
-                vis[a] = true;
-                if seen.insert((a.min(b), a.max(b))) {
+                if see(verts[a]) {
+                    vis[a] = true;
+                }
+                if seen.insert((a.min(b), a.max(b))) && (occ.is_none() || see(verts[a]) || see(verts[b]) || see(mul(add(verts[a], verts[b]), 0.5))) {
                     edges.push((a, b));
                 }
             }
@@ -180,7 +191,28 @@ impl Blender {
                     inside = !inside;
                 }
             }
-            let depth = q.iter().map(|v| v[2]).sum::<f32>() / q.len().max(1) as f32;
+            // Depth of the face's plane right under the cursor (not the face's average depth: a big wall's
+            // middle can be farther than a small face in front of it).
+            let mut avg = q.iter().map(|v| v[2]).sum::<f32>() / q.len().max(1) as f32;
+            let mut nv = [0.0_f32; 3];
+            for k in 0..q.len() {
+                let (a, b) = (q[k], q[(k + 1) % q.len()]);
+                nv = add(nv, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]);
+            }
+            let plane = dot(nv, q[0]);
+            let dir = if pr.ortho {
+                let k = pr.fp / pr.dist;
+                [(pt[0] - pr.cx) / k, -(pt[1] - pr.cy) / k, 0.0]
+            } else {
+                [(pt[0] - pr.cx) / pr.fp, -(pt[1] - pr.cy) / pr.fp, 1.0]
+            };
+            let z = if pr.ortho { (plane - nv[0] * dir[0] - nv[1] * dir[1]) / nv[2] } else { plane / dot(nv, dir) };
+            if nv[2].abs() > 1e-9 || !pr.ortho {
+                if z.is_finite() && z > 0.0 {
+                    avg = z;
+                }
+            }
+            let depth = avg;
             if inside && best.is_none_or(|x| depth < x.1) {
                 best = Some((i, depth));
             }

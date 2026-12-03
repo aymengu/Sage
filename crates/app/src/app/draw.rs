@@ -131,6 +131,7 @@ impl Blender {
         faces.sort_by(|a, b| b.1.total_cmp(&a.1));
         let orange = c(0xf5792a);
         // The shaded faces come from the GPU image drawn in `draw_scene`; only edges are drawn here.
+        let occ = self.occluder(pr);
         let mut seen = HashSet::new();
         let mut edges = vec![];
         for (i, _) in &faces {
@@ -138,8 +139,10 @@ impl Blender {
             for j in 0..f.len() {
                 let (a, b) = (f[j], f[(j + 1) % f.len()]);
                 if seen.insert((a.min(b), a.max(b))) {
-                    if let Some(l) = pr.line(verts[a], verts[b]) {
-                        edges.push(l);
+                    match &occ {
+                        // Solid view: only the parts of the edge that are not behind a face.
+                        Some(o) => edges.extend(o.segments(pr, verts[a], verts[b])),
+                        None => edges.extend(pr.line(verts[a], verts[b])),
                     }
                 }
             }
@@ -159,13 +162,24 @@ impl Blender {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
-        let (vis, edges) = self.edit_topo(pr);
-        let segs: Vec<[f32; 4]> = edges.iter().filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
+        let occ = self.occluder(pr);
+        let (vis, edges) = self.edit_topo_with(pr, occ.as_ref());
+        let segs_of = |a: usize, b: usize| -> Vec<[f32; 4]> {
+            match &occ {
+                // Solid view: only the parts of an edge that are not behind a face.
+                Some(o) => o.segments(pr, verts[a], verts[b]),
+                None => pr.line(verts[a], verts[b]).into_iter().collect(),
+            }
+        };
+        let segs: Vec<[f32; 4]> = edges.iter().flat_map(|(a, b)| segs_of(*a, *b)).collect();
         // Face mode: selected faces are tinted, and every face gets a dot in its middle.
         let mut face_dots = vec![];
         if self.ed.mode == SelectMode::Face {
             for (i, p) in self.front_faces(pr) {
                 let on = self.ed.select.faces.contains(&i);
+                if occ.as_ref().is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
+                    continue;
+                }
                 let poly = pr.poly(&p);
                 if on {
                     if let Some(poly) = &poly {
@@ -189,7 +203,7 @@ impl Blender {
             }
         }
         d.lines(&segs, 1.0, c(0xf2f2f2));
-        let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.ed.select.edges.contains(&((*a).min(*b), (*a).max(*b)))).filter_map(|(a, b)| pr.line(verts[*a], verts[*b])).collect();
+        let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.ed.select.edges.contains(&((*a).min(*b), (*a).max(*b)))).flat_map(|(a, b)| segs_of(*a, *b)).collect();
         d.lines(&chosen, 2.0, c(0xffa028));
         for (s, on) in face_dots {
             d.circle(s, 2.2, c(if on { 0xffa028 } else { 0x101010 }));
