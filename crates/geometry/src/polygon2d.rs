@@ -122,6 +122,48 @@ pub fn interior_point(p: &[[f32; 2]]) -> Option<[f32; 2]> {
     Some([(p[t[0]][0] + p[t[1]][0] + p[t[2]][0]) / 3.0, (p[t[0]][1] + p[t[1]][1] + p[t[2]][1]) / 3.0])
 }
 
+/// The spot for a face's dot, as a point in 3D: the average of the corners when it lies inside the face,
+/// else a point inside it. It is worked out in the face's own plane, so it does not depend on the view:
+/// the dot stays glued to the face while the camera orbits (an outline on SCREEN gives a centre that drifts).
+pub fn interior_point_3d(p: &[[f32; 3]]) -> Option<[f32; 3]> {
+    if p.len() < 3 || p.iter().any(|q| q.iter().any(|v| !v.is_finite())) {
+        return None;
+    }
+    let inv = 1.0 / p.len() as f32;
+    let mut o = [0.0_f32; 3];
+    for q in p {
+        for i in 0..3 {
+            o[i] += q[i] * inv;
+        }
+    }
+    // Newell normal.
+    let mut n = [0.0_f32; 3];
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if !(l > 1e-12) {
+        return Some(o); // a degenerate face: the average is all there is
+    }
+    let n = [n[0] / l, n[1] / l, n[2] / l];
+    let h = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let cr = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let u = cr(n, h);
+    let ul = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+    let u = [u[0] / ul, u[1] / ul, u[2] / ul];
+    let v = cr(n, u);
+    let d = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let q: Vec<[f32; 2]> = p.iter().map(|x| { let r = [x[0] - o[0], x[1] - o[1], x[2] - o[2]]; [d(r, u), d(r, v)] }).collect();
+    if contains(&q, [0.0, 0.0]) {
+        return Some(o);
+    }
+    let c = interior_point(&q)?;
+    Some([o[0] + u[0] * c[0] + v[0] * c[1], o[1] + u[1] * c[0] + v[1] * c[1], o[2] + u[2] * c[0] + v[2] * c[1]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +226,34 @@ mod tests {
         let _ = triangulate(&[[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]); // bow tie
         let _ = interior_point(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]);
         assert!(triangulate(&[[f32::NAN, 0.0], [1.0, 0.0], [1.0, 1.0]]).is_empty());
+    }
+
+    fn tilt(p: [f32; 2], x: f32) -> [f32; 3] {
+        // Lift the 2D shape into 3D, rotated about the x axis by `x` radians and moved.
+        [p[0] + 5.0, p[1] * x.cos() - 2.0, p[1] * x.sin() + 7.0]
+    }
+
+    #[test]
+    fn the_3d_dot_is_the_corner_average_for_a_convex_face_and_ignores_the_view() {
+        let sq = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let q: Vec<[f32; 3]> = sq.iter().map(|p| tilt(*p, 0.7)).collect();
+        let d = interior_point_3d(&q).unwrap();
+        let avg = tilt([1.0, 1.0], 0.7);
+        for i in 0..3 {
+            assert!((d[i] - avg[i]).abs() < 1e-4, "{d:?} vs {avg:?}");
+        }
+    }
+
+    #[test]
+    fn the_3d_dot_of_an_l_shaped_face_lies_inside_it() {
+        for x in [0.0_f32, 0.9, 2.1] {
+            let q: Vec<[f32; 3]> = l_shape().iter().map(|p| tilt(*p, x)).collect();
+            let d = interior_point_3d(&q).unwrap();
+            // Bring the dot back into the face's own 2D frame and test it there.
+            let back = [d[0] - 5.0, (d[1] + 2.0) * x.cos() + (d[2] - 7.0) * x.sin()];
+            assert!(contains(&l_shape(), back), "x = {x}: {back:?} is outside the L");
+        }
+        assert!(interior_point_3d(&[[0.0; 3], [1.0, 0.0, 0.0]]).is_none());
+        assert!(interior_point_3d(&[[f32::NAN; 3]; 3]).is_none());
     }
 }

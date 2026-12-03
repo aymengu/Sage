@@ -116,6 +116,10 @@ impl Blender {
         if self.world() && v.shading != 0 && !self.editing() {
             return;
         }
+        // Overlays off: the cage's wire is an overlay in solid / material view. (Wireframe shading IS the wire.)
+        if !v.overlays && v.shading != 0 {
+            return;
+        }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let sel = self.sel == Some(self.mesh_slot);
         let wn = self.world_normals(&verts);
@@ -158,7 +162,8 @@ impl Blender {
     }
 
     pub(crate) fn draw_edit(&self, d: &mut Dl, pr: &Proj) {
-        if !self.editing() {
+        // Overlays off hides every edit overlay: edges, points, face dots and the face tint.
+        if !self.editing() || !self.view.overlays {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
@@ -172,7 +177,9 @@ impl Blender {
             }
         };
         let segs: Vec<[f32; 4]> = edges.iter().flat_map(|(a, b)| segs_of(*a, *b)).collect();
-        // Face mode: selected faces are tinted, and every face gets a dot in its middle.
+        // Face mode: selected faces are tinted. Like Blender, the dot in every face's middle only shows in
+        // X-ray (wireframe shading is X-ray too); in solid view the tint shows which face is picked.
+        let see_through = self.view.xray || self.view.shading == 0;
         let mut face_dots = vec![];
         if self.ed.mode == SelectMode::Face {
             for (i, p) in self.front_faces(pr) {
@@ -180,24 +187,26 @@ impl Blender {
                 if occ.as_ref().is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
                     continue;
                 }
-                let poly = pr.poly(&p);
                 if on {
-                    if let Some(poly) = &poly {
+                    if let Some(poly) = pr.poly(&p) {
                         // A concave face (L shape after an inset / dissolve) is split into triangles so
                         // the tint cannot spill over the neighbour that sits in its notch.
-                        if forge_geometry::polygon2d::is_convex(poly) {
-                            d.poly(poly, ca(0xffa028, 0.28));
+                        if forge_geometry::polygon2d::is_convex(&poly) {
+                            d.poly(&poly, ca(0xffa028, 0.28));
                         } else {
-                            for t in forge_geometry::polygon2d::triangulate(poly) {
+                            for t in forge_geometry::polygon2d::triangulate(&poly) {
                                 d.poly(&[poly[t[0]], poly[t[1]], poly[t[2]]], ca(0xffa028, 0.28));
                             }
                         }
                     }
                 }
-                // The dot sits INSIDE the face on screen (the corner average falls outside a concave one).
-                let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
-                let dot_at = poly.as_ref().and_then(|q| forge_geometry::polygon2d::interior_point(q)).or_else(|| pr.pt(cen));
-                if let Some(s) = dot_at {
+                if !see_through {
+                    continue;
+                }
+                // The dot is a fixed point ON the face (worked out in the face's own plane, not from its
+                // outline on screen), so it stays put on the face while the view orbits.
+                let on_face = forge_geometry::polygon2d::interior_point_3d(&p).unwrap_or_else(|| mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32));
+                if let Some(s) = pr.pt(on_face) {
                     face_dots.push((s, on));
                 }
             }

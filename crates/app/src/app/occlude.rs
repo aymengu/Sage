@@ -5,7 +5,7 @@
 //! overlay element is tested against it. Cost is one pass over the faces per frame, fine for a cage.
 
 use crate::prelude::*;
-use forge_geometry::raster::DepthBuffer;
+use forge_geometry::raster::{visible_runs, DepthBuffer};
 use forge_geometry::{polygon2d, EditMesh};
 
 /// How far in front of / behind the stored depth still counts as "on the face" (relative to the depth).
@@ -83,26 +83,22 @@ impl Occluder {
             let t = i as f32 / steps as f32;
             ([sa[0] + (sb[0] - sa[0]) * t, sa[1] + (sb[1] - sa[1]) * t], na + (nb - na) * t)
         };
-        let mut out = vec![];
-        let mut run: Option<usize> = None;
-        for i in 0..=steps {
-            let (s, n) = at(i);
-            let vis = self.buf.visible(s[0], s[1], n, Self::bias(n));
-            match (vis, run) {
-                (true, None) => run = Some(i),
-                (false, Some(j)) => {
-                    out.push((j, i - 1));
-                    run = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(j) = run {
-            out.push((j, steps));
-        }
-        out.into_iter()
+        let vis: Vec<bool> = (0..=steps)
+            .map(|i| {
+                let (s, n) = at(i);
+                self.buf.visible(s[0], s[1], n, Self::bias(n))
+            })
+            .collect();
+        // Depth noise must not chop an edge into dashes or leave specks: single gaps are bridged, lone
+        // visible samples dropped. Each run is stretched half a step so it reaches its neighbour / vertex.
+        let half = 0.5 / steps as f32;
+        visible_runs(&vis)
+            .into_iter()
             .map(|(i, j)| {
-                let (p, q) = (at(i).0, at(j).0);
+                let t0 = (i as f32 / steps as f32 - half).max(0.0);
+                let t1 = (j as f32 / steps as f32 + half).min(1.0);
+                let pt = |t: f32| [sa[0] + (sb[0] - sa[0]) * t, sa[1] + (sb[1] - sa[1]) * t];
+                let (p, q) = (pt(t0), pt(t1));
                 [p[0], p[1], q[0], q[1]]
             })
             .collect()
