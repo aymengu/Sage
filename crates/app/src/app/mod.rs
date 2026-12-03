@@ -12,9 +12,11 @@ mod input;
 mod render;
 mod gpu_view;
 mod modeling;
+mod clipboard;
 mod occlude;
 mod test_world;
 use modeling::EditPre;
+pub(crate) use clipboard::Clipboard;
 
 pub(crate) use chrome::menu_items;
 pub(crate) use draw::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, tool_icon};
@@ -112,8 +114,8 @@ pub(crate) struct Blender {
     /// running slide (reset to edges when a slide starts); `slide_alt` is Alt held right now, which flips it while held.
     slide_surface: bool,
     slide_alt: bool,
-    /// Ctrl C in Edit Mode: the copied patch of faces, for Ctrl V.
-    detail_clip: Option<forge_geometry::Detail>,
+    /// Ctrl C in Edit Mode keeps every copied patch of faces here (newest first); Ctrl V pastes the active one.
+    pub(crate) clipboard: Clipboard,
     /// Outliner rename in progress (F2): slot and the text typed so far. Enter = one `SetName` step, Esc = nothing.
     pub(crate) rename: Option<(usize, String)>,
     saved: Option<Saved>,
@@ -175,7 +177,7 @@ impl Blender {
             modal: None,
             slide_surface: false,
             slide_alt: false,
-            detail_clip: None,
+            clipboard: Clipboard::load(),
             rename: None,
             saved: None,
             edit: false,

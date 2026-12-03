@@ -95,6 +95,17 @@ impl Blender {
                 _ => self.set_frame(250),
             },
             Act::Key => self.toggle_key(),
+            Act::ClipPick(i) => {
+                if let Some(name) = self.clipboard.pick(i) {
+                    self.say(format!("{name} is the active clipboard entry: Ctrl V pastes it"));
+                }
+            }
+            Act::ClipDel(i) => self.clipboard.remove(i),
+            Act::ClipClear => {
+                self.clipboard.clear();
+                self.say("Clipboard cleared");
+            }
+            Act::ClipPaste => self.paste_detail_selected(),
         }
     }
 
@@ -282,6 +293,12 @@ impl Blender {
             }
             return;
         }
+        if self.clipboard.rect.is_some_and(|r| inr(r, p)) {
+            if dy != 0.0 {
+                self.clipboard.scroll_by(dy > 0.0);
+            }
+            return;
+        }
         if m.alt {
             if dy != 0.0 {
                 self.set_frame(self.frame + if dy < 0.0 { 1 } else { -1 });
@@ -408,6 +425,7 @@ impl Blender {
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
                 "c" if !rep && over_vp && self.edit => self.copy_detail_selected(),
+                "v" if !rep && m.shift && self.edit => self.toggle_clipboard(),
                 "v" if !rep && over_vp && self.edit => self.paste_detail_selected(),
                 "e" if !rep && over_vp && self.edit => self.adjust_crease(if m.shift { -0.1 } else { 0.1 }),
                 "+" | "=" | "add" if !rep && over_vp && self.edit => self.select_grow(true),

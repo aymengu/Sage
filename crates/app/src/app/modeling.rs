@@ -371,8 +371,9 @@ impl Blender {
             Err(e) => self.say(e),
             Ok(d) => {
                 let n = d.faces.len();
-                self.detail_clip = Some(d);
-                self.say(&format!("Copied {n} faces; select faces and press Ctrl V"));
+                let (name, fresh) = self.clipboard.copy(d);
+                self.clipboard.open = true;
+                self.say(&format!("Copied {name} ({n} faces){}: select faces and press Ctrl V", if fresh { "" } else { ", it was already in the clipboard" }));
             }
         }
     }
@@ -383,7 +384,8 @@ impl Blender {
         if !self.edit {
             return self.say("Paste works in Edit Mode");
         }
-        let Some(clip) = self.detail_clip.clone() else { return self.say("Paste: nothing copied yet (Ctrl C on a patch of faces)") };
+        let Some(item) = self.clipboard.hist.current().cloned() else { return self.say("Paste: nothing copied yet (Ctrl C on a patch of faces)") };
+        let clip = item.detail;
         let mut m = self.edit_mesh();
         match m.paste_detail(&clip, &self.ed.select.faces) {
             Err(e) => self.say(e),
@@ -393,7 +395,7 @@ impl Blender {
                 let faces: BTreeSet<usize> = ids.iter().copied().collect();
                 self.put_edit_mesh(m, &[], &faces);
                 self.commit_edit("Paste Detail", None);
-                self.say(&if skipped == 0 { "Pasted the detail".to_string() } else { format!("Pasted the detail ({skipped} faces skipped: different corner count)") });
+                self.say(&if skipped == 0 { format!("Pasted {}", item.name) } else { format!("Pasted {} ({skipped} faces skipped: different corner count)", item.name) });
             }
         }
     }

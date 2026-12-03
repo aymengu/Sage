@@ -11,6 +11,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::edit_ops::{EditMesh, SlideVert};
 
 type V3 = [f32; 3];
@@ -39,7 +41,7 @@ fn unit(a: V3) -> V3 {
 }
 
 /// A copied patch: its points, its faces (indices into `pos`) and its outline, in winding order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Detail {
     pub pos: Vec<V3>,
     pub faces: Vec<Vec<usize>>,
@@ -282,6 +284,200 @@ impl EditMesh {
     }
 }
 
+/// One face of a `DetailPreview`: its corners in preview space (x right, y DOWN, inside -1..1) and how
+/// bright to paint it (0.12 dark .. 1 bright).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewFace {
+    pub pts: Vec<[f32; 2]>,
+    pub shade: f32,
+}
+
+/// A small picture of a copied patch, ready to draw: its faces far to near (painter's order) as seen
+/// from above-and-in-front, so a recessed or raised patch reads as such, plus the outline loop.
+/// Everything lies inside the square -1..1 and keeps the patch's proportions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailPreview {
+    pub faces: Vec<PreviewFace>,
+    pub outline: Vec<[f32; 2]>,
+}
+
+/// What a copied patch is, in numbers (for the clipboard's captions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetailInfo {
+    pub faces: usize,
+    /// Corners of the outline: the number of corners a face needs to take this patch.
+    pub corners: usize,
+    /// Height of the patch's highest / lowest point over its outline's plane, signed (negative = recessed),
+    /// as a fraction of the patch's size (square root of its outline's area).
+    pub depth: f32,
+}
+
+/// A named entry of the clipboard history, as kept between runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipItem {
+    pub name: String,
+    pub detail: Detail,
+}
+
+/// The clipboard history as JSON text.
+pub fn clips_to_json(items: &[ClipItem]) -> String {
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
+}
+
+/// The clipboard history from JSON text. Never fails: text that is not a history gives an empty one, and
+/// an entry that is broken (indices out of range, non-finite numbers, outline under 3 corners) is dropped.
+pub fn clips_from_json(text: &str) -> Vec<ClipItem> {
+    serde_json::from_str::<Vec<ClipItem>>(text).map(|v| v.into_iter().filter(|c| c.detail.is_valid()).collect()).unwrap_or_default()
+}
+
+/// Most details the clipboard remembers; the oldest is forgotten first.
+pub const CLIP_MAX: usize = 40;
+
+/// The clipboard history of Ctrl C: newest first, one entry is the active one (what Ctrl V pastes).
+/// Copying a detail that is already there moves it to the front instead of adding a second one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClipHistory {
+    pub items: Vec<ClipItem>,
+    pub active: usize,
+}
+
+impl ClipHistory {
+    /// Reads a history from JSON text (an empty one when the text is not a history).
+    pub fn from_json(text: &str) -> Self {
+        let items: Vec<ClipItem> = clips_from_json(text).into_iter().take(CLIP_MAX).collect();
+        ClipHistory { items, active: 0 }
+    }
+
+    pub fn to_json(&self) -> String {
+        clips_to_json(&self.items)
+    }
+
+    /// Puts `detail` at the front and makes it the active entry. True when it is a new entry (named
+    /// "Detail N", N one more than the highest used), false when the same detail was already kept.
+    pub fn push(&mut self, detail: Detail) -> bool {
+        self.active = 0;
+        if let Some(k) = self.items.iter().position(|c| c.detail == detail) {
+            let item = self.items.remove(k);
+            self.items.insert(0, item);
+            return false;
+        }
+        let next = self.items.iter().filter_map(|c| c.name.strip_prefix("Detail ")?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
+        self.items.insert(0, ClipItem { name: format!("Detail {next}"), detail });
+        self.items.truncate(CLIP_MAX);
+        true
+    }
+
+    /// Makes entry `i` the active one. False when there is no such entry.
+    pub fn pick(&mut self, i: usize) -> bool {
+        let ok = i < self.items.len();
+        if ok {
+            self.active = i;
+        }
+        ok
+    }
+
+    /// Forgets entry `i`; the active entry stays the same one where it can.
+    pub fn remove(&mut self, i: usize) {
+        if i < self.items.len() {
+            self.items.remove(i);
+            if self.active > i {
+                self.active -= 1;
+            }
+            self.active = self.active.min(self.items.len().saturating_sub(1));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.active = 0;
+    }
+
+    /// The active entry, what Ctrl V pastes.
+    pub fn current(&self) -> Option<&ClipItem> {
+        self.items.get(self.active)
+    }
+}
+
+impl Detail {
+    /// True when every index points at a point, the outline has 3+ corners and every number is finite.
+    pub fn is_valid(&self) -> bool {
+        let n = self.pos.len();
+        self.outline.len() >= 3
+            && !self.faces.is_empty()
+            && self.outline.iter().all(|v| *v < n)
+            && self.faces.iter().all(|f| f.len() >= 3 && f.iter().all(|v| *v < n))
+            && self.pos.iter().all(|p| p.iter().all(|x| x.is_finite()))
+    }
+
+    /// The patch's own frame: centre of the outline, "right" and "up" in the outline's plane (up = world Z
+    /// projected, as paste uses), the normal, and the outline's area.
+    fn frame(&self) -> Option<(V3, V3, V3, V3, f32)> {
+        if !self.is_valid() {
+            return None;
+        }
+        let corners: Vec<V3> = self.outline.iter().map(|i| self.pos[*i]).collect();
+        let sc = mul(corners.iter().fold([0.0; 3], |a, c| add(a, *c)), 1.0 / corners.len() as f32);
+        let area_vec = newell(&corners.iter().map(|c| sub(*c, sc)).collect::<Vec<_>>());
+        let nrm = unit(area_vec);
+        let up = reference_dir(nrm);
+        Some((sc, cross(up, nrm), up, nrm, len(area_vec)))
+    }
+
+    /// Counts and depth of the patch.
+    pub fn info(&self) -> DetailInfo {
+        let faces = self.faces.len();
+        let corners = self.outline.len();
+        let Some((sc, _, _, nrm, area)) = self.frame() else { return DetailInfo { faces, corners, depth: 0.0 } };
+        let size = area.sqrt().max(1e-9);
+        let (mut hi, mut lo) = (0.0_f32, 0.0_f32);
+        for p in &self.pos {
+            let h = dot(sub(*p, sc), nrm);
+            hi = hi.max(h);
+            lo = lo.min(h);
+        }
+        let depth = if hi >= -lo { hi } else { lo } / size;
+        DetailInfo { faces, corners, depth }
+    }
+
+    /// The picture of the patch (see `DetailPreview`). Empty when the detail is not valid.
+    pub fn preview(&self) -> DetailPreview {
+        let Some((sc, ex, up, nrm, area)) = self.frame() else { return DetailPreview { faces: vec![], outline: vec![] } };
+        let size = area.sqrt().max(1e-9);
+        let (st, ct) = 0.9_f32.sin_cos(); // tilt: looked at from above, leaning toward the viewer
+        let light = unit([-0.35, 0.45, 0.82]);
+        // (screen x, screen y down, depth toward the viewer) of a point
+        let view = |p: V3| -> ([f32; 2], f32) {
+            let d = sub(p, sc);
+            let (x, u, h) = (dot(d, ex), dot(d, up), dot(d, nrm));
+            ([x, -(u * ct + h * st)], h * ct - u * st)
+        };
+        let scr: Vec<[f32; 2]> = self.pos.iter().map(|p| view(*p).0).collect();
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for q in &scr {
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let half = ((hi[0] - lo[0]).max(hi[1] - lo[1]) / 2.0).max(1e-9);
+        let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let norm = |q: [f32; 2]| [(q[0] - mid[0]) / half, (q[1] - mid[1]) / half];
+        let mut faces: Vec<(f32, PreviewFace)> = Vec::with_capacity(self.faces.len());
+        for f in &self.faces {
+            let pts3: Vec<V3> = f.iter().map(|v| self.pos[*v]).collect();
+            let depth = f.iter().map(|v| view(self.pos[*v]).1).sum::<f32>() / f.len() as f32;
+            let nf = unit(newell(&pts3));
+            let n_view = [dot(nf, ex), dot(nf, up), dot(nf, nrm)];
+            let mean_h = pts3.iter().map(|p| dot(sub(*p, sc), nrm)).sum::<f32>() / pts3.len() as f32;
+            // lit from the upper left front; low parts are darker so a recess reads as a recess
+            let shade = (0.3 + 0.7 * dot(n_view, light).max(0.0)) * (1.0 + 0.8 * (mean_h / size).clamp(-0.25, 0.25));
+            faces.push((depth, PreviewFace { pts: f.iter().map(|v| norm(scr[*v])).collect(), shade: shade.clamp(0.12, 1.0) }));
+        }
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        DetailPreview { faces: faces.into_iter().map(|x| x.1).collect(), outline: self.outline.iter().map(|v| norm(scr[*v])).collect() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +615,104 @@ mod tests {
         let travelled = plan.iter().filter(|s| len(sub(moved.pos[s.v], m.pos[s.v])) > 1e-5).count();
         assert!(travelled * 10 > plan.len() * 8, "the patch's inside is carried along with its outline");
         assert!(moved.pos.iter().all(|p| p.iter().all(|x| x.is_finite())));
+    }
+
+    #[test]
+    fn the_preview_fits_the_unit_square_and_draws_every_face() {
+        let (m, patch, _) = recessed();
+        let d = m.copy_detail(&patch).unwrap();
+        let pv = d.preview();
+        assert_eq!(pv.faces.len(), patch.len());
+        assert_eq!(pv.outline.len(), 4);
+        let all = pv.faces.iter().flat_map(|f| f.pts.iter()).chain(pv.outline.iter());
+        let mut widest = 0.0_f32;
+        for q in all {
+            assert!(q[0].abs() <= 1.0001 && q[1].abs() <= 1.0001, "outside the square: {q:?}");
+            widest = widest.max(q[0].abs()).max(q[1].abs());
+        }
+        assert!(widest > 0.99, "the picture should fill its square");
+        assert!(pv.faces.iter().all(|f| (0.12..=1.0).contains(&f.shade)));
+        assert_eq!(pv, d.preview(), "same detail, same picture");
+    }
+
+    #[test]
+    fn the_info_counts_and_tells_a_recess() {
+        let (m, patch, _) = recessed();
+        let d = m.copy_detail(&patch).unwrap();
+        let i = d.info();
+        assert_eq!((i.faces, i.corners), (patch.len(), 4));
+        assert!(i.depth < -0.01, "an extruded-in panel is recessed: {}", i.depth);
+    }
+
+    #[test]
+    fn the_history_survives_json_and_drops_broken_entries() {
+        let (m, patch, _) = recessed();
+        let good = ClipItem { name: "Detail 1".into(), detail: m.copy_detail(&patch).unwrap() };
+        let mut bad = good.clone();
+        bad.name = "broken".into();
+        bad.detail.faces[0][0] = 9999;
+        let text = clips_to_json(&[good.clone(), bad]);
+        assert_eq!(clips_from_json(&text), vec![good]);
+        assert!(clips_from_json("not json").is_empty());
+        assert!(clips_from_json("").is_empty());
+    }
+
+    #[test]
+    fn the_history_keeps_newest_first_and_does_not_duplicate() {
+        let (m, patch, _) = recessed();
+        let a = m.copy_detail(&patch).unwrap();
+        let mut b = a.clone();
+        b.pos[0][2] += 0.01;
+        let mut h = ClipHistory::default();
+        assert!(h.current().is_none());
+        assert!(h.push(a.clone()));
+        assert!(h.push(b.clone()));
+        assert_eq!(h.items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Detail 2", "Detail 1"]);
+        assert_eq!(h.current().unwrap().detail, b);
+        // copying `a` again moves it to the front, same name, still two entries
+        assert!(!h.push(a.clone()));
+        assert_eq!(h.items.len(), 2);
+        assert_eq!((h.items[0].name.as_str(), &h.items[0].detail), ("Detail 1", &a));
+        assert_eq!(h.active, 0);
+    }
+
+    #[test]
+    fn picking_and_removing_keep_the_active_entry_sensible() {
+        let (m, patch, _) = recessed();
+        let base = m.copy_detail(&patch).unwrap();
+        let mut h = ClipHistory::default();
+        for k in 0..4 {
+            let mut d = base.clone();
+            d.pos[0][2] += k as f32 * 0.01;
+            h.push(d);
+        }
+        assert_eq!(h.items.len(), 4);
+        assert!(h.pick(2));
+        assert!(!h.pick(9));
+        assert_eq!(h.active, 2);
+        let kept = h.current().unwrap().name.clone();
+        h.remove(0); // an older-than-active removal shifts the index but not the entry
+        assert_eq!(h.current().unwrap().name, kept);
+        h.remove(h.active); // removing the active one leaves a valid active entry
+        assert!(h.current().is_some());
+        h.clear();
+        assert!(h.items.is_empty() && h.current().is_none());
+        h.remove(3); // nothing to remove is fine
+    }
+
+    #[test]
+    fn the_history_forgets_its_oldest_entries_past_the_limit() {
+        let (m, patch, _) = recessed();
+        let base = m.copy_detail(&patch).unwrap();
+        let mut h = ClipHistory::default();
+        for k in 0..(CLIP_MAX + 5) {
+            let mut d = base.clone();
+            d.pos[0][2] += k as f32 * 0.001;
+            h.push(d);
+        }
+        assert_eq!(h.items.len(), CLIP_MAX);
+        assert_eq!(h.items[0].name, format!("Detail {}", CLIP_MAX + 5));
+        let back = ClipHistory::from_json(&h.to_json());
+        assert_eq!(back.items, h.items);
     }
 }
