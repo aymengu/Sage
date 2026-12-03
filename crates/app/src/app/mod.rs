@@ -112,6 +112,8 @@ pub(crate) struct Blender {
     /// running slide (reset to edges when a slide starts); `slide_alt` is Alt held right now, which flips it while held.
     slide_surface: bool,
     slide_alt: bool,
+    /// Ctrl C in Edit Mode: the copied patch of faces, for Ctrl V.
+    detail_clip: Option<forge_geometry::Detail>,
     /// Outliner rename in progress (F2): slot and the text typed so far. Enter = one `SetName` step, Esc = nothing.
     pub(crate) rename: Option<(usize, String)>,
     saved: Option<Saved>,
@@ -173,6 +175,7 @@ impl Blender {
             modal: None,
             slide_surface: false,
             slide_alt: false,
+            detail_clip: None,
             rename: None,
             saved: None,
             edit: false,

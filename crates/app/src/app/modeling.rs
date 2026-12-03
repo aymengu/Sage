@@ -207,7 +207,7 @@ impl Blender {
         let tried = match kind {
             'i' => probe.inset(&sel, 0.3),
             'b' => probe.bevel(&sel, 0.1 * unit),
-            'e' => probe.edge_slide(&edges, 0.1).map(|_| vec![]),
+            'e' => Self::slide_plan(&mesh, &sel, self.ed.mode).map(|_| vec![]),
             'v' if !self.ed.select.verts.iter().any(|x| *x) => Err("Vertex Slide: select a vertex first".to_string()),
             'v' => Ok(vec![]),
             _ => Ok(vec![]), // loop cut: the edge under the cursor is picked while the tool runs
@@ -277,8 +277,7 @@ impl Blender {
             'e' => {
                 // Blender: the plan gives every chain vertex its two slide vectors; the vertex nearest the
                 // mouse sets the range, and where the mouse is along its slide line is the amount.
-                let edges = pre.sel.edges_in(&pre.mesh);
-                match pre.mesh.edge_slide_plan(&edges) {
+                match Self::slide_plan(&pre.mesh, &pre.sel, pre.sel_mode) {
                     Err(e) => (Err(e), String::new()),
                     Ok(mut plan) => {
                         let (t, guide, active) = self.edge_slide_amount(&pre.mesh, &mut plan, pre.sticky.map(|s| s.0));
@@ -351,13 +350,60 @@ impl Blender {
     /// G G and T in Edit Mode: Edge Slide, except in vertex select mode with no two picked vertices
     /// joined by an edge (or a selection Edge Slide cannot take, like a fork), where it is Vertex Slide.
     /// Two neighbouring picked vertices are an edge: they slide exactly like that edge in edge mode.
+    /// What Edge Slide moves for this selection. In face mode with two or more faces picked the whole patch
+    /// slides as if it were ONE face (`EditMesh::region_slide_plan`); otherwise the picked edges slide.
+    pub(crate) fn slide_plan(mesh: &EditMesh, sel: &Selection, mode: SelectMode) -> Result<Vec<SlideVert>, String> {
+        if mode == SelectMode::Face && sel.faces.len() >= 2 {
+            if let Ok(plan) = mesh.region_slide_plan(&sel.faces) {
+                return Ok(plan);
+            }
+        }
+        mesh.edge_slide_plan(&sel.edges_in(mesh))
+    }
+
+    /// Ctrl C in Edit Mode: copies the selected faces (one patch with one outline, e.g. an inset / extruded-in
+    /// panel) for Ctrl V.
+    pub(crate) fn copy_detail_selected(&mut self) {
+        if !self.edit {
+            return self.say("Copy works in Edit Mode");
+        }
+        match self.edit_mesh().copy_detail(&self.ed.select.faces) {
+            Err(e) => self.say(e),
+            Ok(d) => {
+                let n = d.faces.len();
+                self.detail_clip = Some(d);
+                self.say(&format!("Copied {n} faces; select faces and press Ctrl V"));
+            }
+        }
+    }
+
+    /// Ctrl V in Edit Mode: puts the copied patch on every selected face, welded to the face's corners,
+    /// following its normal and adapting to its size and shape. One undo step; the new faces are selected.
+    pub(crate) fn paste_detail_selected(&mut self) {
+        if !self.edit {
+            return self.say("Paste works in Edit Mode");
+        }
+        let Some(clip) = self.detail_clip.clone() else { return self.say("Paste: nothing copied yet (Ctrl C on a patch of faces)") };
+        let mut m = self.edit_mesh();
+        match m.paste_detail(&clip, &self.ed.select.faces) {
+            Err(e) => self.say(e),
+            Ok((ids, skipped)) => {
+                self.ed.checkpoint();
+                self.ed.mode = SelectMode::Face;
+                let faces: BTreeSet<usize> = ids.iter().copied().collect();
+                self.put_edit_mesh(m, &[], &faces);
+                self.commit_edit("Paste Detail", None);
+                self.say(&if skipped == 0 { "Pasted the detail".to_string() } else { format!("Pasted the detail ({skipped} faces skipped: different corner count)") });
+            }
+        }
+    }
+
     pub(crate) fn start_slide(&mut self) {
         self.slide_surface = false;
         self.slide_alt = false;
         let mut kind = 'e';
         let mesh = self.edit_mesh();
-        let edges = self.ed.select.edges_in(&mesh);
-        let edge_ok = !edges.is_empty() && mesh.edge_slide_plan(&edges).is_ok();
+        let edge_ok = Self::slide_plan(&mesh, &self.ed.select, self.ed.mode).is_ok();
         if !edge_ok {
             kind = 'v';
             // Faces / edges Edge Slide cannot take (a forked selection, like a whole inset / extruded-in
