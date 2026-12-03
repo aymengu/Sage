@@ -152,12 +152,14 @@ fn arc_vector(pos: &[V3], v: usize, p: usize, q: usize, arc: &[usize]) -> V3 {
     mul(sum, total / arc.len() as f32 / l)
 }
 
-/// One vertex of an Edge Slide: its displacement at factor +1 (`pos`) and at -1 (`neg`).
+/// One vertex of an Edge Slide: its displacement at factor +1 (`pos`) and at -1 (`neg`), and the
+/// chain (0, 1, ...) of selected edges it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlideVert {
     pub v: usize,
     pub neg: V3,
     pub pos: V3,
+    pub chain: usize,
 }
 
 fn key(a: usize, b: usize) -> (usize, usize) {
@@ -1144,11 +1146,15 @@ impl EditMesh {
         // Walk each chain into directed edges.
         let mut done: BTreeSet<usize> = BTreeSet::new();
         let mut directed: Vec<(usize, usize)> = vec![];
+        let mut chain_of: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut chains = 0;
         let starts: Vec<usize> = at.iter().filter(|(_, v)| v.len() == 1).map(|(k, _)| *k).chain(at.keys().copied()).collect();
         for s0 in starts {
             if done.contains(&s0) {
                 continue;
             }
+            chain_of.insert(s0, chains);
+            chains += 1;
             let mut cur = s0;
             let mut prev = usize::MAX;
             if at[&s0].len() == 2 {
@@ -1160,6 +1166,7 @@ impl EditMesh {
                 directed.push((cur, nx));
                 prev = cur;
                 cur = nx;
+                chain_of.entry(cur).or_insert(chains - 1);
                 if !done.insert(cur) {
                     break;
                 }
@@ -1229,9 +1236,47 @@ impl EditMesh {
             if l.is_none() && r.is_none() {
                 return Err(missing());
             }
-            out.push(SlideVert { v, neg: r.unwrap_or([0.0; 3]), pos: l.unwrap_or([0.0; 3]) });
+            out.push(SlideVert { v, neg: r.unwrap_or([0.0; 3]), pos: l.unwrap_or([0.0; 3]), chain: chain_of.get(&v).copied().unwrap_or(0) });
         }
         Ok(out)
+    }
+
+    /// Makes every chain of `plan` slide the same way on screen as the chain holding `reference`.
+    /// Each chain's `pos` side is "left of the way it was walked", which is arbitrary between chains
+    /// (the walk starts at the lower-numbered end), so two separate edges or loops could slide in
+    /// opposite directions and cross each other. `project` maps a mesh point to the screen (None =
+    /// not visible). A chain whose slide direction points clearly against the reference chain's
+    /// (cosine below -0.25) gets its `pos` / `neg` swapped; chains at a right angle, seen end-on or
+    /// closed rings (which shrink toward their middle) keep their sides. Returns how many chains were
+    /// turned around.
+    pub fn align_slide_chains(&self, plan: &mut [SlideVert], reference: usize, project: impl Fn(V3) -> Option<[f32; 2]>) -> usize {
+        let mut sum: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
+        for sv in plan.iter() {
+            let Some(&o) = self.pos.get(sv.v) else { continue };
+            let (Some(a), Some(b)) = (project(add(o, sv.neg)), project(add(o, sv.pos))) else { continue };
+            let e = sum.entry(sv.chain).or_insert([0.0; 2]);
+            e[0] += b[0] - a[0];
+            e[1] += b[1] - a[1];
+        }
+        let Some(rc) = plan.iter().find(|s| s.v == reference).map(|s| s.chain) else { return 0 };
+        let Some(&rs) = sum.get(&rc) else { return 0 };
+        let rl = (rs[0] * rs[0] + rs[1] * rs[1]).sqrt();
+        if rl < 1e-6 {
+            return 0;
+        }
+        let mut flip: BTreeSet<usize> = BTreeSet::new();
+        for (c, s) in &sum {
+            let l = (s[0] * s[0] + s[1] * s[1]).sqrt();
+            if *c != rc && l > 1e-6 && (s[0] * rs[0] + s[1] * rs[1]) / (l * rl) < -0.25 {
+                flip.insert(*c);
+            }
+        }
+        for sv in plan.iter_mut() {
+            if flip.contains(&sv.chain) {
+                std::mem::swap(&mut sv.neg, &mut sv.pos);
+            }
+        }
+        flip.len()
     }
 
     /// Moves every vertex of `plan` along its slide vector: `factor` -1..=1 (clamped, NaN = 0),
@@ -2110,6 +2155,98 @@ mod tests {
         let v5 = plan.iter().find(|s| s.v == 5).unwrap();
         let (up, down) = if v5.pos[1] > 0.0 { (v5.pos, v5.neg) } else { (v5.neg, v5.pos) };
         assert!((up[1] - 1.0).abs() < 1e-5 && (down[1] + 1.0).abs() < 1e-5 && up[0].abs() < 1e-5, "{v5:?}");
+    }
+
+    /// 3 columns x 4 rows (x = column, y = row); a reversed row is numbered from the right, so a chain
+    /// along it is walked toward -x.
+    fn strip_rows(rev: [bool; 4]) -> EditMesh {
+        let id = |r: usize, c: usize| r * 3 + if rev[r] { 2 - c } else { c };
+        let mut pos = vec![[0.0_f32; 3]; 12];
+        let mut faces = vec![];
+        for r in 0..4 {
+            for c in 0..3 {
+                pos[id(r, c)] = [c as f32, r as f32, 0.0];
+            }
+        }
+        for r in 0..3 {
+            for c in 0..2 {
+                faces.push(vec![id(r, c), id(r, c + 1), id(r + 1, c + 1), id(r + 1, c)]);
+            }
+        }
+        EditMesh::new(pos, faces)
+    }
+
+    fn row_edges(m: &EditMesh, rev: [bool; 4], r: usize) -> Vec<(usize, usize)> {
+        let id = |c: usize| r * 3 + if rev[r] { 2 - c } else { c };
+        let _ = m;
+        vec![(id(0), id(1)), (id(1), id(2))]
+    }
+
+    #[test]
+    fn edge_slide_plan_numbers_its_chains() {
+        let rev = [false, true, false, false];
+        let m = strip_rows(rev);
+        let one = m.edge_slide_plan(&row_edges(&m, rev, 1)).unwrap();
+        assert!(one.iter().all(|s| s.chain == 0), "one chain");
+        let both: Vec<_> = row_edges(&m, rev, 1).into_iter().chain(row_edges(&m, rev, 2)).collect();
+        let plan = m.edge_slide_plan(&both).unwrap();
+        let mut chains: Vec<usize> = plan.iter().map(|s| s.chain).collect();
+        chains.sort();
+        chains.dedup();
+        assert_eq!(chains.len(), 2, "two separate rows are two chains");
+        for r in [1, 2] {
+            let ids: Vec<usize> = row_edges(&m, rev, r).iter().flat_map(|e| [e.0, e.1]).collect();
+            let of = |v: usize| plan.iter().find(|s| s.v == v).unwrap().chain;
+            assert!(ids.iter().all(|v| of(*v) == of(ids[0])), "a row stays in one chain");
+        }
+    }
+
+    #[test]
+    fn two_separate_rows_slide_the_same_way_on_screen_after_aligning() {
+        // Row 1 is numbered from the right, so it is walked toward -x and its `pos` side points down
+        // (-y); row 2 is walked toward +x and its `pos` side points up. Without aligning, one slide
+        // would send the rows toward each other and across.
+        let rev = [false, true, false, false];
+        let m = strip_rows(rev);
+        let edges: Vec<_> = row_edges(&m, rev, 1).into_iter().chain(row_edges(&m, rev, 2)).collect();
+        let mut plan = m.edge_slide_plan(&edges).unwrap();
+        let ups = |p: &[SlideVert]| p.iter().filter(|s| s.pos[1] > 0.5).count();
+        assert_eq!(ups(&plan), 3, "the premise: only one of the two rows has its pos side up");
+        let screen = |p: V3| Some([p[0], p[1]]);
+        let reference = 6; // row 2, which the mouse is nearest
+        assert_eq!(m.align_slide_chains(&mut plan, reference, screen), 1);
+        assert_eq!(ups(&plan), 6, "every vertex now slides up with +");
+        assert!(plan.iter().all(|s| s.neg[1] < -0.5));
+        let mut slid = m.clone();
+        slid.apply_edge_slide(&plan, 0.5);
+        let y = |v: usize| slid.pos[v][1];
+        assert!((y(3) - 1.5).abs() < 1e-5 && (y(6) - 2.5).abs() < 1e-5, "both rows moved up by half a cell: {:?}", slid.pos);
+        // The other row as the reference: the first row stays as it was and the second is turned instead.
+        let mut plan = m.edge_slide_plan(&edges).unwrap();
+        assert_eq!(m.align_slide_chains(&mut plan, 3, screen), 1);
+        assert!(plan.iter().filter(|s| s.v < 6).all(|s| s.pos[1] < -0.5), "row 1 keeps its pos side down");
+        assert!(plan.iter().filter(|s| s.v >= 6).all(|s| s.pos[1] < -0.5), "row 2 followed it");
+    }
+
+    #[test]
+    fn aligning_leaves_sides_alone_when_nothing_is_against_the_reference() {
+        let rev = [false; 4];
+        let m = strip_rows(rev);
+        let edges: Vec<_> = row_edges(&m, rev, 1).into_iter().chain(row_edges(&m, rev, 2)).collect();
+        let mut plan = m.edge_slide_plan(&edges).unwrap();
+        let before = plan.clone();
+        assert_eq!(m.align_slide_chains(&mut plan, 3, |p| Some([p[0], p[1]])), 0, "both rows already slide up");
+        assert_eq!(plan, before);
+        assert_eq!(m.align_slide_chains(&mut plan, 99, |p| Some([p[0], p[1]])), 0, "unknown reference vertex");
+        assert_eq!(m.align_slide_chains(&mut plan, 3, |_| None), 0, "nothing on screen");
+        assert_eq!(plan, before);
+        // A closed ring on a cube shrinks toward its middle: it is never turned around by a second chain.
+        let c = cube();
+        let ring = [(4, 5), (5, 6), (6, 7), (7, 4), (0, 1)];
+        let mut p = c.edge_slide_plan(&ring).unwrap();
+        let b = p.clone();
+        c.align_slide_chains(&mut p, 4, |q| Some([q[0], q[1]]));
+        assert_eq!(p.iter().filter(|s| s.v >= 4).collect::<Vec<_>>(), b.iter().filter(|s| s.v >= 4).collect::<Vec<_>>());
     }
 
     #[test]

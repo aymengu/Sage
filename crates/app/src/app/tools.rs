@@ -99,7 +99,7 @@ impl Blender {
             }
             let s = pr.s(q);
             let dd = (s[0] - pt[0]).hypot(s[1] - pt[1]);
-            if dd <= 9.0 && best.is_none_or(|b| dd < b.1) {
+            if dd <= PICK_VERT_RADIUS && best.is_none_or(|b| dd < b.1) {
                 best = Some((k, dd));
             }
         }
@@ -151,7 +151,7 @@ impl Blender {
             let (d, e) = ([pt[0] - l[0], pt[1] - l[1]], [l[2] - l[0], l[3] - l[1]]);
             let t = ((d[0] * e[0] + d[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-6)).clamp(0.0, 1.0);
             let dist = (d[0] - e[0] * t).hypot(d[1] - e[1] * t);
-            if dist <= 7.0 && best.is_none_or(|x| dist < x.1) {
+            if dist <= PICK_EDGE_RADIUS && best.is_none_or(|x| dist < x.1) {
                 best = Some(((a, b), dist));
             }
         }

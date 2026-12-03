@@ -21,6 +21,7 @@ pub mod obj;
 pub mod polygon2d;
 pub mod raster;
 pub mod select;
+pub mod slide_pick;
 pub mod test_world;
 
 pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};

@@ -12,6 +12,7 @@
 //! in the slide keeps the loop in the middle (phase 2), right-click or Esc before it cancels.
 
 use crate::prelude::*;
+use forge_geometry::slide_pick::{pick_slide_vertex, slide_amount, vertex_slide_pick};
 use forge_geometry::{EditMesh, Picked, SlideVert};
 
 /// What a running inset / bevel / loop-cut modal needs to rebuild its result.
@@ -35,6 +36,9 @@ pub(crate) struct EditPre {
     pub(crate) phase: u8,
     /// Edge / vertex slide: the slide line of the vertex nearest the mouse (drawn yellow, with a white dot).
     pub(crate) guide: Option<SlideGuide>,
+    /// Edge / vertex slide: what the mouse was reading last time (the vertex, or the vertex and the far end
+    /// of its edge), so the choice only changes when another is clearly nearer (no popping).
+    pub(crate) sticky: Option<(usize, usize)>,
 }
 
 /// The slide line Blender draws while sliding, in mesh space: the active vertex and where it ends up at the two ends.
@@ -43,20 +47,6 @@ pub(crate) struct SlideGuide {
     pub(crate) v: V3,
     pub(crate) neg: V3,
     pub(crate) pos: V3,
-}
-
-/// Where `p` falls on the line a -> b (0 at a, 1 at b, not clamped); None for a degenerate line.
-fn line_factor(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
-    let (e, d) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
-    let l2 = e[0] * e[0] + e[1] * e[1];
-    (l2 > 1e-6).then(|| (d[0] * e[0] + d[1] * e[1]) / l2)
-}
-
-/// Squared distance from `p` to the segment a -> b.
-fn seg_dist2(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let t = line_factor(p, a, b).unwrap_or(0.0).clamp(0.0, 1.0);
-    let q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)
 }
 
 impl Blender {
@@ -238,7 +228,7 @@ impl Blender {
             scl: self.cube_scl(),
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
-            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, guide: None })),
+            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, guide: None, sticky: None })),
             back: None,
         });
         self.edit_op_update();
@@ -252,6 +242,7 @@ impl Blender {
         let mut work = pre.mesh.clone();
         let mut new_edge = None;
         let mut new_guide: Option<SlideGuide> = None;
+        let mut new_sticky = pre.sticky;
         let (res, status) = match pre.kind {
             'i' => {
                 let t = (dx / 300.0).clamp(0.0, 0.95);
@@ -268,20 +259,22 @@ impl Blender {
                 let edges = pre.sel.edges_in(&pre.mesh);
                 match pre.mesh.edge_slide_plan(&edges) {
                     Err(e) => (Err(e), String::new()),
-                    Ok(plan) => {
-                        let (t, guide) = self.edge_slide_amount(&pre.mesh, &plan);
+                    Ok(mut plan) => {
+                        let (t, guide, active) = self.edge_slide_amount(&pre.mesh, &mut plan, pre.sticky.map(|s| s.0));
                         work.apply_edge_slide(&plan, t);
                         new_guide = guide;
+                        new_sticky = active.map(|a| (a, a));
                         (Ok(vec![]), format!("Edge Slide: {t:.4}"))
                     }
                 }
             }
             'v' => {
                 let verts: Vec<usize> = (0..pre.mesh.pos.len()).filter(|k| pre.sel.verts[*k]).collect();
-                match self.vertex_slide_pick(&pre.mesh, &verts) {
+                match self.vertex_slide_read(&pre.mesh, &verts, pre.sticky) {
                     None => (Err(String::new()), String::new()),
-                    Some((moves, guide, t)) => {
+                    Some((moves, guide, t, active)) => {
                         new_guide = Some(guide);
+                        new_sticky = Some(active);
                         (work.vertex_slide(&moves).map(|_| vec![]), format!("Vertex Slide: {t:.4}"))
                     }
                 }
@@ -327,15 +320,25 @@ impl Blender {
         if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
             p.status = status;
             p.guide = new_guide;
+            p.sticky = new_sticky;
             if p.kind == 'l' && p.phase == 0 {
                 p.edge = new_edge;
             }
         }
     }
 
-    /// G G and T in Edit Mode: Vertex Slide in vertex select mode, Edge Slide otherwise.
+    /// G G and T in Edit Mode: Edge Slide, except in vertex select mode with no two picked vertices
+    /// joined by an edge (or a selection Edge Slide cannot take, like a fork), where it is Vertex Slide.
+    /// Two neighbouring picked vertices are an edge: they slide exactly like that edge in edge mode.
     pub(crate) fn start_slide(&mut self) {
-        let kind = if self.ed.mode == SelectMode::Vertex { 'v' } else { 'e' };
+        let mut kind = 'e';
+        if self.ed.mode == SelectMode::Vertex {
+            let mesh = self.edit_mesh();
+            let edges = self.ed.select.edges_in(&mesh);
+            if edges.is_empty() || mesh.edge_slide_plan(&edges).is_err() {
+                kind = 'v';
+            }
+        }
         self.edit_op_start(kind);
     }
 
@@ -345,83 +348,35 @@ impl Blender {
     }
 
     /// Blender's edge slide amount: every slide vertex has a screen segment from where it would end at
-    /// -1 to where it would end at +1; the vertex whose segment is nearest the mouse is the active one,
-    /// the mouse is projected on that segment's line, and its own position on it is 0, the ends -1 / +1
-    /// (so the amount follows where the mouse IS, not how far it moved, and the mouse can be anywhere).
-    fn edge_slide_amount(&self, mesh: &EditMesh, plan: &[SlideVert]) -> (f32, Option<SlideGuide>) {
-        let Some(area) = self.vp else { return (0.0, None) };
+    /// -1 to where it would end at +1; the vertex whose segment is nearest the mouse (kept from last time
+    /// unless another is clearly nearer, and never an end-on segment) is the active one, the mouse is
+    /// projected on that segment's line, and its own position on it is 0, the ends -1 / +1 (so the amount
+    /// follows where the mouse IS, not how far it moved, and the mouse can be anywhere). Separate chains
+    /// are turned to slide the same way on screen as the active one (`align_slide_chains`), which changes
+    /// `plan`. Returns the amount, the guide and the active vertex.
+    fn edge_slide_amount(&self, mesh: &EditMesh, plan: &mut [SlideVert], sticky: Option<usize>) -> (f32, Option<SlideGuide>, Option<usize>) {
+        let Some(area) = self.vp else { return (0.0, None, None) };
         let pr = self.proj(area);
-        let mut best: Option<(f32, [f32; 2], [f32; 2], [f32; 2], &SlideVert)> = None;
-        for sv in plan {
-            let o = mesh.pos[sv.v];
-            let (Some(so), Some(sa), Some(sb)) = (self.screen_of(&pr, o), self.screen_of(&pr, add(o, sv.neg)), self.screen_of(&pr, add(o, sv.pos))) else { continue };
-            let d = seg_dist2(self.mouse, sa, sb);
-            if best.is_none_or(|b| d < b.0) {
-                best = Some((d, so, sa, sb, sv));
-            }
-        }
-        let Some((_, so, sa, sb, sv)) = best else { return (0.0, None) };
+        let project = |p: V3| self.screen_of(&pr, p);
+        let Some(active) = pick_slide_vertex(mesh, plan, self.mouse, sticky, project) else { return (0.0, None, None) };
+        mesh.align_slide_chains(plan, active, project);
+        let Some(sv) = plan.iter().find(|s| s.v == active) else { return (0.0, None, None) };
         let o = mesh.pos[sv.v];
         let guide = SlideGuide { v: o, neg: add(o, sv.neg), pos: add(o, sv.pos) };
-        let Some(t) = line_factor(self.mouse, sa, sb) else { return (0.0, Some(guide)) };
-        let t_mid = line_factor(so, sa, sb).unwrap_or(0.5).clamp(0.0, 1.0);
-        let f = if t < t_mid {
-            if t_mid > 1e-4 { (t - t_mid) / t_mid } else { 0.0 }
-        } else if t_mid < 1.0 - 1e-4 {
-            (t - t_mid) / (1.0 - t_mid)
-        } else {
-            0.0
-        };
-        (f.clamp(-1.0, 1.0), Some(guide))
+        let (Some(so), Some(sa), Some(sb)) = (project(o), project(guide.neg), project(guide.pos)) else { return (0.0, Some(guide), Some(active)) };
+        (slide_amount(self.mouse, so, sa, sb), Some(guide), Some(active))
     }
 
-    /// Blender's vertex slide: the edge (of the picked vertices) whose screen segment is nearest the
-    /// mouse is the active one and the mouse's place along it (0 at the vertex, 1 at the far end) is the
-    /// amount; every other picked vertex slides along its edge that points most the same way on screen.
-    fn vertex_slide_pick(&self, mesh: &EditMesh, verts: &[usize]) -> Option<(Vec<(usize, usize, f32)>, SlideGuide, f32)> {
+    /// Blender's vertex slide (see `forge_geometry::slide_pick::vertex_slide_pick`): the edge of the picked
+    /// vertices nearest the mouse is the active one, the mouse's place along it is the amount, the other
+    /// picked vertices follow along their edge that points the same way. Returns the moves, the guide, the
+    /// amount and the active edge.
+    fn vertex_slide_read(&self, mesh: &EditMesh, verts: &[usize], sticky: Option<(usize, usize)>) -> Option<(Vec<(usize, usize, f32)>, SlideGuide, f32, (usize, usize))> {
         let area = self.vp?;
         let pr = self.proj(area);
-        let mut best: Option<(f32, usize, usize, [f32; 2], [f32; 2])> = None;
-        for &v in verts {
-            let Some(sv) = self.screen_of(&pr, mesh.pos[v]) else { continue };
-            for nb in mesh.neighbors(v) {
-                let Some(sn) = self.screen_of(&pr, mesh.pos[nb]) else { continue };
-                let d = seg_dist2(self.mouse, sv, sn);
-                if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, v, nb, sv, sn));
-                }
-            }
-        }
-        let (_, av, anb, asv, asn) = best?;
-        let t = line_factor(self.mouse, asv, asn)?.clamp(0.0, 1.0);
-        let adir = [asn[0] - asv[0], asn[1] - asv[1]];
-        let al = (adir[0] * adir[0] + adir[1] * adir[1]).sqrt().max(1e-6);
-        let mut moves = vec![];
-        for &v in verts {
-            if v == av {
-                moves.push((v, anb, t));
-                continue;
-            }
-            let Some(sv) = self.screen_of(&pr, mesh.pos[v]) else { continue };
-            let mut pick: Option<(usize, f32)> = None;
-            for nb in mesh.neighbors(v) {
-                let Some(sn) = self.screen_of(&pr, mesh.pos[nb]) else { continue };
-                let e = [sn[0] - sv[0], sn[1] - sv[1]];
-                let el = (e[0] * e[0] + e[1] * e[1]).sqrt();
-                if el < 1.0 {
-                    continue;
-                }
-                let cos = (e[0] * adir[0] + e[1] * adir[1]) / (el * al);
-                if pick.is_none_or(|p| cos > p.1) {
-                    pick = Some((nb, cos));
-                }
-            }
-            if let Some((nb, _)) = pick {
-                moves.push((v, nb, t));
-            }
-        }
-        let guide = SlideGuide { v: mesh.pos[av], neg: mesh.pos[av], pos: mesh.pos[anb] };
-        Some((moves, guide, t))
+        let r = vertex_slide_pick(mesh, verts, self.mouse, sticky, |p| self.screen_of(&pr, p))?;
+        let guide = SlideGuide { v: mesh.pos[r.active.0], neg: mesh.pos[r.active.0], pos: mesh.pos[r.active.1] };
+        Some((r.moves, guide, r.amount, r.active))
     }
 
     /// Where `pt` falls along the edge `(a, b)` on screen, 0 at `a` and 1 at `b` (not clamped).
