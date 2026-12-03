@@ -106,6 +106,8 @@ impl Blender {
                 self.say("Clipboard cleared");
             }
             Act::ClipPaste => self.paste_detail_selected(),
+            Act::ClipFind(i) => self.select_copies_of_entry(i),
+            Act::ClipReplace => self.replace_copies_selected(),
         }
     }
 
@@ -420,10 +422,12 @@ impl Blender {
                     self.say("Scene reset");
                 }
                 "b" if !rep && over_vp && self.edit => self.edit_op_start('b'),
+                "r" if !rep && m.shift && over_vp && self.edit => self.replace_copies_selected(),
                 "r" if !rep && over_vp && self.edit => self.edit_op_start('l'),
                 "l" if !rep && over_vp && self.edit && m.shift => self.select_rings(false),
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
+                "c" if !rep && m.shift && over_vp && self.edit => self.select_copies_selected(),
                 "c" if !rep && over_vp && self.edit => self.copy_detail_selected(),
                 "v" if !rep && m.shift && self.edit => self.toggle_clipboard(),
                 "v" if !rep && over_vp && self.edit => self.paste_detail_selected(),

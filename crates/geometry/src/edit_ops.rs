@@ -1414,7 +1414,7 @@ impl EditMesh {
 
     /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
     /// are left out).
-    fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
+    pub(crate) fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
         let mut used = vec![false; self.pos.len()];
         for f in &self.faces {
             for v in f {

@@ -28,6 +28,11 @@ pub(crate) struct Clipboard {
     /// Where the panel was drawn last frame (the wheel scrolls it while the mouse is over it).
     pub(crate) rect: Option<R4>,
     path: Option<PathBuf>,
+    /// The shape whose copies Select Copies last looked for (what Replace Copies will swap out), its picture,
+    /// and how many copies it found. Not kept between runs: it describes the mesh as it was then.
+    pattern: Option<forge_geometry::Detail>,
+    pattern_pic: Option<(DetailPreview, DetailInfo)>,
+    found: usize,
 }
 
 /// `%APPDATA%\Sage\clipboard.json` on Windows, `~/.config/Sage/clipboard.json` elsewhere.
@@ -41,7 +46,7 @@ impl Clipboard {
     pub(crate) fn load() -> Self {
         let path = store_path();
         let hist = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| ClipHistory::from_json(&t)).unwrap_or_default();
-        let mut c = Clipboard { hist, pics: vec![], open: false, scroll: 0, rect: None, path };
+        let mut c = Clipboard { hist, pics: vec![], open: false, scroll: 0, rect: None, path, pattern: None, pattern_pic: None, found: 0 };
         c.rebuild();
         c
     }
@@ -69,6 +74,12 @@ impl Clipboard {
         self.rebuild();
         self.save();
         (self.hist.items[0].name.clone(), fresh)
+    }
+
+    fn set_pattern(&mut self, d: forge_geometry::Detail, found: usize) {
+        self.pattern_pic = Some((d.preview(), d.info()));
+        self.pattern = Some(d);
+        self.found = found;
     }
 
     pub(crate) fn pick(&mut self, i: usize) -> Option<String> {
@@ -143,6 +154,84 @@ impl Blender {
         }
     }
 
+    /// Selects every piece of the mesh that is a copy of `shape` (see `EditMesh::find_detail_copies`) and
+    /// remembers `shape` as what Replace Copies will swap out. Which of them follow is then up to the user:
+    /// a piece with a face left unselected is left alone.
+    fn select_copies_of(&mut self, shape: forge_geometry::Detail) {
+        let mesh = self.edit_mesh();
+        let copies = mesh.find_detail_copies(&shape);
+        let n = copies.len();
+        self.clipboard.set_pattern(shape, n);
+        self.clipboard.open = true;
+        if n == 0 {
+            return self.say("No copies of that shape found (a piece reshaped by hand no longer counts as a copy)");
+        }
+        let faces: BTreeSet<usize> = copies.iter().flat_map(|c| c.faces.iter().copied()).collect();
+        self.ed.mode = SelectMode::Face;
+        self.ed.select = Selection::from_faces(&mesh, &faces);
+        self.say(format!("Found {n} cop{}: Shift-click a face of a piece to leave it out, then Replace Copies", if n == 1 { "y" } else { "ies" }));
+    }
+
+    /// Ctrl Shift C: the selected patch is the shape; selects it and all its copies.
+    pub(crate) fn select_copies_selected(&mut self) {
+        if !self.edit {
+            return self.say("Select Copies works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        match self.edit_mesh().copy_detail(&self.ed.select.faces) {
+            Err(_) => self.say("Select Copies: select one piece (a patch of faces) first"),
+            Ok(d) => self.select_copies_of(d),
+        }
+    }
+
+    /// The find button of a history row: the copies of that entry's shape.
+    pub(crate) fn select_copies_of_entry(&mut self, i: usize) {
+        if !self.edit {
+            return self.say("Select Copies works in Edit Mode");
+        }
+        if let Some(d) = self.clipboard.hist.items.get(i).map(|c| c.detail.clone()) {
+            self.select_copies_of(d);
+        }
+    }
+
+    /// Ctrl Shift R: every copy of the found shape whose faces are ALL selected is replaced by the active
+    /// clipboard entry, welded to the piece's own outline. One undo step; the new pieces end up selected.
+    pub(crate) fn replace_copies_selected(&mut self) {
+        if !self.edit {
+            return self.say("Replace Copies works in Edit Mode");
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        let Some(old) = self.clipboard.pattern.clone() else { return self.say("Replace Copies: select one old piece and press Ctrl Shift C first") };
+        let Some(item) = self.clipboard.hist.current().cloned() else { return self.say("Replace Copies: copy the new shape first (Ctrl C)") };
+        if item.detail == old {
+            return self.say("Replace Copies: the active clipboard entry is the shape being replaced; pick the new one");
+        }
+        let mut mesh = self.edit_mesh();
+        let copies = mesh.find_detail_copies(&old);
+        let chosen: Vec<forge_geometry::DetailCopy> = copies.iter().filter(|c| c.faces.is_subset(&self.ed.select.faces)).cloned().collect();
+        let left = copies.len() - chosen.len();
+        if chosen.is_empty() {
+            return self.say(if copies.is_empty() { "Replace Copies: no copies of the old shape left in the mesh" } else { "Replace Copies: no copy is fully selected (Ctrl Shift C selects them all)" });
+        }
+        match mesh.replace_detail_copies(&chosen, &item.detail) {
+            Err(e) => self.say(e),
+            Ok((ids, skipped)) => {
+                self.ed.checkpoint();
+                self.ed.mode = SelectMode::Face;
+                let faces: BTreeSet<usize> = ids.iter().copied().collect();
+                self.put_edit_mesh(mesh, &[], &faces);
+                self.commit_edit("Replace Copies", None);
+                self.clipboard.found = left + skipped;
+                let n = chosen.len() - skipped;
+                self.say(format!("Replaced {n} with {}; {} left as they were", item.name, left + skipped));
+            }
+        }
+    }
+
     /// How many of the selected faces the active entry fits (same corner count), and how many are selected.
     fn clip_fit(&self, corners: usize) -> (usize, usize) {
         let sel = &self.ed.select.faces;
@@ -152,10 +241,10 @@ impl Blender {
 
     pub(crate) fn draw_clipboard(&mut self, d: &mut Dl, area: R4) {
         self.clipboard.rect = None;
-        if !self.clipboard.open || !self.edit || area[2] < 420.0 || area[3] < 260.0 {
+        if !self.clipboard.open || !self.edit || area[2] < 420.0 || area[3] < 420.0 {
             return;
         }
-        let top = if area[3] >= 540.0 { 164.0 } else { 8.0 };
+        let top = if area[3] >= 580.0 { 164.0 } else { 8.0 };
         let ph = (area[3] - top - 8.0).min(500.0);
         let r = [area[0] + area[2] - PANEL_W - 8.0, area[1] + top, PANEL_W, ph];
         self.clipboard.rect = Some(r);
@@ -210,10 +299,36 @@ impl Blender {
         d.text(paste[0] + paste[2] / 2.0, paste[1] + 11.0, "Paste on selected faces   Ctrl V", 9.5, c(0xffffff), 1);
         d.hit(paste, Act::ClipPaste);
         d.tip(paste, "Paste the active entry on every selected face");
-        d.text(rx + 10.0, ry + 232.0, "History  (click to use)", 9.0, c(0x9a9a9a), 0);
+        // Copies: find every piece that is a copy of one shape, leave out the ones that should not follow, replace the rest
+        let cb = [rx + 8.0, ry + 226.0, pw - 16.0, 82.0];
+        d.rect(cb, 4.0, c(0x202020));
+        d.frame(cb, 4.0, 1.0, c(0x3a3a3a));
+        d.text(cb[0] + 6.0, cb[1] + 10.0, "Copies of one shape", 9.0, c(0xaaaaaa), 0);
+        let btn = [cb[0] + 6.0, cb[1] + cb[3] - 26.0, cb[2] - 12.0, 20.0];
+        if let Some((ppv, _)) = &self.clipboard.pattern_pic {
+            let th = [cb[0] + 6.0, cb[1] + 18.0, 34.0, 34.0];
+            d.rect(th, 3.0, c(0x1c1c1c));
+            draw_preview(d, th, ppv, false);
+            let found = self.clipboard.found;
+            d.text(th[0] + 42.0, th[1] + 9.0, &if found == 0 { "none found".to_string() } else { format!("{found} found, selected") }, 9.5, if found == 0 { c(0xe8a04c) } else { c(0xffffff) }, 0);
+            d.text(th[0] + 42.0, th[1] + 22.0, "Shift-click a face to leave one out", 8.0, c(0x9a9a9a), 0);
+            d.text(th[0] + 42.0, th[1] + 32.0, "(a piece with an unselected face stays)", 8.0, c(0x7a7a7a), 0);
+            d.rect(btn, 4.0, if self.hov(btn) { c(0xd0752a) } else { c(0xb8651f) });
+            d.text(btn[0] + btn[2] / 2.0, btn[1] + 10.0, &format!("Replace copies with {}", self.clipboard.hist.items[active].name), 9.5, c(0xffffff), 1);
+            d.hit(btn, Act::ClipReplace);
+            d.tip(btn, "Replace every selected copy with the active entry (Ctrl Shift R)");
+        } else {
+            d.text(cb[0] + 6.0, cb[1] + 24.0, "Select one piece, then find all", 8.5, c(0x9a9a9a), 0);
+            d.text(cb[0] + 6.0, cb[1] + 35.0, "pieces made from the same shape.", 8.5, c(0x9a9a9a), 0);
+            d.rect(btn, 4.0, if self.hov(btn) { c(0x4a4a4a) } else { c(0x363636) });
+            d.text(btn[0] + btn[2] / 2.0, btn[1] + 10.0, "Select copies of selected piece", 9.5, c(0xffffff), 1);
+            d.hit(btn, Act::Cmd(Cmd::SelectCopies));
+            d.tip(btn, "Select the selected piece and every copy of it (Ctrl Shift C)");
+        }
+        d.text(rx + 10.0, ry + 318.0, "History  (click to use)", 9.0, c(0x9a9a9a), 0);
 
         // the history rows
-        let rows_y = ry + 242.0;
+        let rows_y = ry + 328.0;
         let vis = (((ry + ph - 16.0) - rows_y) / ROW_H).floor().max(1.0) as usize;
         let scroll = self.clipboard.scroll.min(n.saturating_sub(vis));
         self.clipboard.scroll = scroll;
@@ -232,8 +347,18 @@ impl Blender {
             let (pvi, inf) = &self.clipboard.pics[i];
             draw_preview(d, th, pvi, false);
             d.text(rr[0] + ROW_H - 2.0, rr[1] + 12.0, &self.clipboard.hist.items[i].name, 10.0, c(0xffffff), 0);
-            d.text(rr[0] + ROW_H - 2.0, rr[1] + 25.0, &format!("{} corners · {}", inf.corners, depth_label(inf.depth)), 8.5, if on { c(0xd6e0ff) } else { c(0x9a9a9a) }, 0);
+            d.text(rr[0] + ROW_H - 2.0, rr[1] + 25.0, &format!("{} corners · {}", inf.corners, depth_label(inf.depth)), 8.0, if on { c(0xd6e0ff) } else { c(0x9a9a9a) }, 0);
             d.hit(rr, Act::ClipPick(i));
+            let fb = [rr[0] + rr[2] - 37.0, rr[1] + 10.0, 14.0, 14.0];
+            let fh = self.hov(fb);
+            if fh {
+                d.rect(fb, 3.0, c(0x3a4a6a));
+            }
+            let fc = if fh { c(0xffffff) } else { c(0x8a8a8a) };
+            d.ring([fb[0] + 6.0, fb[1] + 6.0], 3.2, 1.1, fc);
+            d.line([fb[0] + 8.5, fb[1] + 8.5], [fb[0] + 11.0, fb[1] + 11.0], 1.3, fc);
+            d.hit(fb, Act::ClipFind(i));
+            d.tip(fb, "Select every copy of this shape in the mesh");
             let x = [rr[0] + rr[2] - 19.0, rr[1] + 10.0, 14.0, 14.0];
             let xh = self.hov(x);
             if xh {

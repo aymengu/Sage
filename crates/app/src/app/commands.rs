@@ -176,6 +176,8 @@ impl Blender {
             Cmd::CopyDetail => self.copy_detail_selected(),
             Cmd::PasteDetail => self.paste_detail_selected(),
             Cmd::Clipboard => self.toggle_clipboard(),
+            Cmd::SelectCopies => self.select_copies_selected(),
+            Cmd::ReplaceCopies => self.replace_copies_selected(),
             Cmd::SelFaceLoop => self.select_rings(true),
             Cmd::SelMore => self.select_grow(true),
             Cmd::SelLess => self.select_grow(false),

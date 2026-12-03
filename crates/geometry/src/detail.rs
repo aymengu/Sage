@@ -147,6 +147,41 @@ fn mean_value(poly: &[[f32; 2]], x: [f32; 2]) -> Vec<f32> {
     w
 }
 
+/// A detail seen from its own outline: the outline corners, their centre, the outline's
+/// area, an "up" direction in the plane, and for every point NOT on the outline its mean value weights over
+/// the corners and its height above the blended surface. Paste uses it to place the detail on a face, and
+/// the copy finder uses it to ask "is this patch what pasting the detail here would make?".
+struct DetailCoords {
+    corners: Vec<V3>,
+    sc: V3,
+    area_s: f32,
+    e1: V3,
+    inner: Vec<Option<(Vec<f32>, f32)>>,
+}
+
+fn detail_coords(detail: &Detail) -> DetailCoords {
+    let m = detail.outline.len();
+    let corners: Vec<V3> = detail.outline.iter().map(|i| detail.pos[*i]).collect();
+    let sc = mul(corners.iter().fold([0.0; 3], |a, c| add(a, *c)), 1.0 / m as f32);
+    let area_vec = newell(&corners.iter().map(|c| sub(*c, sc)).collect::<Vec<_>>());
+    let ns = unit(area_vec);
+    let e1 = reference_dir(ns);
+    let e2 = cross(ns, e1);
+    let flat: Vec<[f32; 2]> = corners.iter().map(|c| [dot(sub(*c, sc), e1), dot(sub(*c, sc), e2)]).collect();
+    let on_outline: HashSet<usize> = detail.outline.iter().copied().collect();
+    // (weights, height above the outline's blended surface) for every non-outline point of the detail
+    let mut inner: Vec<Option<(Vec<f32>, f32)>> = vec![None; detail.pos.len()];
+    for (i, p) in detail.pos.iter().enumerate() {
+        if on_outline.contains(&i) {
+            continue;
+        }
+        let w = mean_value(&flat, [dot(sub(*p, sc), e1), dot(sub(*p, sc), e2)]);
+        let base = w.iter().zip(&corners).fold([0.0; 3], |a, (wi, c)| add(a, mul(*c, *wi)));
+        inner[i] = Some((w, dot(sub(*p, base), ns)));
+    }
+    DetailCoords { corners, sc, area_s: len(area_vec), e1, inner }
+}
+
 impl EditMesh {
     /// Edge Slide of a whole patch of faces as if it were one face: the patch's outline is slid like a
     /// selected face's edges (`edge_slide_plan`), every point inside the patch gets the inverse-distance blend
@@ -221,26 +256,8 @@ impl EditMesh {
             return Err(if targets.is_empty() { "Paste: select the faces to paste onto".into() } else { format!("Paste: the copied detail has {m} corners, the selected faces have another number") });
         }
         // The detail in its own frame: outline corners, plane, and every point's mean value coordinates.
-        let corners: Vec<V3> = detail.outline.iter().map(|i| detail.pos[*i]).collect();
-        let sc = mul(corners.iter().fold([0.0; 3], |a, c| add(a, *c)), 1.0 / m as f32);
-        let area_vec = newell(&corners.iter().map(|c| sub(*c, sc)).collect::<Vec<_>>());
-        let ns = unit(area_vec);
-        let area_s = len(area_vec);
-        let e1 = reference_dir(ns);
-        let e2 = cross(ns, e1);
-        let flat: Vec<[f32; 2]> = corners.iter().map(|c| [dot(sub(*c, sc), e1), dot(sub(*c, sc), e2)]).collect();
-        let on_outline: HashMap<usize, usize> = detail.outline.iter().enumerate().map(|(k, v)| (*v, k)).collect();
+        let DetailCoords { corners, sc, area_s, e1, inner, .. } = detail_coords(detail);
         let first = corners.iter().enumerate().map(|(i, c)| (i, dot(unit(sub(*c, sc)), e1))).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |x| x.0);
-        // (weights, height above the outline's blended surface) for every non-outline point of the detail
-        let mut inner: Vec<Option<(Vec<f32>, f32)>> = vec![None; detail.pos.len()];
-        for (i, p) in detail.pos.iter().enumerate() {
-            if on_outline.contains_key(&i) {
-                continue;
-            }
-            let w = mean_value(&flat, [dot(sub(*p, sc), e1), dot(sub(*p, sc), e2)]);
-            let base = w.iter().zip(&corners).fold([0.0; 3], |a, (wi, c)| add(a, mul(*c, *wi)));
-            inner[i] = Some((w, dot(sub(*p, base), ns)));
-        }
         let mut faces: Vec<Vec<usize>> = Vec::with_capacity(self.faces.len());
         let target_set: HashSet<usize> = usable.iter().copied().collect();
         for (fi, f) in self.faces.iter().enumerate() {
@@ -478,6 +495,226 @@ impl Detail {
     }
 }
 
+/// How far (as a fraction of the patch's size) a point may be from where pasting the detail would put it
+/// for the patch still to count as a copy of the detail. Pieces that were pasted and not touched are exact;
+/// a piece that was reshaped by hand is further off and is therefore not "following" the detail any more.
+const COPY_TOLERANCE: f32 = 0.06;
+
+/// One place where a detail sits in a mesh: the patch's faces and its outline loop (vertex numbers, in the
+/// way the faces are wound).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailCopy {
+    pub faces: BTreeSet<usize>,
+    pub outline: Vec<usize>,
+}
+
+/// Everything the search needs to know about the mesh and the detail, built once.
+struct CopyFinder<'a> {
+    mesh: &'a EditMesh,
+    detail: &'a Detail,
+    coords: DetailCoords,
+    on_outline: HashSet<usize>,
+    /// directed edge -> the detail's face walking it
+    d_edge: HashMap<(usize, usize), usize>,
+    /// directed edge -> the mesh's face walking it (an edge walked twice the same way is left out: not usable)
+    m_edge: HashMap<(usize, usize), usize>,
+    vfaces: Vec<Vec<usize>>,
+}
+
+/// Binds detail point `dv` to mesh point `mv` (one to one). False when that contradicts an earlier binding.
+fn bind(vmap: &mut HashMap<usize, usize>, rev: &mut HashMap<usize, usize>, dv: usize, mv: usize) -> bool {
+    match vmap.get(&dv) {
+        Some(x) => *x == mv,
+        None => {
+            if rev.contains_key(&mv) {
+                return false;
+            }
+            vmap.insert(dv, mv);
+            rev.insert(mv, dv);
+            true
+        }
+    }
+}
+
+impl CopyFinder<'_> {
+    /// Lays the detail's seed face on mesh face `g` (turned by `rot` corners) and walks across the detail's
+    /// inner edges, matching face after face. `Some` only when the whole detail lands on the mesh with the same
+    /// connections, an outline that closes, nothing else attached to its inner points, and the shape of a
+    /// paste.
+    fn try_at(&self, seed: usize, g: usize, rot: usize) -> Option<DetailCopy> {
+        let (d, m) = (self.detail, self.mesh);
+        let k = d.faces[seed].len();
+        let (mut vmap, mut rev): (HashMap<usize, usize>, HashMap<usize, usize>) = (HashMap::new(), HashMap::new());
+        for i in 0..k {
+            if !bind(&mut vmap, &mut rev, d.faces[seed][i], m.faces[g][(i + rot) % k]) {
+                return None;
+            }
+        }
+        let mut fmap: Vec<Option<usize>> = vec![None; d.faces.len()];
+        fmap[seed] = Some(g);
+        let mut stack = vec![seed];
+        while let Some(fa) = stack.pop() {
+            let f = &d.faces[fa];
+            for i in 0..f.len() {
+                let (a, b) = (f[i], f[(i + 1) % f.len()]);
+                let Some(&fb) = self.d_edge.get(&(b, a)) else { continue }; // an outline edge: no face of the detail beyond it
+                let (ma, mb) = (*vmap.get(&a)?, *vmap.get(&b)?);
+                let gb = *self.m_edge.get(&(mb, ma))?;
+                if let Some(done) = fmap[fb] {
+                    if done != gb {
+                        return None;
+                    }
+                    continue;
+                }
+                let (fv, gv) = (&d.faces[fb], &m.faces[gb]);
+                if fv.len() != gv.len() {
+                    return None;
+                }
+                let n = fv.len();
+                let j = (0..n).find(|j| fv[*j] == b && fv[(*j + 1) % n] == a)?;
+                let t = (0..n).find(|t| gv[*t] == mb && gv[(*t + 1) % n] == ma)?;
+                for q in 0..n {
+                    if !bind(&mut vmap, &mut rev, fv[(j + q) % n], gv[(t + q) % n]) {
+                        return None;
+                    }
+                }
+                fmap[fb] = Some(gb);
+                stack.push(fb);
+            }
+        }
+        let faces: BTreeSet<usize> = fmap.iter().copied().collect::<Option<Vec<usize>>>()?.into_iter().collect();
+        if faces.len() != d.faces.len() || vmap.len() != d.pos.len() {
+            return None;
+        }
+        // the outline of what was matched is the detail's outline, in the same order
+        let lp = outline_loop(m, &faces).ok()?;
+        let mapped: Vec<usize> = d.outline.iter().map(|v| vmap.get(v).copied()).collect::<Option<_>>()?;
+        let start = lp.iter().position(|v| *v == mapped[0])?;
+        if lp.len() != mapped.len() || (0..lp.len()).any(|i| lp[(start + i) % lp.len()] != mapped[i]) {
+            return None;
+        }
+        // nothing else hangs on the inner points: they belong to this patch alone
+        for (dv, mv) in &vmap {
+            if !self.on_outline.contains(dv) && self.vfaces[*mv].iter().any(|f| !faces.contains(f)) {
+                return None;
+            }
+        }
+        // the shape: every inner point sits where pasting the detail on this outline would put it
+        let corners: Vec<V3> = mapped.iter().map(|v| m.pos[*v]).collect();
+        let tc = mul(corners.iter().fold([0.0; 3], |a, c| add(a, *c)), 1.0 / corners.len() as f32);
+        let area_vec = newell(&corners.iter().map(|c| sub(*c, tc)).collect::<Vec<_>>());
+        let (nt, area_t) = (unit(area_vec), len(area_vec));
+        if area_t < 1e-12 {
+            return None;
+        }
+        let scale = if self.coords.area_s > 1e-12 { (area_t / self.coords.area_s).sqrt() } else { 1.0 };
+        let size = area_t.sqrt();
+        for (i, slot) in self.coords.inner.iter().enumerate() {
+            if let Some((w, h)) = slot {
+                let base = w.iter().zip(&corners).fold([0.0; 3], |a, (wi, c)| add(a, mul(*c, *wi)));
+                let want = add(base, mul(nt, h * scale));
+                if len(sub(want, m.pos[vmap[&i]])) > COPY_TOLERANCE * size {
+                    return None;
+                }
+            }
+        }
+        Some(DetailCopy { faces, outline: lp })
+    }
+}
+
+impl EditMesh {
+    /// Every place in the mesh where `detail` sits: patches that are connected like the detail, have its
+    /// outline, and whose inner points are where pasting the detail on that outline puts them (so a piece
+    /// that was pasted and left alone is found, a piece that was reshaped by hand is not). Position, size,
+    /// outline shape and rotation do not matter. The copies never share a face.
+    pub fn find_detail_copies(&self, detail: &Detail) -> Vec<DetailCopy> {
+        if !detail.is_valid() {
+            return vec![];
+        }
+        let n = self.pos.len();
+        let on_outline: HashSet<usize> = detail.outline.iter().copied().collect();
+        let Some(seed) = (0..detail.faces.len()).max_by_key(|i| detail.faces[*i].iter().filter(|v| !on_outline.contains(v)).count()) else { return vec![] };
+        let mut m_edge: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut twice: HashSet<(usize, usize)> = HashSet::new();
+        let mut vfaces: Vec<Vec<usize>> = vec![vec![]; n];
+        for (fi, f) in self.faces.iter().enumerate() {
+            if f.len() < 3 || f.iter().any(|v| *v >= n) {
+                continue;
+            }
+            for k in 0..f.len() {
+                let e = (f[k], f[(k + 1) % f.len()]);
+                if m_edge.insert(e, fi).is_some() {
+                    twice.insert(e);
+                }
+                vfaces[f[k]].push(fi);
+            }
+        }
+        for e in twice {
+            m_edge.remove(&e);
+        }
+        let mut d_edge: HashMap<(usize, usize), usize> = HashMap::new();
+        for (fi, f) in detail.faces.iter().enumerate() {
+            for k in 0..f.len() {
+                d_edge.insert((f[k], f[(k + 1) % f.len()]), fi);
+            }
+        }
+        let finder = CopyFinder { mesh: self, detail, coords: detail_coords(detail), on_outline, d_edge, m_edge, vfaces };
+        let k = detail.faces[seed].len();
+        let mut taken: HashSet<usize> = HashSet::new();
+        let mut out: Vec<DetailCopy> = Vec::new();
+        for (gi, g) in self.faces.iter().enumerate() {
+            if g.len() != k || g.iter().any(|v| *v >= n) || taken.contains(&gi) {
+                continue;
+            }
+            for rot in 0..k {
+                if let Some(c) = finder.try_at(seed, gi, rot) {
+                    if c.faces.iter().all(|f| !taken.contains(f)) {
+                        taken.extend(c.faces.iter().copied());
+                        out.push(c);
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Replaces each of `copies` (from `find_detail_copies`, on this same mesh) by `with`, welded to the
+    /// copy's own outline: the old inside is dropped and `with` is pasted on the outline the way Ctrl V would.
+    /// Returns the new faces and how many copies were skipped (their outline has another number of corners
+    /// than `with`). `Err` when none could be replaced; the mesh is unchanged on `Err`.
+    pub fn replace_detail_copies(&mut self, copies: &[DetailCopy], with: &Detail) -> Result<(Vec<usize>, usize), String> {
+        let m = with.outline.len();
+        let usable: Vec<&DetailCopy> = copies.iter().filter(|c| c.outline.len() == m).collect();
+        let skipped = copies.len() - usable.len();
+        if usable.is_empty() {
+            return Err(match copies.first() {
+                None => "Replace: no copies to replace".into(),
+                Some(c) => format!("Replace: the new shape has {m} corners, the copies have {}; copy the whole panel with its border", c.outline.len()),
+            });
+        }
+        let backup = self.clone();
+        let removed: HashSet<usize> = usable.iter().flat_map(|c| c.faces.iter().copied()).collect();
+        let mut faces: Vec<Vec<usize>> = self.faces.iter().enumerate().filter(|(i, _)| !removed.contains(i)).map(|(_, f)| f.clone()).collect();
+        let mut targets: BTreeSet<usize> = BTreeSet::new();
+        for c in &usable {
+            targets.insert(faces.len());
+            faces.push(c.outline.clone()); // the old inside becomes one plain face again
+        }
+        self.faces = faces;
+        match self.paste_detail(with, &targets) {
+            Ok((ids, _)) => {
+                self.compact(&[]); // the old inside's points are used by nothing now
+                Ok((ids, skipped))
+            }
+            Err(e) => {
+                *self = backup;
+                Err(e)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +724,11 @@ mod tests {
     /// The user's detail: a sphere face, inset, extruded inward, inset again. Returns the mesh, the patch
     /// (every face the three steps made, the ring on the sphere included) and the original face.
     fn recessed() -> (EditMesh, BTreeSet<usize>, usize) {
+        recessed_with(0.85, 0.3)
+    }
+
+    /// `recessed` with the depth (the extruded floor is scaled by `sink`) and the inset size chosen.
+    fn recessed_with(sink: f32, inset: f32) -> (EditMesh, BTreeSet<usize>, usize) {
         let mut m = quad_sphere(1.0, 2);
         let (v0, f_count) = (m.pos.len(), m.faces.len());
         let f = (0..f_count)
@@ -496,12 +738,12 @@ mod tests {
             })
             .unwrap();
         let pick = |m: &EditMesh| Selection::from_faces(m, &BTreeSet::from([f]));
-        m.inset(&pick(&m), 0.3).unwrap();
+        m.inset(&pick(&m), inset).unwrap();
         let new = m.extrude(&pick(&m)).unwrap();
         for v in new {
-            m.pos[v] = mul(m.pos[v], 0.85);
+            m.pos[v] = mul(m.pos[v], sink);
         }
-        m.inset(&pick(&m), 0.3).unwrap();
+        m.inset(&pick(&m), inset).unwrap();
         let patch: BTreeSet<usize> = (0..m.faces.len()).filter(|i| *i == f || m.faces[*i].iter().any(|v| *v >= v0)).collect();
         (m, patch, f)
     }
@@ -714,5 +956,91 @@ mod tests {
         assert_eq!(h.items[0].name, format!("Detail {}", CLIP_MAX + 5));
         let back = ClipHistory::from_json(&h.to_json());
         assert_eq!(back.items, h.items);
+    }
+
+    /// The recessed patch plus pasted copies of it on three faces far from it and from each other (highest x,
+    /// lowest x, lowest z). Returns the mesh, the detail, the original's faces and each copy's faces.
+    fn scattered() -> (EditMesh, Detail, BTreeSet<usize>, Vec<BTreeSet<usize>>) {
+        let (mut m, mut patch, _) = recessed();
+        let d = m.copy_detail(&patch).unwrap();
+        let cz = |m: &EditMesh, i: usize| {
+            let f = &m.faces[i];
+            mul(f.iter().fold([0.0; 3], |a, v| add(a, m.pos[*v])), 1.0 / f.len() as f32)
+        };
+        let mut copies = vec![];
+        for axis in [(0usize, 1.0_f32), (0, -1.0), (2, -1.0)] {
+            let g = (0..m.faces.len())
+                .filter(|i| !patch.contains(i) && copies.iter().all(|c: &BTreeSet<usize>| !c.contains(i)) && m.faces[*i].len() == 4)
+                .max_by(|a, b| (axis.1 * cz(&m, *a)[axis.0]).total_cmp(&(axis.1 * cz(&m, *b)[axis.0])))
+                .unwrap();
+            let (ids, _) = m.paste_detail(&d, &BTreeSet::from([g])).unwrap();
+            // pasting renumbers faces: earlier copies keep their ids only because paste removes the target and appends
+            let shift = |c: BTreeSet<usize>| -> BTreeSet<usize> { c.into_iter().map(|f| if f > g { f - 1 } else { f }).collect() };
+            copies = copies.into_iter().map(shift).collect();
+            patch = shift(patch);
+            copies.push(ids.into_iter().collect());
+        }
+        (m, d, patch, copies)
+    }
+
+    #[test]
+    fn every_pasted_copy_and_the_original_are_found() {
+        let (m, d, _, copies) = scattered();
+        let found = m.find_detail_copies(&d);
+        assert_eq!(found.len(), 4, "the original and three pasted copies");
+        for c in &copies {
+            assert!(found.iter().any(|f| &f.faces == c), "a pasted copy was not found");
+        }
+        assert!(found.iter().all(|f| f.faces.len() == d.faces.len() && f.outline.len() == 4));
+    }
+
+    #[test]
+    fn a_plain_mesh_has_no_copies_and_a_reshaped_piece_is_not_one() {
+        let plain = quad_sphere(1.0, 2);
+        let (mut m, d2, _, copies2) = scattered();
+        assert!(plain.find_detail_copies(&d2).is_empty(), "a plain grid is not a recessed panel");
+        // push one pasted copy's floor point out: it no longer follows the detail
+        let inner_vertex = {
+            let outline: HashSet<usize> = outline_loop(&m, &copies2[1]).unwrap().into_iter().collect();
+            copies2[1].iter().flat_map(|f| m.faces[*f].clone()).find(|v| !outline.contains(v)).unwrap()
+        };
+        let n = unit(m.pos[inner_vertex]);
+        m.pos[inner_vertex] = add(m.pos[inner_vertex], mul(n, 0.4));
+        let found = m.find_detail_copies(&d2);
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|f| f.faces != copies2[1]));
+    }
+
+    #[test]
+    fn replacing_the_chosen_copies_leaves_the_others_alone() {
+        let (mut m, old, patch, copies) = scattered();
+        let (other, other_patch, _) = recessed_with(0.6, 0.35);
+        let new = other.copy_detail(&other_patch).unwrap();
+        let found = m.find_detail_copies(&old);
+        // follow: every copy except the second pasted one and the original
+        let follow: Vec<DetailCopy> = found.iter().filter(|c| c.faces != copies[1] && c.faces != patch).cloned().collect();
+        assert_eq!(follow.len(), 2);
+        let (ids, skipped) = m.replace_detail_copies(&follow, &new).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(ids.len(), 2 * new.faces.len());
+        closed_and_wound(&m);
+        let used: HashSet<usize> = m.faces.iter().flatten().copied().collect();
+        assert_eq!(used.len(), m.pos.len(), "the replaced pieces' old points are gone");
+        assert!(m.pos.iter().all(|p| p.iter().all(|x| x.is_finite())));
+        assert_eq!(m.find_detail_copies(&old).len(), 2, "the original and the one left out still have the old shape");
+        assert_eq!(m.find_detail_copies(&new).len(), 2, "the two replaced pieces have the new shape");
+    }
+
+    #[test]
+    fn replacing_with_another_corner_count_changes_nothing() {
+        let (mut m, old, _, _) = scattered();
+        let found = m.find_detail_copies(&old);
+        let mut three = old.clone();
+        three.outline.pop();
+        let before = m.clone();
+        let e = m.replace_detail_copies(&found, &three).unwrap_err();
+        assert!(e.contains("corners"), "{e}");
+        assert_eq!(m, before);
+        assert!(m.replace_detail_copies(&[], &old).is_err());
     }
 }
