@@ -242,7 +242,7 @@ impl Blender {
                 let edges = pre.sel.edges_in(&pre.mesh);
                 let t = self.edge_slide_factor(&pre.mesh, &edges, m.start).clamp(-0.99, 0.99);
                 let r = work.edge_slide(&edges, t);
-                (r, format!("Edge Slide    {:+.0}%    (move the mouse the way you want to slide)", t * 100.0))
+                (r, format!("Edge Slide    {:+.0}%    (move the mouse: along the edge follows it, up / down / sideways also slide)", t * 100.0))
             }
             'v' => {
                 // Each picked vertex slides along the edge that points most the way the mouse moved.
@@ -333,7 +333,19 @@ impl Blender {
         if l2 < 4.0 {
             return fallback;
         }
-        0.5 * (mv[0] * d[0] + mv[1] * d[1]) / l2
+        // Control direction: the chain's own screen direction, leaned toward the screen diagonal whose
+        // signs match it (right and down count as "positive" on an axis the chain barely uses). Moving
+        // exactly along the chain still makes it follow the cursor 1:1; moving up / down (or across)
+        // also slides it, in a fixed, predictable sense, instead of doing nothing.
+        let dl = l2.sqrt();
+        let sign = |x: f32| if x.abs() > 0.3 * dl && x < 0.0 { -1.0_f32 } else { 1.0 };
+        let (gx, gy) = (sign(d[0]) * 0.7071, sign(d[1]) * 0.7071);
+        let cv = [d[0] / dl + 0.8 * gx, d[1] / dl + 0.8 * gy];
+        let cl = (cv[0] * cv[0] + cv[1] * cv[1]).sqrt();
+        let c = [cv[0] / cl, cv[1] / cl];
+        // A chain that is short on screen would otherwise fly across with a tiny movement: at least 80 units of travel.
+        let travel = (d[0] * c[0] + d[1] * c[1]).max(80.0);
+        0.5 * (mv[0] * c[0] + mv[1] * c[1]) / travel
     }
 
     /// Vertex Slide: for every picked vertex the neighbour whose edge points most the way the mouse
@@ -357,7 +369,7 @@ impl Blender {
                 let along = mv[0] * e[0] + mv[1] * e[1];
                 let align = if ml > 2.0 { along / (ml * el) } else { 0.0 };
                 if best.is_none_or(|b| align > b.1) {
-                    best = Some((nb, align, if ml > 2.0 { (along / (el * el)).clamp(0.0, 0.99) } else { 0.0 }));
+                    best = Some((nb, align, if ml > 2.0 { (along / (el * el.max(60.0))).clamp(0.0, 0.99) } else { 0.0 }));
                 }
             }
             if let Some((nb, _, t)) = best {
