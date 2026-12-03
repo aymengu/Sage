@@ -184,6 +184,7 @@ impl Blender {
     pub(crate) fn on_move(&mut self, e: &MouseMoveEvent) {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         self.mouse = p;
+        self.slide_alt = e.modifiers.alt;
         let (dx, dy) = (p[0] - self.last[0], p[1] - self.last[1]);
         self.last = p;
         self.mv += dx.abs() + dy.abs();
@@ -309,6 +310,10 @@ impl Blender {
         let m = e.keystroke.modifiers;
         let ctrl = m.control || m.platform;
         let rep = e.is_held;
+        if self.modal.is_some() && self.slide_alt != m.alt {
+            self.slide_alt = m.alt;
+            self.modal_update();
+        }
         if let Some((slot, buf)) = self.rename.as_mut() {
             match k {
                 "escape" => self.rename = None,
@@ -347,6 +352,11 @@ impl Blender {
                 "g" if !rep && self.edit && !ctrl && !m.alt && self.modal.as_ref().is_some_and(|m| !m.obj && m.mode == 'g' && m.pre.is_none() && m.back.is_none() && m.ax < 0) => {
                     self.modal_end(false);
                     self.start_slide();
+                }
+                // Tab in a slide: switch edges <-> surface and keep it for the rest of this slide (Alt only flips it while held).
+                "tab" if !rep && self.modal.as_ref().and_then(|m| m.pre.as_ref()).is_some_and(|p| matches!(p.kind, 'e' | 'v')) => {
+                    self.slide_surface = !self.slide_surface;
+                    self.modal_update();
                 }
                 "x" | "y" | "z" if !rep && self.modal.as_ref().is_some_and(|m| m.pre.is_none()) => {
                     let a = ["x", "y", "z"].iter().position(|q| *q == k).unwrap_or(0) as i32;

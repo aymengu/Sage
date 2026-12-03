@@ -11,7 +11,7 @@ pub(crate) const TABS: [&str; 5] = ["Layout", "Modeling", "Sculpting", "Shading"
 pub(crate) const SLOT_CAMERA: usize = 0;
 pub(crate) const SLOT_CUBE: usize = 1;
 pub(crate) const SLOT_LIGHT: usize = 2;
-pub(crate) const NAMES: [&str; 3] = ["Camera", "Cube", "Light"];
+pub(crate) const NAMES: [&str; 3] = ["Camera", "Sphere", "Light"];
 pub(crate) const CAMP: V3 = [7.36, -6.93, 4.96];
 pub(crate) const LITP: V3 = [4.08, 1.0, 5.9];
 pub(crate) const LV: V3 = [-0.3, 0.6, 0.74];
@@ -30,10 +30,3 @@ pub(crate) const PICK_EDGE_RADIUS: f32 = 16.0;
 
 /// Most steps the undo timeline keeps.
 pub(crate) const UNDO_LIMIT: usize = 64;
-pub(crate) const CV0: [V3; 8] = [
-    [-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.],
-    [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],
-];
-// All six faces wound counter-clockwise seen from outside (consistent outward normals); the patch
-// cull's normal cone and the cage corner normals depend on it.
-pub(crate) const CF: [[usize; 4]; 6] = [[3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4], [7, 6, 2, 3], [1, 2, 6, 5], [4, 7, 3, 0]];

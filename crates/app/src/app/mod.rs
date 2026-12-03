@@ -108,6 +108,10 @@ pub(crate) struct Blender {
     last_tick: Instant,
     cursor: V3,
     modal: Option<Modal>,
+    /// Slide tool constraint: false = along edges, true = over the surface. Tab flips it for the rest of the
+    /// running slide (reset to edges when a slide starts); `slide_alt` is Alt held right now, which flips it while held.
+    slide_surface: bool,
+    slide_alt: bool,
     /// Outliner rename in progress (F2): slot and the text typed so far. Enter = one `SetName` step, Esc = nothing.
     pub(crate) rename: Option<(usize, String)>,
     saved: Option<Saved>,
@@ -167,6 +171,8 @@ impl Blender {
             last_tick: Instant::now(),
             cursor: [0.0; 3],
             modal: None,
+            slide_surface: false,
+            slide_alt: false,
             rename: None,
             saved: None,
             edit: false,

@@ -243,7 +243,28 @@ impl Blender {
         let mut new_edge = None;
         let mut new_guide: Option<SlideGuide> = None;
         let mut new_sticky = pre.sticky;
+        // Slide constraint: along the edges, or over the surface (Tab flips it for the rest of this slide, Alt while held).
+        let surface = matches!(pre.kind, 'e' | 'v') && self.slide_surface != self.slide_alt;
         let (res, status) = match pre.kind {
+            'e' | 'v' if surface => {
+                let mut verts: Vec<usize> = (0..pre.mesh.pos.len()).filter(|k| pre.sel.verts.get(*k).copied().unwrap_or(false)).collect();
+                for (a, b) in pre.sel.edges_in(&pre.mesh) {
+                    verts.extend([a, b]);
+                }
+                verts.sort_unstable();
+                verts.dedup();
+                match self.vp {
+                    None => (Err(String::new()), String::new()),
+                    Some(area) => {
+                        let pr = self.proj(area);
+                        let delta = [self.mouse[0] - m.start[0], self.mouse[1] - m.start[1]];
+                        for (v, p) in pre.mesh.surface_slide(&verts, delta, |p| self.screen_of(&pr, p)) {
+                            work.pos[v] = p;
+                        }
+                        (Ok(vec![]), "Surface Slide".to_string())
+                    }
+                }
+            }
             'i' => {
                 let t = (dx / 300.0).clamp(0.0, 0.95);
                 (work.inset(&pre.sel, t), format!("Inset    Thickness {:.0}%", t * 100.0))
@@ -331,6 +352,8 @@ impl Blender {
     /// joined by an edge (or a selection Edge Slide cannot take, like a fork), where it is Vertex Slide.
     /// Two neighbouring picked vertices are an edge: they slide exactly like that edge in edge mode.
     pub(crate) fn start_slide(&mut self) {
+        self.slide_surface = false;
+        self.slide_alt = false;
         let mut kind = 'e';
         if self.ed.mode == SelectMode::Vertex {
             let mesh = self.edit_mesh();
