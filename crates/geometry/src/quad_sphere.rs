@@ -61,7 +61,7 @@ impl EditMesh {
 }
 
 /// The unit cube (corners at +-1) with `levels` linear subdivisions applied, then pushed onto the sphere
-/// of `radius` around the origin. `levels = 1` is the default object: 26 points, 24 quads. Faces wound
+/// of `radius` around the origin. `levels = 2` is the default object (98 points, 96 quads); level 1 is 26 points, 24 quads. Faces wound
 /// counter-clockwise seen from outside.
 pub fn quad_sphere(radius: f32, levels: u32) -> EditMesh {
     let pos = vec![[-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.], [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]];
