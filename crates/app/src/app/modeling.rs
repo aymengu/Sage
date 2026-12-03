@@ -3,6 +3,13 @@
 //! The topology work lives in `forge_geometry::EditMesh`. Inset, bevel and loop cut run as a modal:
 //! every mouse move rebuilds the result from the mesh as it was when the tool started, so the amount
 //! can go up and down freely, and Esc simply puts that mesh back.
+//!
+//! **Loop cut works like Blender's Ctrl R.** Nothing needs to be selected: the edge nearest the cursor
+//! (visible, next to a quad) is cut in the middle across its whole ring and the new loop is shown as the
+//! selection (phase 0, the mesh under the cursor changes as the mouse moves); the wheel / Up / Down change
+//! the number of cuts; the first click fixes the edge and starts the slide (phase 1: the loop follows the
+//! mouse along the edge, measured from where the click was); the second click confirms; right-click or Esc
+//! in the slide keeps the loop in the middle (phase 2), right-click or Esc before it cancels.
 
 use crate::prelude::*;
 use forge_geometry::{EditMesh, Picked};
@@ -22,6 +29,10 @@ pub(crate) struct EditPre {
     pub(crate) unit: f32,
     /// The line shown in the viewport while the tool runs.
     pub(crate) status: String,
+    /// Loop cut: the edge being cut (the ring runs through it; the cut is measured from its first end).
+    pub(crate) edge: Option<(usize, usize)>,
+    /// Loop cut phase: 0 hovering (the edge follows the mouse), 1 sliding, 2 finished centred.
+    pub(crate) phase: u8,
 }
 
 impl Blender {
@@ -164,6 +175,9 @@ impl Blender {
         if !self.edit {
             return self.say("Modeling tools work in Edit Mode");
         }
+        if kind == 'l' && self.vp.is_none() {
+            return self.say("Loop Cut needs the 3D viewport");
+        }
         let mesh = self.edit_mesh();
         let sel = self.ed.select.clone();
         let edges = sel.edges_in(&mesh);
@@ -180,7 +194,7 @@ impl Blender {
             'i' => probe.inset(&sel, 0.3),
             'b' => probe.bevel(&sel, 0.1 * unit),
             'e' => probe.edge_slide(&edges, 0.1).map(|_| vec![]),
-            _ => probe.loop_cut(&sel, 1, 0.5),
+            _ => Ok(vec![]), // loop cut: the edge under the cursor is picked while the tool runs
         };
         if let Err(e) = tried {
             return self.say(e);
@@ -198,7 +212,7 @@ impl Blender {
             scl: self.cube_scl(),
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
-            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new() })),
+            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0 })),
             back: None,
         });
         self.edit_op_update();
@@ -210,6 +224,7 @@ impl Blender {
         let Some(pre) = m.pre.as_ref() else { return };
         let dx = self.mouse[0] - m.start[0];
         let mut work = pre.mesh.clone();
+        let mut new_edge = None;
         let (res, status) = match pre.kind {
             'i' => {
                 let t = (dx / 300.0).clamp(0.0, 0.95);
@@ -228,9 +243,27 @@ impl Blender {
                 (r, format!("Edge Slide    {:+.0}%    (mouse left / right)", t * 100.0))
             }
             _ => {
-                let f = if pre.n == 1 { (0.5 + dx / 400.0).clamp(0.02, 0.98) } else { 0.5 };
-                let s = if pre.n == 1 { format!("Loop Cut    1 cut at {:.0}%    (wheel / Up / Down: more cuts)", f * 100.0) } else { format!("Loop Cut    {} cuts    (wheel / Up / Down to change)", pre.n) };
-                (work.loop_cut(&pre.sel, pre.n, f), s)
+                // Loop cut: hovering picks the edge, sliding measures the mouse along it from the click.
+                let hover = if pre.phase == 0 { self.pick_ring_edge(&pre.mesh, self.mouse) } else { pre.edge };
+                new_edge = hover;
+                let mut slide = 0.0_f32;
+                if pre.phase == 1 {
+                    if let Some(e) = hover {
+                        if let (Some(p0), Some(p1)) = (self.edge_param(&pre.mesh, e, m.start), self.edge_param(&pre.mesh, e, self.mouse)) {
+                            slide = (2.0 * (p1 - p0)).clamp(-0.98, 0.98);
+                        }
+                    }
+                }
+                let cuts = if pre.n == 1 { "1 cut".to_string() } else { format!("{} cuts", pre.n) };
+                let st = match (pre.phase, hover) {
+                    (_, None) => "Loop Cut    point at a face    (right-click / Esc: cancel)".to_string(),
+                    (0, _) => format!("Loop Cut    {cuts}    (wheel / Up / Down: number of cuts, click: slide, right-click: cancel)"),
+                    _ => format!("Loop Cut    {cuts}    Slide {:+.0}%    (click: confirm, right-click / Esc: keep centred)", slide * 100.0),
+                };
+                match hover {
+                    Some((a, b)) => (work.loop_cut_ring(a, b, pre.n, slide), st),
+                    None => (Err(String::new()), st),
+                }
             }
         };
         // Inset keeps the picked faces in place; the other tools select what they created.
@@ -249,7 +282,95 @@ impl Blender {
         }
         if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
             p.status = status;
+            if p.kind == 'l' && p.phase == 0 {
+                p.edge = new_edge;
+            }
         }
+    }
+
+    /// Where `pt` falls along the edge `(a, b)` on screen, 0 at `a` and 1 at `b` (not clamped).
+    fn edge_param(&self, mesh: &EditMesh, (a, b): (usize, usize), pt: [f32; 2]) -> Option<f32> {
+        let pr = self.proj(self.vp?);
+        let l = pr.line(self.cube_t(*mesh.pos.get(a)?), self.cube_t(*mesh.pos.get(b)?))?;
+        let (d, e) = ([pt[0] - l[0], pt[1] - l[1]], [l[2] - l[0], l[3] - l[1]]);
+        let len2 = e[0] * e[0] + e[1] * e[1];
+        (len2 > 4.0).then(|| (d[0] * e[0] + d[1] * e[1]) / len2)
+    }
+
+    /// Loop cut hover: the visible edge nearest the cursor (within 75 units, like Blender) that belongs to
+    /// a quad, so a ring can run through it. Edges of faces turned away or hidden behind other faces in
+    /// solid view are not candidates.
+    fn pick_ring_edge(&self, mesh: &EditMesh, pt: [f32; 2]) -> Option<(usize, usize)> {
+        let pr = self.proj(self.vp?);
+        let verts: Vec<V3> = mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+        let wn = forge_geometry::normals::outward_face_normals(&verts, &mesh.faces);
+        let occ = self.occluder_of(&pr, mesh);
+        let see = |p: V3| occ.as_ref().is_none_or(|o| o.point_visible(&pr, p));
+        let mut quad: std::collections::HashMap<(usize, usize), bool> = std::collections::HashMap::new();
+        let mut order: Vec<(usize, usize)> = vec![];
+        for (i, f) in mesh.faces.iter().enumerate() {
+            let cen = mul(f.iter().fold([0.0_f32; 3], |acc, k| add(acc, verts[*k])), 1.0 / f.len().max(1) as f32);
+            let front = if pr.ortho { dot(wn[i], pr.b.ph) > 0.0 } else { dot(wn[i], sub(pr.e, cen)) > 0.0 };
+            if !(front || self.view.xray) {
+                continue;
+            }
+            for j in 0..f.len() {
+                let (a, b) = (f[j], f[(j + 1) % f.len()]);
+                let k = (a.min(b), a.max(b));
+                let q = quad.entry(k).or_insert_with(|| {
+                    order.push((a, b));
+                    false
+                });
+                *q |= f.len() == 4;
+            }
+        }
+        let mut best: Option<((usize, usize), f32)> = None;
+        for (a, b) in order {
+            if !quad[&(a.min(b), a.max(b))] {
+                continue;
+            }
+            let (pa, pb) = (verts[a], verts[b]);
+            if occ.is_some() && !(see(pa) || see(pb) || see(mul(add(pa, pb), 0.5))) {
+                continue;
+            }
+            let Some(l) = pr.line(pa, pb) else { continue };
+            let (d, e) = ([pt[0] - l[0], pt[1] - l[1]], [l[2] - l[0], l[3] - l[1]]);
+            let t = ((d[0] * e[0] + d[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-6)).clamp(0.0, 1.0);
+            let dist = (d[0] - e[0] * t).hypot(d[1] - e[1] * t);
+            if dist <= 75.0 && best.is_none_or(|x| dist < x.1) {
+                best = Some(((a, b), dist));
+            }
+        }
+        best.map(|x| x.0)
+    }
+
+    /// Left click / Enter / Space during a modal. A loop cut's first click starts the slide; anything
+    /// else confirms.
+    pub(crate) fn modal_confirm(&mut self, key: bool) {
+        let mouse = self.mouse;
+        if let Some(m) = self.modal.as_mut() {
+            if let Some(p) = m.pre.as_mut() {
+                if p.kind == 'l' && p.phase == 0 && !key && p.edge.is_some() {
+                    p.phase = 1;
+                    m.start = mouse;
+                    return self.edit_op_update();
+                }
+            }
+        }
+        self.modal_end(true);
+    }
+
+    /// Right click / Esc during a modal. In a loop cut's slide the loop stays in the middle (the cut is
+    /// kept, like Blender); everywhere else it cancels.
+    pub(crate) fn modal_cancel(&mut self) {
+        if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
+            if p.kind == 'l' && p.phase == 1 {
+                p.phase = 2;
+                self.edit_op_update();
+                return self.modal_end(true);
+            }
+        }
+        self.modal_end(false);
     }
 
     /// Wheel / Up / Down while a loop cut (cuts) or a bevel (segments) is running: one more or one fewer.

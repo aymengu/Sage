@@ -16,8 +16,10 @@ pub mod edit_ops;
 pub mod endless;
 pub mod geometry_set;
 pub mod mesh;
+pub mod normals;
 pub mod obj;
 pub mod polygon2d;
+pub mod raster;
 pub mod select;
 pub mod test_world;
 
