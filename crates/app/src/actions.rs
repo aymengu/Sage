@@ -5,7 +5,7 @@
 pub(crate) enum Cmd {
     New, Save, Open, Quit, UiUp, UiDown, UiReset, Undo, Redo, HideSel, HideUns, Deselect, UnhideAll, Restore, Render, Start, End, Play,
     Wire, Xray, Overlays, Gizmo, ResetView, Frame, Help, ModeObject, ModeEdit, ModeSculpt, Del, ClearLoc,
-    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), CopyDetail, PasteDetail, Clipboard, SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
+    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), CopyDetail, PasteDetail, Clipboard, SelectCopies, ReplaceCopies, SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
 }
 
 #[derive(Clone, Copy)]
@@ -35,4 +35,7 @@ pub(crate) enum Act {
     ClipDel(usize),
     ClipClear,
     ClipPaste,
+    /// Select every copy of history entry i / replace the selected copies with the active entry.
+    ClipFind(usize),
+    ClipReplace,
 }
