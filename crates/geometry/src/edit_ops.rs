@@ -131,6 +131,35 @@ pub struct EditMesh {
     pub creases: BTreeMap<(usize, usize), f32>,
 }
 
+/// Where a vertex goes at the end of a slide on one side: the sum of the edge vectors `arc` between the
+/// chain's two edges (to `p` and `q`), scaled to their average length, or, with none between them,
+/// the midpoint of `p` and `q` minus the vertex.
+fn arc_vector(pos: &[V3], v: usize, p: usize, q: usize, arc: &[usize]) -> V3 {
+    if arc.is_empty() {
+        return sub(mul(add(pos[p], pos[q]), 0.5), pos[v]);
+    }
+    let mut sum = [0.0_f32; 3];
+    let mut total = 0.0;
+    for y in arc {
+        let e = sub(pos[*y], pos[v]);
+        total += len(e);
+        sum = add(sum, e);
+    }
+    let l = len(sum);
+    if l < 1e-12 {
+        return [0.0; 3];
+    }
+    mul(sum, total / arc.len() as f32 / l)
+}
+
+/// One vertex of an Edge Slide: its displacement at factor +1 (`pos`) and at -1 (`neg`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlideVert {
+    pub v: usize,
+    pub neg: V3,
+    pub pos: V3,
+}
+
 fn key(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b))
 }
@@ -1026,7 +1055,7 @@ impl EditMesh {
     }
 
     /// Vertex Slide: every `(vertex, toward, factor)` moves `vertex` along the edge to `toward` by
-    /// `factor` (clamped to 0..=0.99) of that edge's length, measured from where the vertex is now.
+    /// `factor` (clamped to 0..=1) of that edge's length, measured from where the vertex is now.
     /// Topology is untouched. Refused, with nothing changed, for an empty list, a NaN factor, an index
     /// out of range, a pair that is not an edge of the mesh, or a vertex listed twice.
     pub fn vertex_slide(&mut self, moves: &[(usize, usize, f32)]) -> Result<(), String> {
@@ -1061,7 +1090,7 @@ impl EditMesh {
         }
         let from = self.pos.clone();
         for (v, t, f) in moves {
-            let f = f.clamp(0.0, 0.99);
+            let f = f.clamp(0.0, 1.0);
             for a in 0..3 {
                 self.pos[*v][a] = from[*v][a] + (from[*t][a] - from[*v][a]) * f;
             }
@@ -1069,23 +1098,20 @@ impl EditMesh {
         Ok(())
     }
 
-    /// Edge Slide, geometry half: moves the vertices of the selected edge chains along the edges
-    /// beside them, so a loop cut can be shifted between its neighbours without changing the topology.
-    /// `factor` is clamped to -0.99..=0.99: positive slides toward the LEFT side of the chain, negative
-    /// toward the right, by that fraction of the way to the neighbouring vertex (so 0.5 is halfway to
-    /// the next loop). "Left" is looking along the chain as it is walked: an open chain starts at its
-    /// lower-numbered end, a closed one at its lowest vertex going toward the lower of its two
-    /// neighbours; with the faces wound counter-clockwise seen from outside, left is the side of the
-    /// face that holds the directed edge. Every selected edge needs a face on each side, and every
-    /// side face must be a quad. Refused, with nothing changed, when an edge is not in the mesh, a
-    /// vertex has more than two selected edges (a fork), a side is a border / triangle / n-gon / is
-    /// shared by more than one face, or two edges of a vertex disagree on which neighbour to slide
-    /// toward. Returns the moved vertices.
-    pub fn edge_slide(&mut self, edges: &[(usize, usize)], factor: f32) -> Result<Vec<usize>, String> {
-        if factor.is_nan() {
-            return Err("Edge Slide: the amount is not a number".into());
-        }
-        let f = factor.clamp(-0.99, 0.99);
+    /// Edge Slide, Blender's way (`transform_mode_edge_slide`). The selected edges are walked into
+    /// chains (open or closed, simple: no vertex with 3+ selected edges). Every chain vertex gets two
+    /// slide vectors, one per side of the chain: `pos` is the left side (the face holding the walked
+    /// edge a -> b; faces are wound counter-clockwise from outside), `neg` the right side. A side's vector is
+    /// the sum of the edges that lie between the chain's two edges on that side, scaled to their
+    /// average length; when none lies between them (the chain turns a corner of one face, as around a
+    /// selected face) it is the vector to the midpoint of the two chain neighbours, so a selected face
+    /// shrinks toward its middle on that side and the walls slide along their edges on the other. At an
+    /// open chain's end the side vector is the neighbour beside it in the face on that side. A side
+    /// with no face has a zero vector. Chain direction: an open chain starts at its lower-numbered
+    /// end, a closed one at its lowest vertex toward its lower neighbour.
+    /// Refused when an edge is not in the mesh, a vertex has 3+ selected edges, an edge has more than
+    /// two faces, or a vertex has no face beside it at all.
+    pub fn edge_slide_plan(&self, edges: &[(usize, usize)]) -> Result<Vec<SlideVert>, String> {
         let n = self.pos.len();
         let sel: BTreeSet<(usize, usize)> = edges.iter().map(|(a, b)| key(*a, *b)).collect();
         if sel.is_empty() {
@@ -1104,6 +1130,10 @@ impl EditMesh {
         for (a, b) in &sel {
             if !self.has_edge(*a, *b) {
                 return Err("Edge Slide: an edge is not in the mesh".into());
+            }
+            let faces = dir_face.get(&(*a, *b)).map_or(0, |v| v.len()) + dir_face.get(&(*b, *a)).map_or(0, |v| v.len());
+            if faces > 2 {
+                return Err("Edge Slide: an edge has more than two faces".into());
             }
             at.entry(*a).or_default().push(*b);
             at.entry(*b).or_default().push(*a);
@@ -1135,47 +1165,96 @@ impl EditMesh {
                 }
             }
         }
-        // Each vertex slides toward one neighbour: the one beside it in the left (f > 0) or right face.
-        let mut target: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut set = |v: usize, to: usize| -> Result<(), String> {
-            match target.insert(v, to) {
-                Some(old) if old != to => Err("Edge Slide: the sides of this selection do not line up".into()),
-                _ => Ok(()),
-            }
-        };
-        let quad_at = |fi: usize, v: usize, step: isize| -> Option<usize> {
-            let q = &self.faces[fi];
-            if q.len() != 4 {
-                return None;
-            }
-            let k = q.iter().position(|x| *x == v)?;
-            Some(q[(k as isize + step).rem_euclid(4) as usize])
-        };
-        let side_err = || "Edge Slide: every edge needs a quad on each side".to_string();
+        let mut prev_of: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut next_of: BTreeMap<usize, usize> = BTreeMap::new();
         for &(a, b) in &directed {
-            let l = dir_face.get(&(a, b)).filter(|v| v.len() == 1).map(|v| v[0]).ok_or_else(side_err)?;
-            let r = dir_face.get(&(b, a)).filter(|v| v.len() == 1).map(|v| v[0]).ok_or_else(side_err)?;
-            // Left face holds a -> b: its neighbours are prev(a) and next(b). Right face holds b -> a.
-            let (la, lb) = (quad_at(l, a, -1).ok_or_else(side_err)?, quad_at(l, b, 1).ok_or_else(side_err)?);
-            let (ra, rb) = (quad_at(r, a, 1).ok_or_else(side_err)?, quad_at(r, b, -1).ok_or_else(side_err)?);
-            if f >= 0.0 {
-                set(a, la)?;
-                set(b, lb)?;
-            } else {
-                set(a, ra)?;
-                set(b, rb)?;
+            next_of.insert(a, b);
+            prev_of.insert(b, a);
+        }
+        let pos = &self.pos;
+        // The one face holding the directed edge x -> y (None: border; more than one: refused above).
+        let holding = |x: usize, y: usize| -> Option<usize> { dir_face.get(&(x, y)).and_then(|v| v.first().copied()) };
+        let around = |fi: usize, v: usize, step: isize| -> Option<usize> {
+            let f = &self.faces[fi];
+            let k = f.iter().position(|x| *x == v)?;
+            Some(f[(k as isize + step).rem_euclid(f.len() as isize) as usize])
+        };
+        let guard = self.faces.len() + 2;
+        let missing = || "Edge Slide: a vertex has no face beside it".to_string();
+        // Left side of the walked chain p -> v -> q at v. `q` None: v is the chain's end.
+        let left = |v: usize, p: usize, q: Option<usize>| -> Result<Option<V3>, String> {
+            let Some(q) = q else {
+                return Ok(holding(p, v).and_then(|f| around(f, v, 1)).map(|y| sub(pos[y], pos[v])));
+            };
+            let (mut x, mut arc) = (p, vec![]);
+            for _ in 0..guard {
+                let Some(f) = holding(x, v) else { return Ok(None) };
+                let Some(y) = around(f, v, 1) else { return Ok(None) };
+                if y == q {
+                    return Ok(Some(arc_vector(pos, v, p, q, &arc)));
+                }
+                arc.push(y);
+                x = y;
+            }
+            Err(missing())
+        };
+        let right = |v: usize, p: usize, q: Option<usize>| -> Result<Option<V3>, String> {
+            let Some(q) = q else {
+                return Ok(holding(v, p).and_then(|f| around(f, v, -1)).map(|y| sub(pos[y], pos[v])));
+            };
+            let (mut x, mut arc) = (p, vec![]);
+            for _ in 0..guard {
+                let Some(f) = holding(v, x) else { return Ok(None) };
+                let Some(y) = around(f, v, -1) else { return Ok(None) };
+                if y == q {
+                    return Ok(Some(arc_vector(pos, v, p, q, &arc)));
+                }
+                arc.push(y);
+                x = y;
+            }
+            Err(missing())
+        };
+        let mut out = vec![];
+        for v in at.keys().copied() {
+            let (l, r) = match (prev_of.get(&v).copied(), next_of.get(&v).copied()) {
+                (Some(p), q) => (left(v, p, q)?, right(v, p, q)?),
+                // The first vertex of an open chain: only the edge v -> q. Its left face holds v -> q
+                // (v's other neighbour there is the one before it), its right face holds q -> v.
+                (None, Some(q)) => (
+                    holding(v, q).and_then(|f| around(f, v, -1)).map(|y| sub(pos[y], pos[v])),
+                    holding(q, v).and_then(|f| around(f, v, 1)).map(|y| sub(pos[y], pos[v])),
+                ),
+                (None, None) => continue,
+            };
+            if l.is_none() && r.is_none() {
+                return Err(missing());
+            }
+            out.push(SlideVert { v, neg: r.unwrap_or([0.0; 3]), pos: l.unwrap_or([0.0; 3]) });
+        }
+        Ok(out)
+    }
+
+    /// Moves every vertex of `plan` along its slide vector: `factor` -1..=1 (clamped, NaN = 0),
+    /// positive toward each vertex's `pos` side, negative toward `neg`. Topology is untouched.
+    pub fn apply_edge_slide(&mut self, plan: &[SlideVert], factor: f32) {
+        let f = if factor.is_nan() { 0.0 } else { factor.clamp(-1.0, 1.0) };
+        for sv in plan {
+            if sv.v < self.pos.len() {
+                let d = if f >= 0.0 { mul(sv.pos, f) } else { mul(sv.neg, -f) };
+                self.pos[sv.v] = add(self.pos[sv.v], d);
             }
         }
-        let amount = f.abs();
-        let mut pos = self.pos.clone();
-        let mut moved = vec![];
-        for (v, to) in &target {
-            let d = sub(self.pos[*to], self.pos[*v]);
-            pos[*v] = add(self.pos[*v], mul(d, amount));
-            moved.push(*v);
+    }
+
+    /// Edge Slide by `factor` (-1..=1, clamped): `edge_slide_plan` then `apply_edge_slide`. Returns
+    /// the moved vertices. A refusal changes nothing.
+    pub fn edge_slide(&mut self, edges: &[(usize, usize)], factor: f32) -> Result<Vec<usize>, String> {
+        if factor.is_nan() {
+            return Err("Edge Slide: the amount is not a number".into());
         }
-        self.pos = pos;
-        Ok(moved)
+        let plan = self.edge_slide_plan(edges)?;
+        self.apply_edge_slide(&plan, factor);
+        Ok(plan.iter().map(|s| s.v).collect())
     }
 
     /// Merge by Distance (Blender's Remove Doubles): selected vertices closer than `dist` to each
@@ -1975,7 +2054,7 @@ mod tests {
         assert!((4..8).all(|v| (m.pos[v][1] - 0.5).abs() < 1e-5), "the other way");
         let mut m = grid3();
         m.edge_slide(&row, 5.0).unwrap();
-        assert!((4..8).all(|v| m.pos[v][1] > 1.9 && m.pos[v][1] < 2.0), "clamped short of the neighbour row");
+        assert!((4..8).all(|v| (m.pos[v][1] - 2.0).abs() < 1e-5), "clamped at the neighbour row (factor 1)");
         let mut m = grid3();
         m.edge_slide(&row, 0.0).unwrap();
         assert_eq!(m.pos, grid3().pos, "zero is no move");
@@ -1992,16 +2071,56 @@ mod tests {
     }
 
     #[test]
+    fn edge_slide_of_a_face_shrinks_it_to_its_middle_on_one_side_and_slides_the_walls_on_the_other() {
+        // Blender: select the top face and slide: one way the corners meet in the face's middle, the other they run down the walls.
+        let ring = [(4, 5), (5, 6), (6, 7), (7, 4)];
+        let outcome = |f: f32| {
+            let mut m = cube();
+            m.edge_slide(&ring, f).unwrap();
+            m
+        };
+        let (a, b) = (outcome(1.0), outcome(-1.0));
+        let to_middle = |m: &EditMesh| (4..8).all(|v| m.pos[v][0].abs() < 1e-5 && m.pos[v][1].abs() < 1e-5 && (m.pos[v][2] - 1.0).abs() < 1e-5);
+        let down_walls = |m: &EditMesh| (4..8).all(|v| (m.pos[v][2] + 1.0).abs() < 1e-5 && (m.pos[v][0].abs() - 1.0).abs() < 1e-5);
+        assert!((to_middle(&a) && down_walls(&b)) || (down_walls(&a) && to_middle(&b)), "{:?} / {:?}", a.pos, b.pos);
+        let half = outcome(0.5);
+        assert!(half.pos[4..8].iter().all(|p| p[2] > -1.0 + 1e-3), "half way is between: {:?}", half.pos);
+        let before = cube().pos;
+        assert!((0..4).all(|v| outcome(0.7).pos[v] == before[v]), "the bottom is untouched");
+    }
+
+    #[test]
+    fn edge_slide_works_on_borders_and_triangles_like_blender() {
+        let mut m = grid3();
+        let row = [(0, 1), (1, 2), (2, 3)]; // border row: a face on one side only
+        let (mut up, mut down) = (grid3(), grid3());
+        up.edge_slide(&row, 1.0).unwrap();
+        down.edge_slide(&row, -1.0).unwrap();
+        assert!(up.pos != grid3().pos && down.pos == grid3().pos || down.pos != grid3().pos && up.pos == grid3().pos, "one side slides, the other has nothing to slide along");
+        assert!(m.edge_slide(&row, 0.0).is_ok());
+        let mut tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], vec![vec![0, 1, 2], vec![1, 3, 2]]);
+        assert!(tri.edge_slide(&[(1, 2)], 0.5).is_ok(), "triangles can be slid along");
+    }
+
+    #[test]
+    fn edge_slide_plan_gives_the_vectors_the_mouse_is_mapped_on() {
+        let m = grid3();
+        let plan = m.edge_slide_plan(&[(4, 5), (5, 6), (6, 7)]).unwrap();
+        assert_eq!(plan.len(), 4);
+        let v5 = plan.iter().find(|s| s.v == 5).unwrap();
+        let (up, down) = if v5.pos[1] > 0.0 { (v5.pos, v5.neg) } else { (v5.neg, v5.pos) };
+        assert!((up[1] - 1.0).abs() < 1e-5 && (down[1] + 1.0).abs() < 1e-5 && up[0].abs() < 1e-5, "{v5:?}");
+    }
+
+    #[test]
     fn edge_slide_refuses_cleanly() {
         let mut m = grid3();
         let before = m.pos.clone();
         assert!(m.edge_slide(&[], 0.5).is_err(), "nothing selected");
         assert!(m.edge_slide(&[(4, 5)], f32::NAN).is_err());
         assert!(m.edge_slide(&[(0, 5)], 0.5).is_err(), "not an edge");
-        assert!(m.edge_slide(&[(0, 1), (1, 2)], 0.5).is_err(), "border edges have no face on one side");
         assert!(m.edge_slide(&[(5, 6), (5, 9), (5, 1)], 0.5).is_err(), "a fork");
-        let mut tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], vec![vec![0, 1, 2], vec![1, 3, 2]]);
-        assert!(tri.edge_slide(&[(1, 2)], 0.5).is_err(), "triangles are not slid along");
+        assert!(m.edge_slide(&[(0, 1), (1, 2)], f32::NAN).is_err());
         assert_eq!(m.pos, before, "a refusal changes nothing");
     }
 
@@ -2017,7 +2136,7 @@ mod tests {
         assert!((0..m.pos.len()).filter(|v| *v != 5).all(|v| m.pos[v] == before[v]), "only the picked vertex moves");
         let mut m = grid3();
         m.vertex_slide(&[(5, 9, 7.0)]).unwrap();
-        assert!(m.pos[5][1] > 1.9 && m.pos[5][1] < 2.0, "clamped short of the neighbour: {:?}", m.pos[5]);
+        assert!((m.pos[5][1] - 2.0).abs() < 1e-5, "clamped at the neighbour: {:?}", m.pos[5]);
         let mut m = grid3();
         m.vertex_slide(&[(5, 6, -1.0)]).unwrap();
         assert_eq!(m.pos, before, "a negative amount does not move it");
