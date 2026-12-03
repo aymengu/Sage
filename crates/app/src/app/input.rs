@@ -407,6 +407,8 @@ impl Blender {
                 "l" if !rep && over_vp && self.edit && m.shift => self.select_rings(false),
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
+                "c" if !rep && over_vp && self.edit => self.copy_detail_selected(),
+                "v" if !rep && over_vp && self.edit => self.paste_detail_selected(),
                 "e" if !rep && over_vp && self.edit => self.adjust_crease(if m.shift { -0.1 } else { 0.1 }),
                 "+" | "=" | "add" if !rep && over_vp && self.edit => self.select_grow(true),
                 "-" | "subtract" | "minus" if !rep && over_vp && self.edit => self.select_grow(false),
