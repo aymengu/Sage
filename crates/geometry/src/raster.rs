@@ -11,6 +11,9 @@ pub struct DepthBuffer {
     w: usize,
     h: usize,
     d: Vec<f32>,
+    /// Per cell: how fast nearness changes across the cell (`|dn/dx| + |dn/dy|`, per cell) on the face that
+    /// owns `d`. A steep face needs a bigger bias than a flat one, or its own edges hide behind it.
+    slope: Vec<f32>,
 }
 
 impl DepthBuffer {
@@ -19,7 +22,7 @@ impl DepthBuffer {
         let cell = if cell.is_finite() && cell > 0.0 { cell } else { 1.0 };
         let (cw, ch) = (((w / cell).ceil().max(1.0)) as usize, ((h / cell).ceil().max(1.0)) as usize);
         let (cw, ch) = (cw.min(4096), ch.min(4096));
-        Self { x0, y0, cell, w: cw, h: ch, d: vec![f32::NEG_INFINITY; cw * ch] }
+        Self { x0, y0, cell, w: cw, h: ch, d: vec![f32::NEG_INFINITY; cw * ch], slope: vec![0.0; cw * ch] }
     }
 
     /// Draws one triangle; each corner is `[x, y, nearness]`. Corners outside the rectangle are fine.
@@ -43,6 +46,10 @@ impl DepthBuffer {
         let (max_x, max_y) = (max_x as usize, max_y as usize);
         let inv = 1.0 / area;
         let eps = -1e-4;
+        // Nearness is linear on the triangle: its change per cell along x and y.
+        let gx = (a[2] * (b[1] - c[1]) + b[2] * (c[1] - a[1]) + c[2] * (a[1] - b[1])) * inv;
+        let gy = (a[2] * (c[0] - b[0]) + b[2] * (a[0] - c[0]) + c[2] * (b[0] - a[0])) * inv;
+        let grad = gx.abs() + gy.abs();
         for y in min_y..=max_y {
             let py = y as f32 + 0.5;
             for x in min_x..=max_x {
@@ -55,6 +62,7 @@ impl DepthBuffer {
                     let cellv = &mut self.d[y * self.w + x];
                     if n > *cellv {
                         *cellv = n;
+                        self.slope[y * self.w + x] = grad;
                     }
                 }
             }
@@ -71,9 +79,17 @@ impl DepthBuffer {
     }
 
     /// True when a point with nearness `n` at the screen point is not hidden: nothing nearer than
-    /// `n + bias` was drawn there. The bias keeps an edge from hiding behind the faces it belongs to.
+    /// `n + bias` was drawn there. The bias keeps an edge from hiding behind the faces it belongs to. On
+    /// top of `bias` the slope of the face in that cell is allowed (a point may sit up to ~a cell away from
+    /// the cell's centre, where a steep face is a bit nearer), so `bias` itself can stay tiny and a deep
+    /// nest of insets still hides what is behind each level.
     pub fn visible(&self, x: f32, y: f32, n: f32, bias: f32) -> bool {
-        n + bias >= self.nearness_at(x, y)
+        let (cx, cy) = (((x - self.x0) / self.cell).floor(), ((y - self.y0) / self.cell).floor());
+        if cx < 0.0 || cy < 0.0 || cx >= self.w as f32 || cy >= self.h as f32 {
+            return true;
+        }
+        let i = cy as usize * self.w + cx as usize;
+        n + bias + self.slope[i] * 0.75 >= self.d[i]
     }
 }
 
@@ -93,6 +109,26 @@ mod tests {
         assert!(!b.visible(20.0, 20.0, 0.5, 0.01), "farther point is hidden");
         assert!(b.visible(20.0, 20.0, 2.0, 0.01), "nearer point shows");
         assert!(b.visible(20.0, 20.0, 0.995, 0.01), "bias lets a point on the face itself show");
+    }
+
+    #[test]
+    fn a_tiny_bias_still_hides_a_level_just_behind_a_flat_face() {
+        // Nested insets are very close in depth: 0.1 % behind a flat face must be hidden.
+        let mut b = DepthBuffer::new(0.0, 0.0, 100.0, 100.0, 1.0);
+        let (p, q, r) = big_tri(1.0);
+        b.triangle(p, q, r);
+        assert!(!b.visible(20.0, 20.0, 0.999, 1e-4));
+        assert!(b.visible(20.0, 20.0, 0.99995, 1e-4), "a point on the face shows");
+    }
+
+    #[test]
+    fn a_steep_face_does_not_hide_its_own_edge() {
+        // Nearness runs 0 -> 1 over 10 cells (0.1 per cell). An edge sampled half a cell off the cell
+        // centre is up to 0.05 nearer / farther than the stored value and must still show.
+        let mut b = DepthBuffer::new(0.0, 0.0, 10.0, 10.0, 1.0);
+        b.triangle([0.0, 0.0, 0.0], [10.0, 0.0, 1.0], [0.0, 10.0, 0.0]);
+        let on_plane = 5.0 / 10.0; // the plane at x = 5.0; the cell stores it at its centre (5.5)
+        assert!(b.visible(5.0, 2.0, on_plane, 1e-4));
     }
 
     #[test]

@@ -122,6 +122,44 @@ pub fn interior_point(p: &[[f32; 2]]) -> Option<[f32; 2]> {
     Some([(p[t[0]][0] + p[t[1]][0] + p[t[2]][0]) / 3.0, (p[t[0]][1] + p[t[1]][1] + p[t[2]][1]) / 3.0])
 }
 
+/// A point inside a (nearly planar) 3D polygon that does NOT depend on the camera: the area centroid in the
+/// polygon's own plane, or the middle of its largest triangle when that centroid falls outside (L / U shapes).
+/// Drawing a face dot here keeps it stuck to the face while the view orbits; the centroid of the projected
+/// outline moves around inside the face under perspective.
+pub fn interior_point_3d(p: &[[f32; 3]]) -> Option<[f32; 3]> {
+    if p.len() < 3 {
+        return None;
+    }
+    let n = p.len() as f32;
+    let cen = p.iter().fold([0.0_f32; 3], |a, q| [a[0] + q[0] / n, a[1] + q[1] / n, a[2] + q[2] / n]);
+    // Newell normal of the outline.
+    let mut nv = [0.0_f32; 3];
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        nv[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        nv[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        nv[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let len = (nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]).sqrt();
+    if !(len.is_finite() && len > 1e-12) {
+        return Some(cen);
+    }
+    let nv = [nv[0] / len, nv[1] / len, nv[2] / len];
+    let helper = if nv[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let cr = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let u = cr(nv, helper);
+    let ul = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+    let u = [u[0] / ul, u[1] / ul, u[2] / ul];
+    let v = cr(nv, u);
+    let dotp = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let flat: Vec<[f32; 2]> = p.iter().map(|q| {
+        let d = [q[0] - cen[0], q[1] - cen[1], q[2] - cen[2]];
+        [dotp(d, u), dotp(d, v)]
+    }).collect();
+    let c = interior_point(&flat)?;
+    Some([cen[0] + u[0] * c[0] + v[0] * c[1], cen[1] + u[1] * c[0] + v[1] * c[1], cen[2] + u[2] * c[0] + v[2] * c[1]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +222,25 @@ mod tests {
         let _ = triangulate(&[[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]); // bow tie
         let _ = interior_point(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]);
         assert!(triangulate(&[[f32::NAN, 0.0], [1.0, 0.0], [1.0, 1.0]]).is_empty());
+    }
+
+    #[test]
+    fn interior_point_3d_is_the_plane_centroid_and_ignores_the_view() {
+        // A tilted square: the centroid is its middle.
+        let sq = [[0.0, 0.0, 0.0], [2.0, 0.0, 1.0], [2.0, 2.0, 1.0], [0.0, 2.0, 0.0]];
+        let c = interior_point_3d(&sq).unwrap();
+        assert!((c[0] - 1.0).abs() < 1e-4 && (c[1] - 1.0).abs() < 1e-4 && (c[2] - 0.5).abs() < 1e-4, "{c:?}");
+        // A trapezoid: the centroid sits nearer the long side, not at the vertex mean.
+        let tz = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [3.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+        let c = interior_point_3d(&tz).unwrap();
+        assert!((c[0] - 2.0).abs() < 1e-4 && c[1] < 0.5, "{c:?}");
+    }
+
+    #[test]
+    fn interior_point_3d_of_an_l_shape_lies_inside_it() {
+        let l: Vec<[f32; 3]> = l_shape().iter().map(|q| [q[0], 0.0, q[1]]).collect();
+        let c = interior_point_3d(&l).unwrap();
+        assert!(contains(&l_shape(), [c[0], c[2]]), "{c:?}");
+        assert!(c[1].abs() < 1e-4);
     }
 }

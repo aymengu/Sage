@@ -147,8 +147,13 @@ impl Blender {
                 }
             }
         }
+        // Overlays off hides the edge overlay of solid / material / X-ray view; Wire view IS its edges, so
+        // they stay (without the selection colour), like Blender.
+        if !v.overlays && v.shading != 0 {
+            return;
+        }
         let (w, col) = if v.shading == 0 {
-            (if sel { 1.4 } else { 1.0 }, if sel { orange } else { c(0xc8c8c8) })
+            (if sel && v.overlays { 1.4 } else { 1.0 }, if sel && v.overlays { orange } else { c(0xc8c8c8) })
         } else if v.xray {
             (if sel { 1.2 } else { 0.9 }, if sel && v.overlays { orange } else { c(0xd0d0d0) })
         } else {
@@ -158,7 +163,8 @@ impl Blender {
     }
 
     pub(crate) fn draw_edit(&self, d: &mut Dl, pr: &Proj) {
-        if !self.editing() {
+        // Edges, face tints, face dots and vertex dots are all overlay.
+        if !self.editing() || !self.view.overlays {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
@@ -194,10 +200,14 @@ impl Blender {
                         }
                     }
                 }
-                // The dot sits INSIDE the face on screen (the corner average falls outside a concave one).
-                let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
-                let dot_at = poly.as_ref().and_then(|q| forge_geometry::polygon2d::interior_point(q)).or_else(|| pr.pt(cen));
-                if let Some(s) = dot_at {
+                // The dot is a point ON the face, found in the face's own plane (`interior_point_3d`), so it stays
+                // put while the view orbits (the centroid of the projected outline slides under perspective).
+                // It is also tested against the depth buffer itself, so it never shows through a nearer face.
+                let anchor = forge_geometry::polygon2d::interior_point_3d(&p).unwrap_or_else(|| mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32));
+                if occ.as_ref().is_some_and(|o| !o.point_visible(pr, anchor)) {
+                    continue;
+                }
+                if let Some(s) = pr.pt(anchor) {
                     face_dots.push((s, on));
                 }
             }

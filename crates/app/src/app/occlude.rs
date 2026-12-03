@@ -8,8 +8,10 @@ use crate::prelude::*;
 use forge_geometry::raster::DepthBuffer;
 use forge_geometry::{polygon2d, EditMesh};
 
-/// How far in front of / behind the stored depth still counts as "on the face" (relative to the depth).
-const BIAS: f32 = 0.004;
+/// How far in front of / behind the stored depth still counts as "on the face" (relative to the depth). Tiny
+/// on purpose: the depth buffer adds the face's own slope on top (`DepthBuffer::visible`), and nested insets
+/// sit closer together than the old 0.4 % so their edges used to show through the level in front.
+const BIAS: f32 = 0.0005;
 
 pub(crate) struct Occluder {
     buf: DepthBuffer,
