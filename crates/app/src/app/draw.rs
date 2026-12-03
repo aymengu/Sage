@@ -166,13 +166,24 @@ impl Blender {
         if self.ed.mode == SelectMode::Face {
             for (i, p) in self.front_faces(pr) {
                 let on = self.ed.select.faces.contains(&i);
+                let poly = pr.poly(&p);
                 if on {
-                    if let Some(poly) = pr.poly(&p) {
-                        d.poly(&poly, ca(0xffa028, 0.28));
+                    if let Some(poly) = &poly {
+                        // A concave face (L shape after an inset / dissolve) is split into triangles so
+                        // the tint cannot spill over the neighbour that sits in its notch.
+                        if forge_geometry::polygon2d::is_convex(poly) {
+                            d.poly(poly, ca(0xffa028, 0.28));
+                        } else {
+                            for t in forge_geometry::polygon2d::triangulate(poly) {
+                                d.poly(&[poly[t[0]], poly[t[1]], poly[t[2]]], ca(0xffa028, 0.28));
+                            }
+                        }
                     }
                 }
+                // The dot sits INSIDE the face on screen (the corner average falls outside a concave one).
                 let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
-                if let Some(s) = pr.pt(cen) {
+                let dot_at = poly.as_ref().and_then(|q| forge_geometry::polygon2d::interior_point(q)).or_else(|| pr.pt(cen));
+                if let Some(s) = dot_at {
                     face_dots.push((s, on));
                 }
             }

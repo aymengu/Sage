@@ -17,6 +17,7 @@ pub mod endless;
 pub mod geometry_set;
 pub mod mesh;
 pub mod obj;
+pub mod polygon2d;
 pub mod select;
 pub mod test_world;
 
