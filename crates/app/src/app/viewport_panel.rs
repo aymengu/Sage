@@ -88,6 +88,27 @@ impl Blender {
             let t = if let Some(p) = &m.pre {
                 p.status.clone()
             } else if m.obj { format!("{nm}{axs}    X: {:.3}  Y: {:.3}  Z: {:.3}", vals[0], vals[1], vals[2]) } else { format!("{nm}{axs}    {} vertices", m.sel.len()) };
+            // Slide guide, like Blender's: the active vertex's slide line in yellow, a white dot on the vertex.
+            if let Some(g) = m.pre.as_ref().and_then(|p| p.guide) {
+                let pr = self.proj(area);
+                let yellow = c(0xf0d040);
+                let (o, a, b) = (self.cube_t(g.v), self.cube_t(g.neg), self.cube_t(g.pos));
+                for (p0, p1) in [(o, a), (o, b)] {
+                    if let Some(l) = pr.line(p0, p1) {
+                        d.line([l[0], l[1]], [l[2], l[3]], 1.2, yellow);
+                    }
+                }
+                let q = pr.q(o);
+                if pr.ok(q) {
+                    d.circle(pr.s(q), 3.5, c(0xffffff));
+                }
+            }
+            // Slide amount at the top of the viewport (Blender shows it in the header).
+            if matches!(m.pre.as_ref().map(|p| p.kind), Some('e' | 'v')) && !t.is_empty() {
+                let w = 8.0 + 6.2 * t.chars().count() as f32;
+                d.rect([area[0] + area[2] / 2.0 - w / 2.0, area[1] + 6.0, w, 18.0], 4.0, ca(0x1a1a1a, 0.8));
+                d.text(area[0] + area[2] / 2.0, area[1] + 15.0, &t, 10.0, c(0xe4e4e4), 1);
+            }
             d.text(area[0] + 12.0, area[1] + area[3] - 22.0, &t, 10.0, c(0xe4e4e4), 0);
             d.text(area[0] + 12.0, area[1] + area[3] - 10.0, if m.pre.is_some() { "Move the mouse to adjust · Click or Enter confirm · Esc cancel" } else { "X / Y / Z constrain axis · Click or Enter confirm · Esc cancel" }, 9.0, c(0x9a9a9a), 0);
         }
