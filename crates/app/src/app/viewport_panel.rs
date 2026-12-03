@@ -112,6 +112,7 @@ impl Blender {
             d.text(area[0] + 12.0, area[1] + area[3] - 22.0, &t, 10.0, c(0xe4e4e4), 0);
             d.text(area[0] + 12.0, area[1] + area[3] - 10.0, if matches!(m.pre.as_ref().map(|p| p.kind), Some('e' | 'v')) { "Move the mouse to adjust · Hold Alt: edges / surface · Tab: switch and keep · Click or Enter confirm · Esc cancel" } else if m.pre.is_some() { "Move the mouse to adjust · Click or Enter confirm · Esc cancel" } else { "X / Y / Z constrain axis · Click or Enter confirm · Esc cancel" }, 9.0, c(0x9a9a9a), 0);
         }
+        self.draw_clipboard(d, area);
         // gizmo + view buttons
         if self.gizmo_on(area) {
             let g = self.gizmo_center(area);

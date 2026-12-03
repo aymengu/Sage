@@ -5,7 +5,7 @@
 pub(crate) enum Cmd {
     New, Save, Open, Quit, UiUp, UiDown, UiReset, Undo, Redo, HideSel, HideUns, Deselect, UnhideAll, Restore, Render, Start, End, Play,
     Wire, Xray, Overlays, Gizmo, ResetView, Frame, Help, ModeObject, ModeEdit, ModeSculpt, Del, ClearLoc,
-    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
+    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), CopyDetail, PasteDetail, Clipboard, SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
 }
 
 #[derive(Clone, Copy)]
@@ -30,4 +30,9 @@ pub(crate) enum Act {
     Scrub(f32, f32),
     Tr(u8),
     Key,
+    /// Clipboard panel: use entry i (Ctrl V pastes it) / forget entry i / forget all / paste the active entry.
+    ClipPick(usize),
+    ClipDel(usize),
+    ClipClear,
+    ClipPaste,
 }
