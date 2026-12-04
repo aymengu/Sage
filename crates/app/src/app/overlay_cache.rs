@@ -471,7 +471,7 @@ impl Blender {
             let _s = super::bench::span("outline");
             let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
             let occ = self.occluder_scene(pr);
-            clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_deref()), self.vp)
+            clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, Some(self.edit_mesh_fp().1), occ.as_deref()), self.vp)
         };
         if !self.others().is_empty() {
             return (build(), Rc::new(PathCache::default()));

@@ -180,11 +180,12 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
 /// The outline of a shaded object, like Blender's selection outline: the edges where the surface turns away
 /// from the camera (a front-facing face next to a back-facing one) and open borders, as screen segments.
 /// `verts` are world points. With an occluder, only the parts not behind a face are kept.
-pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], occ: Option<&Occluder>) -> Vec<[f32; 4]> {
+/// `faces_key` is `fast::faces_key(faces)` when the caller already has it (the edit mesh's, once per frame); `None` hashes here.
+pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], faces_key: Option<u64>, occ: Option<&Occluder>) -> Vec<[f32; 4]> {
     // Normals and centres are cached per mesh (an orbit frame is one flat pass); same flags as computing them here.
     let eye = if pr.ortho { forge_geometry::normals::Eye::Dir(pr.b.ph) } else { forge_geometry::normals::Eye::Point(pr.e) };
     let mut out = vec![];
-    for (a, b) in forge_geometry::normals::outline_edges_cached(verts, faces, eye) {
+    for (a, b) in forge_geometry::normals::outline_edges_cached_fk(verts, faces, eye, faces_key) {
         match occ {
             Some(o) => o.segments_into(pr, verts[a], verts[b], &mut out),
             None => out.extend(pr.line(verts[a], verts[b])),
