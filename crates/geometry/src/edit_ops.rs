@@ -408,7 +408,11 @@ impl EditMesh {
     pub fn extrude<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<Vec<usize>, String> {
         let faces = sel.faces_in(self);
         if faces.is_empty() {
-            return self.extrude_edges(sel.edges_in(self));
+            let edges = sel.edges_in(self);
+            if edges.is_empty() {
+                return self.extrude_verts(sel.verts_in(self));
+            }
+            return self.extrude_edges(edges);
         }
         let region: HashSet<usize> = faces.iter().copied().collect();
         let sp = self.split_region(&region);
@@ -416,6 +420,70 @@ impl EditMesh {
         let new = self.apply_split(&mut out, &sp, |v, _| self.pos[v]);
         *self = out;
         Ok(new)
+    }
+
+    /// Extrude of lone vertices: each gets a copy to pull away. The mesh has no loose edges yet, so the
+    /// copy is a separate point (it is not joined to the original by a line). Returns the copies.
+    fn extrude_verts(&mut self, verts: Vec<usize>) -> Result<Vec<usize>, String> {
+        let verts: Vec<usize> = verts.into_iter().filter(|v| *v < self.pos.len()).collect();
+        if verts.is_empty() {
+            return Err("Extrude: select faces, edges or vertices".into());
+        }
+        let mut new = vec![];
+        for v in verts {
+            self.pos.push(self.pos[v]);
+            new.push(self.pos.len() - 1);
+        }
+        Ok(new)
+    }
+
+    /// Shift D: copies the selected faces as a separate piece (own points, same winding, creases kept) and
+    /// returns the new points and the new faces; the caller moves them. Without faces, the selected edges'
+    /// or vertices' points are copied as separate points (there are no loose edges yet).
+    pub fn duplicate<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<(Vec<usize>, BTreeSet<usize>), String> {
+        let faces = sel.faces_in(self);
+        if faces.is_empty() {
+            let mut vs: BTreeSet<usize> = sel.verts_in(self).into_iter().collect();
+            for (a, b) in sel.edges_in(self) {
+                vs.insert(a);
+                vs.insert(b);
+            }
+            if vs.is_empty() {
+                return Err("Duplicate: select faces, edges or vertices".into());
+            }
+            let mut new = vec![];
+            let n = self.pos.len();
+            for v in vs.into_iter().filter(|v| *v < n) {
+                self.pos.push(self.pos[v]);
+                new.push(self.pos.len() - 1);
+            }
+            return Ok((new, BTreeSet::new()));
+        }
+        let mut copy: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut out = self.clone();
+        let mut new_faces = BTreeSet::new();
+        for fi in &faces {
+            let f = &self.faces[*fi];
+            let nf: Vec<usize> = f
+                .iter()
+                .map(|v| {
+                    *copy.entry(*v).or_insert_with(|| {
+                        out.pos.push(self.pos[*v]);
+                        out.pos.len() - 1
+                    })
+                })
+                .collect();
+            out.faces.push(nf);
+            new_faces.insert(out.faces.len() - 1);
+        }
+        for ((a, b), w) in &self.creases {
+            if let (Some(na), Some(nb)) = (copy.get(a), copy.get(b)) {
+                out.creases.insert((*na.min(nb), *na.max(nb)), *w);
+            }
+        }
+        let new: Vec<usize> = copy.values().copied().collect();
+        *self = out;
+        Ok((new, new_faces))
     }
 
     fn extrude_edges(&mut self, edges: Vec<(usize, usize)>) -> Result<Vec<usize>, String> {
@@ -426,8 +494,10 @@ impl EditMesh {
         let mut dir: Vec<(usize, usize)> = vec![];
         for (a, b) in &edges {
             let fs = &ef[&key(*a, *b)];
-            if fs.len() != 1 {
-                return Err("Extrude: select faces, or edges on the open boundary".into());
+            // An edge on the open boundary grows a quad; an edge inside the mesh grows a fin (a quad standing
+            // on it, so the edge then has three faces), as in Blender. More than two faces is not a surface edge.
+            if fs.is_empty() || fs.len() > 2 {
+                return Err("Extrude: select faces, or edges that belong to one or two faces".into());
             }
             let f = &self.faces[fs[0]];
             let k = (0..f.len()).find(|k| key(f[*k], f[(*k + 1) % f.len()]) == (*a, *b)).unwrap_or(0);
@@ -1546,11 +1616,52 @@ mod tests {
         let mut m = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]], vec![vec![0, 1, 2, 3]]);
         let new = m.extrude(&flags(4, &[0, 1])).unwrap();
         assert_eq!((m.pos.len(), m.faces.len(), new.len()), (6, 2, 2));
-        // An interior edge is refused and nothing changes.
+        // An edge inside a closed mesh grows a fin: two new points and one quad standing on the edge.
         let mut c = cube();
+        let new = c.extrude(&flags(8, &[0, 1])).unwrap();
+        assert_eq!((c.pos.len(), c.faces.len(), new.len()), (10, 7, 2));
+        // An edge with more than two faces is refused and nothing changes.
         let before = c.clone();
-        assert!(c.extrude(&flags(8, &[0, 1])).is_err());
+        assert!(c.extrude_edges(vec![(0, 1)]).is_err());
         assert_eq!(c, before);
+    }
+
+    #[test]
+    fn extrude_lone_vertices_copies_the_points() {
+        let mut m = cube();
+        let new = m.extrude(&flags(8, &[2])).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new), (9, 6, vec![8]));
+        assert_eq!(m.pos[8], m.pos[2]);
+        // Nothing picked is still an error.
+        assert!(m.extrude(&flags(9, &[])).is_err());
+        // The copy survives the trip into the stored mesh form.
+        assert_eq!(m.to_mesh(None).unwrap().point_count(), 9);
+    }
+
+    #[test]
+    fn duplicate_copies_a_face_patch_as_its_own_piece() {
+        let mut m = cube();
+        m.creases.insert((4, 5), 0.5);
+        let sel = crate::Selection::none(8).toggle_face(&m, 1);
+        let (new, faces) = m.duplicate(&sel).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len(), faces.len()), (12, 7, 4, 1));
+        let f = &m.faces[*faces.iter().next().unwrap()];
+        assert!(f.iter().all(|v| new.contains(v)));
+        for (k, v) in f.iter().enumerate() {
+            assert_eq!(m.pos[*v], m.pos[m.faces[1][k]], "same corner, same place");
+        }
+        // The old piece is untouched and the crease came along.
+        assert_eq!(m.faces[1], vec![4, 5, 6, 7]);
+        assert!(m.creases.keys().any(|(a, b)| new.contains(a) && new.contains(b)));
+        assert!(m.to_mesh(None).is_ok());
+    }
+
+    #[test]
+    fn duplicate_without_faces_copies_points_and_refuses_an_empty_pick() {
+        let mut m = cube();
+        let (new, faces) = m.duplicate(&flags(8, &[0, 1])).unwrap();
+        assert_eq!((new.len(), faces.len(), m.pos.len(), m.faces.len()), (2, 0, 10, 6));
+        assert!(m.duplicate(&flags(10, &[])).is_err());
     }
 
     #[test]
@@ -1956,8 +2067,9 @@ mod tests {
                         assert!(new.iter().all(|v| *v < m.pos.len()), "round {round} op {op}: selection out of range");
                         if op == 3 {
                             // Extruding a whole closed region leaves the originals unused; everything else is sound.
+                            // With no whole face picked it is an edge fin or lone points (#109): not a closed surface by design.
                             let used: HashSet<usize> = m.faces.iter().flatten().copied().collect();
-                            if used.len() == m.pos.len() {
+                            if !base.selected_faces(&sel).is_empty() && used.len() == m.pos.len() {
                                 assert_sound(&m, "extrude");
                             }
                         } else if op == 6 {

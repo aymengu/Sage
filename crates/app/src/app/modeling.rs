@@ -68,6 +68,10 @@ impl Blender {
         } else {
             Selection::from_verts(&m, evs)
         };
+        // Loose points (extrude / duplicate of vertices) only show in vertex mode.
+        if self.ed.select.edges.is_empty() && self.ed.select.faces.is_empty() && !sel.is_empty() {
+            self.ed.mode = SelectMode::Vertex;
+        }
         // Face mode cannot show a bare loop or edge (loop cut): drop to edge mode so the selection stays visible.
         if self.ed.mode == SelectMode::Face && self.ed.select.faces.is_empty() && !sel.is_empty() {
             self.ed.mode = SelectMode::Edge;
@@ -117,6 +121,36 @@ impl Blender {
                     }
                 }
                 self.modal_update();
+                if kept.is_empty() && self.ed.select.edges.is_empty() {
+                    self.say("Extrude: the copies are separate points (loose edges are not supported yet) - click to place, Esc cancels");
+                }
+            }
+        }
+    }
+
+    /// Shift D: copies the selected faces as a separate piece (or the selected points, when no face is
+    /// picked) and starts a move on the copy. Duplicate and move are ONE undo step; Esc takes both back.
+    pub(crate) fn duplicate_sel(&mut self) {
+        if !self.edit {
+            return self.say("Duplicate works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        match m.duplicate(&self.ed.select) {
+            Err(e) => self.say(e),
+            Ok((new, faces)) => {
+                self.ed.checkpoint();
+                let back = Box::new((self.ed.mesh.clone(), self.ed.select.clone(), self.ed.mode));
+                self.put_edit_mesh(m, &new, &faces);
+                self.modal_begin('g');
+                let Some(mo) = self.modal.as_mut() else { return self.commit_edit("Duplicate", None) };
+                mo.back = Some(back);
+                mo.label = "Duplicate";
+                self.modal_update();
+                if faces.is_empty() {
+                    self.say("Duplicate: no face was picked, so the copies are separate points - click to place, Esc cancels");
+                } else {
+                    self.say("Duplicate - X / Y / Z axis, click or Enter confirm, Esc cancel");
+                }
             }
         }
     }
@@ -230,6 +264,7 @@ impl Blender {
             sel: chosen,
             pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, guide: None, sticky: None })),
             back: None,
+            label: "",
         });
         self.edit_op_update();
     }
