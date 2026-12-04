@@ -79,6 +79,9 @@ impl Blender {
                 }
             },
             Act::PTab(i) => self.prop_tab = i,
+            Act::ModAdd(k) => self.mod_add(k),
+            Act::ModSel(i) => self.mod_sel = i,
+            Act::ModDel(i) => self.mod_del(i),
             Act::Sec(k) => {
                 let cur = self.sec.get(k).copied();
                 let def = matches!(k, "Sampling" | "Format" | "Output" | "Passes" | "Surface" | "Transform" | "Patches");

@@ -6,6 +6,7 @@ mod draw;
 mod chrome;
 mod viewport_panel;
 mod properties;
+mod modifiers;
 mod timeline;
 mod editors;
 mod input;
@@ -163,6 +164,9 @@ pub(crate) struct Blender {
     pv: BTreeMap<String, f32>,
     sec: BTreeMap<&'static str, bool>,
     prop_tab: usize,
+    /// Properties > Modifiers: the stack (kind names, UI only for now) and the selected row.
+    mods: Vec<&'static str>,
+    mod_sel: usize,
     rendered: bool,
     ann: Vec<Vec<[f32; 2]>>,
     meas: Vec<V3>,
@@ -235,6 +239,8 @@ impl Blender {
             pv: BTreeMap::new(),
             sec: BTreeMap::new(),
             prop_tab: 1,
+            mods: vec![],
+            mod_sel: 0,
             rendered: false,
             ann: vec![],
             meas: vec![],

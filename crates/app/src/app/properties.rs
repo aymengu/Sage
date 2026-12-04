@@ -124,7 +124,7 @@ impl Blender {
 
     /// The tabs of the Properties editor: (id kept for `prop_tab`, name shown next to the icon).
     /// Only tabs that have working settings are listed.
-    const PTABS: [(usize, &'static str); 6] = [(0, "Tool"), (1, "Scene"), (2, "Output"), (5, "World"), (6, "Object"), (7, "Material")];
+    const PTABS: [(usize, &'static str); 7] = [(0, "Tool"), (1, "Scene"), (2, "Output"), (5, "World"), (6, "Object"), (8, "Modifiers"), (7, "Material")];
 
     fn prop_icon(d: &mut Dl, id: usize, m: [f32; 2], col: Hsla) {
         match id {
@@ -141,6 +141,11 @@ impl Blender {
                 d.ring(m, 4.2, 1.1, col);
                 d.circle([m[0] - 1.0, m[1] - 1.0], 1.4, col);
             }
+            8 => {
+                // wrench: a slanted handle with a ring head
+                d.line([m[0] - 4.0, m[1] + 4.0], [m[0] + 1.0, m[1] - 1.0], 1.6, col);
+                d.ring([m[0] + 2.5, m[1] - 2.5], 2.6, 1.1, col);
+            }
             6 => {
                 d.frame([m[0] - 3.8, m[1] - 3.8, 7.6, 7.6], 0.0, 1.2, col);
                 d.rect([m[0] - 1.5, m[1] - 1.5, 3.0, 3.0], 0.0, col);
@@ -156,7 +161,7 @@ impl Blender {
         let [x, y, w, _h] = r;
         // Tabs: icon + name, three per row.
         let tw = (w - 12.0) / 3.0;
-        let tc = [0x9ab4ee, 0xc08af0, 0x6fa8f5, 0xe56a6a, 0xe8a04c, 0xe56a6a];
+        let tc = [0x9ab4ee, 0xc08af0, 0x6fa8f5, 0xe56a6a, 0xe8a04c, 0x6fa8f5, 0xe56a6a];
         for (k, (id, name)) in Self::PTABS.iter().enumerate() {
             let br = [x + 6.0 + (k % 3) as f32 * tw, y + 5.0 + (k / 3) as f32 * 20.0, tw - 3.0, 18.0];
             let on = self.prop_tab == *id;
@@ -166,9 +171,12 @@ impl Blender {
             d.hit(br, Act::PTab(*id));
         }
         let title = if self.prop_tab == 6 { self.sel.map(|i| self.obj_name(i)).unwrap_or_else(|| "Object".to_string()) } else { Self::PTABS.iter().find(|t| t.0 == self.prop_tab).map(|t| t.1).unwrap_or("Scene").to_string() };
-        d.text(x + 10.0, y + 58.0, &title, 12.0, c(0xd8d8d8), 0);
+        // Three tabs per row: the content starts below the last row.
+        let tab_rows = Self::PTABS.len().div_ceil(3) as f32;
+        let off = (tab_rows - 2.0) * 20.0;
+        d.text(x + 10.0, y + 58.0 + off, &title, 12.0, c(0xd8d8d8), 0);
         let (cx, cw) = (x + 10.0, w - 20.0);
-        let mut yy = y + 72.0;
+        let mut yy = y + 72.0 + off;
         let y = &mut yy;
         match self.prop_tab {
             0 => {
@@ -214,6 +222,7 @@ impl Blender {
                     }
                 }
             }
+            8 => self.modifiers_tab(d, cx, cw, y),
             7 => {
                 if self.p_sec(d, cx, cw, y, "Surface", true) {
                     d.text(cx, *y + 6.0, "Principled BSDF", 10.0, c(0xd0d0d0), 0);
