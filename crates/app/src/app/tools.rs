@@ -174,7 +174,9 @@ impl Blender {
                 .filter(|(i, p)| hit.faces.contains(i) && occ.as_ref().is_none_or(|o| o.face_mostly_visible(&pr, p)))
                 .map(|(i, _)| i)
                 .collect();
-            let faces: BTreeSet<usize> = if subtract {
+            let faces: BTreeSet<usize> = if op == SelOp::Intersect {
+                self.ed.select.faces.intersection(&seen).copied().collect()
+            } else if subtract {
                 self.ed.select.faces.difference(&seen).copied().collect()
             } else if extend {
                 self.ed.select.faces.union(&seen).copied().collect()
@@ -196,7 +198,9 @@ impl Blender {
             };
             let hit = Selection::none(mesh.pos.len()).region_select(&mesh, all, region, SelectMode::Edge, false);
             let hit: BTreeSet<(usize, usize)> = hit.edges.intersection(&seen).copied().collect();
-            let edges: BTreeSet<(usize, usize)> = if subtract {
+            let edges: BTreeSet<(usize, usize)> = if op == SelOp::Intersect {
+                self.ed.select.edges.intersection(&hit).copied().collect()
+            } else if subtract {
                 self.ed.select.edges.difference(&hit).copied().collect()
             } else if extend {
                 self.ed.select.edges.union(&hit).copied().collect()
@@ -208,7 +212,7 @@ impl Blender {
             self.ed.select = next;
             return;
         }
-        let next = if subtract { self.ed.select.region_subtract(&mesh, project, region, self.ed.mode) } else { self.ed.select.region_select(&mesh, project, region, self.ed.mode, extend) };
+        let next = if op == SelOp::Intersect { self.ed.select.region_intersect(&mesh, project, region, self.ed.mode) } else if subtract { self.ed.select.region_subtract(&mesh, project, region, self.ed.mode) } else { self.ed.select.region_select(&mesh, project, region, self.ed.mode, extend) };
         let (v, e, f) = (next.vert_count(), next.edges.len(), next.faces.len());
         self.ed.select = next;
         self.say(&format!("Selected {v} vertices, {e} edges, {f} faces"));

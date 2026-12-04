@@ -279,7 +279,7 @@ impl Blender {
             // Select Box / Circle / Lasso settings, like Blender's tool header: how the result joins the selection, then the circle's radius.
             let y2 = y + 26.0;
             let mut bx = x + 8.0;
-            for (name, op, tip) in [("Set", SelOp::Set, "A new selection replaces the old one"), ("Extend", SelOp::Extend, "Add to the selection (Shift)"), ("Subtract", SelOp::Subtract, "Take out of the selection (Ctrl)")] {
+            for (name, op, tip) in [("Set", SelOp::Set, "A new selection replaces the old one"), ("Extend", SelOp::Extend, "Add to the selection (Shift)"), ("Subtract", SelOp::Subtract, "Take out of the selection (Ctrl)"), ("Intersect", SelOp::Intersect, "Keep only what is in both the old selection and the new shape")] {
                 let r = [bx, y2, name.len() as f32 * 6.2 + 16.0, 16.0];
                 d.tip(r, tip);
                 bx = self.hbtn(d, bx, y2, name, Act::SelOp(op), self.sel_op == op);

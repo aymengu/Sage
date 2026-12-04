@@ -180,6 +180,19 @@ impl Selection {
         }
     }
 
+    /// Keep only what the region also picks in `mode`; everything else leaves the selection.
+    pub fn region_intersect(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, region: &Region, mode: SelectMode) -> Self {
+        let hit = self.region_select(m, project, region, mode, false);
+        match mode {
+            SelectMode::Vertex => {
+                let verts: Vec<bool> = (0..m.pos.len()).map(|v| self.verts.get(v).copied().unwrap_or(false) && hit.verts.get(v).copied().unwrap_or(false)).collect();
+                Self::from_verts(m, verts)
+            }
+            SelectMode::Edge => Self::from_edges(m, &self.edges.intersection(&hit.edges).copied().collect()),
+            SelectMode::Face => Self::from_faces(m, &self.faces.intersection(&hit.faces).copied().collect()),
+        }
+    }
+
     pub fn vert_count(&self) -> usize {
         self.verts.iter().filter(|b| **b).count()
     }
@@ -950,6 +963,21 @@ mod tests {
         let keep = v.region_select(&m, top(&m), &bad, SelectMode::Vertex, true);
         assert_eq!(keep.vert_count(), v.vert_count());
         assert_eq!(v.region_select(&m, top(&m), &bad, SelectMode::Vertex, false).vert_count(), 0);
+    }
+
+    #[test]
+    fn region_intersect_keeps_only_what_both_have() {
+        let m = grid();
+        let all = Selection::from_verts(&m, vec![true; 16]);
+        let c = Region::Circle { c: [1.0, 1.0], r: 0.6 };
+        let one = all.region_intersect(&m, top(&m), &c, SelectMode::Vertex);
+        assert_eq!(one.vert_count(), 1);
+        assert!(one.verts[5]);
+        // what was not selected before cannot come in
+        let none = Selection::none(16).region_intersect(&m, top(&m), &c, SelectMode::Vertex);
+        assert_eq!(none.vert_count(), 0);
+        let f = Selection::from_faces(&m, &[0usize, 8].into_iter().collect()).region_intersect(&m, top(&m), &Region::Circle { c: [0.5, 0.5], r: 0.2 }, SelectMode::Face);
+        assert_eq!(f.faces.iter().copied().collect::<Vec<_>>(), vec![0]);
     }
 
     #[test]
