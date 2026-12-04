@@ -1,0 +1,5 @@
+#166 depth fill: row-invariant terms hoisted + per-row slices in DepthBuffer::triangle (bit-identical, raster tests green).
+1 core / 3 GB, 3 interleaved rounds, viewport_bench --sizes 100k,1m --reps 9 (columns: occlude ms)
+100k  old 19.64 / 19.68 / 19.65   new 19.72 / 19.62 / 19.72
+1m    old 67.87 / 69.80 / 70.17   new 68.83 / 70.03 / 69.07
+orbit frame 100k old 52.7-53.0, new 53.0-53.5; 1m old 123-128, new 122-125 (noise). Reverted.
