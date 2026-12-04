@@ -159,7 +159,9 @@ fn occlude(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], w: f32, h: f32) -> Depth
             }
         })
         .collect();
+    let tf = std::env::var("SUB").is_ok().then(Instant::now);
     forge_geometry::raster::fill_projected(&mut buf, &sv, faces);
+    if let Some(t) = tf { eprintln!("  occlude: fill_projected {:.1}ms", t.elapsed().as_secs_f64() * 1e3); }
     buf
 }
 
@@ -216,13 +218,17 @@ fn canvas_pass(w: u32, h: u32) -> u8 {
         s = s.wrapping_mul(1664525).wrapping_add(1013904223);
         (s >> 8) as f32 / (1u32 << 24) as f32
     };
+    let tl = Instant::now();
     for _ in 0..60_000 {
         let (x, y) = (rnd() * w as f32, rnd() * h as f32);
         c.line([x, y], [x + rnd() * 12.0 - 6.0, y + rnd() * 12.0 - 6.0], 1.0, [255, 160, 40]);
     }
+    let lines_ms = tl.elapsed().as_secs_f64() * 1e3;
+    let td = Instant::now();
     for _ in 0..60_000 {
         c.disc([rnd() * w as f32, rnd() * h as f32], 2.5, [255, 255, 255]);
     }
+    if std::env::var("SUB").is_ok() { eprintln!("  canvas: 60k lines {lines_ms:.1}ms, 60k discs {:.1}ms", td.elapsed().as_secs_f64() * 1e3); }
     c.px[c.px.len() / 2]
 }
 
