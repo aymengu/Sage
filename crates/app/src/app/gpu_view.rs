@@ -632,9 +632,7 @@ impl Blender {
             // Polygons (quads): what was drawn this frame, and what the surface holds at its deepest level.
             self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(f.stats.lmax as i32)));
             let mut pixels = f.rgba;
-            for px in pixels.chunks_exact_mut(4) {
-                px.swap(0, 2);
-            }
+            forge_geometry::fast::swap_rb(&mut pixels);
             let Some(buf) = RgbaImage::from_raw(w, h, pixels) else { return };
             let img = Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(buf)]));
             let ms = t0.elapsed().as_secs_f32() * 1e3;
@@ -712,9 +710,7 @@ impl Blender {
         drop(span_draw);
         let _span_img = super::bench::span("gpu_image");
         // gpui wants premultiplied BGRA; the renderer outputs premultiplied RGBA.
-        for px in pixels.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
+        forge_geometry::fast::swap_rb(&mut pixels);
         let Some(buf) = RgbaImage::from_raw(w, h, pixels) else { return };
         let img = Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(buf)]));
         let ms = t0.elapsed().as_secs_f32() * 1e3;

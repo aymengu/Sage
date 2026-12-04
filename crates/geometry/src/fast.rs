@@ -555,3 +555,64 @@ mod tests {
         assert!(silhouette_edges(&faces, &[true, true], 3).is_empty());
     }
 }
+
+/// Swaps the red and blue byte of every 4-byte pixel in place (RGBA <-> BGRA). The GPU solid is read back as
+/// premultiplied RGBA and gpui wants BGRA, so this runs over the whole viewport image on every redrawn frame
+/// (about 4.6 M pixels at 2880 x 1620). One 32-bit operation per pixel instead of two byte moves, and the
+/// buffer is split over up to 8 threads once it is large. The result is byte-for-byte the same as
+/// `px.swap(0, 2)` for each pixel; a trailing partial pixel (not a multiple of 4 bytes) is left alone.
+pub fn swap_rb(pixels: &mut [u8]) {
+    fn run(p: &mut [u8]) {
+        for px in p.chunks_exact_mut(4) {
+            let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+            let r = (v & 0xFF00_FF00) | ((v >> 16) & 0xFF) | ((v & 0xFF) << 16);
+            px.copy_from_slice(&r.to_le_bytes());
+        }
+    }
+    const PARALLEL_BYTES: usize = 1 << 20;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    if pixels.len() < PARALLEL_BYTES || threads < 2 {
+        run(pixels);
+        return;
+    }
+    // Chunks are a whole number of pixels, so no pixel is split between two threads.
+    let chunk = pixels.len().div_ceil(threads).next_multiple_of(4);
+    std::thread::scope(|s| {
+        for part in pixels.chunks_mut(chunk) {
+            s.spawn(move || run(part));
+        }
+    });
+}
+
+#[cfg(test)]
+mod swap_rb_tests {
+    use super::swap_rb;
+
+    fn plain(p: &mut [u8]) {
+        for px in p.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+    }
+
+    #[test]
+    fn swap_rb_matches_the_byte_swap_small_and_large() {
+        // Small (single thread), exactly at the threshold, and large (threaded); one with a stray tail.
+        for len in [0usize, 4, 40, 1000, (1 << 20) - 4, 1 << 20, (1 << 20) + 12, 3_000_003] {
+            let src: Vec<u8> = (0..len).map(|i| (i as u32).wrapping_mul(2_654_435_761) as u8).collect();
+            let (mut a, mut b) = (src.clone(), src);
+            plain(&mut a);
+            swap_rb(&mut b);
+            assert_eq!(a, b, "len {len}");
+        }
+    }
+
+    #[test]
+    fn swap_rb_twice_is_the_identity() {
+        let src: Vec<u8> = (0..(2 << 20)).map(|i| (i % 251) as u8).collect();
+        let mut p = src.clone();
+        swap_rb(&mut p);
+        assert_ne!(p, src);
+        swap_rb(&mut p);
+        assert_eq!(p, src);
+    }
+}
