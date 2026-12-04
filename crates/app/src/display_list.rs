@@ -5,6 +5,9 @@ pub(crate) enum Prim {
     Rect { r: R4, rad: f32, col: Hsla, bw: f32, bc: Hsla },
     Poly { p: Vec<[f32; 2]>, col: Hsla },
     Lines { s: Vec<[f32; 4]>, w: f32, col: Hsla },
+    /// Many round dots of one size and colour, painted as rounded quads (one cheap quad each, no path to
+    /// tessellate): the points of a dense mesh.
+    Dots { p: Vec<[f32; 2]>, r: f32, col: Hsla },
     /// A premultiplied-BGRA image (the GPU-rendered solid) covering `r`.
     Img { r: R4, img: std::sync::Arc<gpui::RenderImage> },
 }
@@ -84,6 +87,16 @@ impl Dl {
             .collect();
         if !s.is_empty() {
             self.cur().prims.push(Prim::Lines { s, w, col });
+        }
+    }
+    pub(crate) fn dots(&mut self, pts: &[[f32; 2]], r: f32, col: Hsla) {
+        let p: Vec<[f32; 2]> = pts
+            .iter()
+            .copied()
+            .filter(|q| q[0].is_finite() && q[1].is_finite() && self.clip.is_none_or(|cr| inr(cr, *q)))
+            .collect();
+        if !p.is_empty() {
+            self.cur().prims.push(Prim::Dots { p, r, col });
         }
     }
     pub(crate) fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, col: Hsla) {
@@ -200,6 +213,14 @@ pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, ui: f32, window: &mu
             Prim::Img { r, img } => {
                 let b = Bounds::new(pt(r[0], r[1]), size(px(r[2] * ui), px(r[3] * ui)));
                 let _ = window.paint_image(b, Corners::all(px(0.0)), img.clone(), 0, false);
+            }
+            Prim::Dots { p, r, col } => {
+                for q in p {
+                    let b = Bounds::new(pt(q[0] - r, q[1] - r), size(px(r * 2.0 * ui), px(r * 2.0 * ui)));
+                    let mut quad = fill(b, *col);
+                    quad.corner_radii = Corners::all(px(*r * ui));
+                    window.paint_quad(quad);
+                }
             }
             Prim::Lines { s, w, col } => {
                 let mut pb = PathBuilder::stroke(px(*w * ui));

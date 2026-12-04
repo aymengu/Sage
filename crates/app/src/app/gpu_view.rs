@@ -690,7 +690,7 @@ impl Blender {
     pub(crate) fn polygon_stats(&self) -> String {
         let cage = if self.visible(self.mesh_slot) { self.ed.mesh.faces.len() } else { 0 };
         let imported = self.gpu.imported.as_ref().map(|i| i.mesh.face_count()).unwrap_or(0);
-        let rest: usize = self.others().into_iter().filter_map(|i| self.world_mesh(i)).map(|m| m.faces.len()).sum();
+        let rest: usize = self.others().into_iter().map(|i| self.world_face_count(i)).sum();
         let mut t = format!("Polygons  {}", short_count((cage + imported + rest) as f64));
         if self.gpu.patch_on {
             if let Some((drawn, full)) = self.gpu.patch_polys {

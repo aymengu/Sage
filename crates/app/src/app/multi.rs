@@ -111,6 +111,13 @@ impl Blender {
         (0..self.nslots()).filter(|i| *i != self.mesh_slot && self.is_mesh(*i) && self.visible(*i)).collect()
     }
 
+    /// How many faces mesh slot `i` has in the document, without copying the mesh (the stats line asks every frame).
+    pub(crate) fn world_face_count(&self, i: usize) -> usize {
+        let doc = self.proj.doc();
+        let Some(ObjectKind::Mesh(mid)) = doc.object(self.objs[i]).map(|o| &o.kind) else { return 0 };
+        doc.mesh(*mid).map(|m| m.face_count()).unwrap_or(0)
+    }
+
     /// Mesh slot `i` from the document (NOT the working copy), points in world space.
     pub(crate) fn world_mesh(&self, i: usize) -> Option<WorldMesh> {
         let doc = self.proj.doc();

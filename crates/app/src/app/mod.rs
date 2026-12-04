@@ -15,6 +15,7 @@ mod gpu_view;
 mod modeling;
 mod clipboard;
 mod occlude;
+mod overlay_cache;
 mod multi;
 mod outliner;
 mod regionsel;
@@ -202,6 +203,8 @@ pub(crate) struct Blender {
     drag: Option<Drag>,
     gz_axis: Option<V3>,
     gpu: gpu_view::GpuView,
+    /// Cached CPU work of the edit overlay and the outline (`overlay_cache.rs`).
+    ovc: overlay_cache::OverlayCache,
 }
 
 impl Blender {
@@ -275,6 +278,7 @@ impl Blender {
             drag: None,
             gz_axis: None,
             gpu: gpu_view::GpuView::new(),
+            ovc: Default::default(),
         }
     }
 

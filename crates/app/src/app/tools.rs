@@ -45,8 +45,7 @@ impl Blender {
 
     // ── edit mode ──
     pub(crate) fn edit_topo(&self, pr: &Proj) -> (Vec<bool>, Vec<(usize, usize)>) {
-        let occ = self.occluder(pr);
-        self.edit_topo_with(pr, occ.as_ref())
+        self.edit_overlay(pr).topo(self, pr).clone()
     }
 
     /// The vertices and edges of the faces that face the camera. With an occluder (solid view) anything
@@ -56,7 +55,7 @@ impl Blender {
         let mut vis = vec![false; self.ed.mesh.pos.len()];
         let wn = self.world_normals(&verts);
         let see = |p: V3| occ.is_none_or(|o| o.point_visible(pr, p));
-        let mut seen = HashSet::new();
+        let mut seen: forge_geometry::fast::FastSet<(usize, usize)> = Default::default();
         let mut edges = vec![];
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {
             let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
@@ -244,7 +243,8 @@ impl Blender {
             // Faces are judged by their middle and by whether most of the face can be seen, not by all their
             // corners being visible (a corner on a silhouette or a wall edge often fails the depth test, which
             // made the box pick only a few faces).
-            let occ = self.occluder(&pr);
+            let ov = self.edit_overlay(&pr);
+            let occ = &ov.occ;
             let all = |v: usize| -> Option<[f32; 2]> {
                 let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
                 pr.ok(q).then(|| pr.s(q))

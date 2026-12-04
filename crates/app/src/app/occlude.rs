@@ -5,7 +5,7 @@
 //! overlay element is tested against it. Cost is one pass over the faces per frame, fine for a cage.
 
 use crate::prelude::*;
-use forge_geometry::raster::{visible_runs, DepthBuffer};
+use forge_geometry::raster::{for_visible_runs, DepthBuffer};
 use forge_geometry::{polygon2d, EditMesh};
 
 /// How far in front of / behind the stored depth still counts as "on the face" (relative to the depth).
@@ -19,12 +19,13 @@ fn nearness(pr: &Proj, z: f32) -> f32 {
     if pr.ortho { -z } else { 1.0 / z }
 }
 
-/// The view-space polygon cut at the near plane (a perspective view only).
-fn clip_near(pr: &Proj, qs: &[V3]) -> Vec<V3> {
+/// The view-space polygon cut at the near plane (a perspective view only), written into `out`.
+fn clip_near_into(pr: &Proj, qs: &[V3], out: &mut Vec<V3>) {
+    out.clear();
     if pr.ortho {
-        return qs.to_vec();
+        out.extend_from_slice(qs);
+        return;
     }
-    let mut out = vec![];
     for i in 0..qs.len() {
         let (a, b) = (qs[i], qs[(i + 1) % qs.len()]);
         let (ia, ib) = (pr.ok(a), pr.ok(b));
@@ -36,7 +37,6 @@ fn clip_near(pr: &Proj, qs: &[V3]) -> Vec<V3> {
             out.push([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, NR]);
         }
     }
-    out
 }
 
 impl Occluder {
@@ -56,10 +56,17 @@ impl Occluder {
 
     /// The parts of the edge `a`-`b` that are not hidden, as screen segments `[x0, y0, x1, y1]`.
     pub(crate) fn segments(&self, pr: &Proj, a: V3, b: V3) -> Vec<[f32; 4]> {
+        let mut out = vec![];
+        self.segments_into(pr, a, b, &mut out);
+        out
+    }
+
+    /// [`Self::segments`], appended to `out` (no allocation for an edge up to 128 samples long).
+    pub(crate) fn segments_into(&self, pr: &Proj, a: V3, b: V3, out: &mut Vec<[f32; 4]>) {
         let (mut qa, mut qb) = (pr.q(a), pr.q(b));
         if !pr.ortho {
             if qa[2] < NR && qb[2] < NR {
-                return vec![];
+                return;
             }
             let cut = |p: V3, o: V3| {
                 let k = (NR - p[2]) / (o[2] - p[2]);
@@ -75,7 +82,7 @@ impl Occluder {
         let (na, nb) = (nearness(pr, qa[2]), nearness(pr, qb[2]));
         let len = (sb[0] - sa[0]).hypot(sb[1] - sa[1]);
         if !len.is_finite() {
-            return vec![];
+            return;
         }
         // Nearness is linear along a projected line, so sample it linearly in screen space.
         let steps = ((len / 2.0).ceil() as usize).clamp(1, 600);
@@ -83,25 +90,31 @@ impl Occluder {
             let t = i as f32 / steps as f32;
             ([sa[0] + (sb[0] - sa[0]) * t, sa[1] + (sb[1] - sa[1]) * t], na + (nb - na) * t)
         };
-        let vis: Vec<bool> = (0..=steps)
-            .map(|i| {
-                let (s, n) = at(i);
-                self.buf.visible(s[0], s[1], n, Self::bias(n))
-            })
-            .collect();
+        let sample = |i: usize| {
+            let (s, n) = at(i);
+            self.buf.visible(s[0], s[1], n, Self::bias(n))
+        };
         // Depth noise must not chop an edge into dashes or leave specks: single gaps are bridged, lone
         // visible samples dropped. Each run is stretched half a step so it reaches its neighbour / vertex.
         let half = 0.5 / steps as f32;
-        visible_runs(&vis)
-            .into_iter()
-            .map(|(i, j)| {
-                let t0 = (i as f32 / steps as f32 - half).max(0.0);
-                let t1 = (j as f32 / steps as f32 + half).min(1.0);
-                let pt = |t: f32| [sa[0] + (sb[0] - sa[0]) * t, sa[1] + (sb[1] - sa[1]) * t];
-                let (p, q) = (pt(t0), pt(t1));
-                [p[0], p[1], q[0], q[1]]
-            })
-            .collect()
+        let mut emit = |i: usize, j: usize| {
+            let t0 = (i as f32 / steps as f32 - half).max(0.0);
+            let t1 = (j as f32 / steps as f32 + half).min(1.0);
+            let pt = |t: f32| [sa[0] + (sb[0] - sa[0]) * t, sa[1] + (sb[1] - sa[1]) * t];
+            let (p, q) = (pt(t0), pt(t1));
+            out.push([p[0], p[1], q[0], q[1]]);
+        };
+        const STACK: usize = 128;
+        if steps < STACK {
+            let mut vis = [false; STACK];
+            for (i, v) in vis.iter_mut().enumerate().take(steps + 1) {
+                *v = sample(i);
+            }
+            for_visible_runs(&vis[..=steps], &mut emit);
+        } else {
+            let vis: Vec<bool> = (0..=steps).map(sample).collect();
+            for_visible_runs(&vis, &mut emit);
+        }
     }
 
     /// True when most of a face can be seen: its middle and its corners pulled a little toward the middle.
@@ -120,16 +133,31 @@ impl Occluder {
 
 /// Draw `faces` (indices into the world-space `verts`) into the depth buffer.
 fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize>]) {
+    // Scratch space reused for every face: a 100 000 face mesh used to allocate four vectors per face per frame.
+    let mut qs: Vec<V3> = Vec::with_capacity(8);
+    let mut cut: Vec<V3> = Vec::with_capacity(8);
+    let mut pts: Vec<[f32; 2]> = Vec::with_capacity(8);
+    let mut ns: Vec<f32> = Vec::with_capacity(8);
     for f in faces {
         if f.len() < 3 || f.iter().any(|k| *k >= verts.len()) {
             continue;
         }
-        let qs = clip_near(pr, &f.iter().map(|k| pr.q(verts[*k])).collect::<Vec<_>>());
-        if qs.len() < 3 {
+        qs.clear();
+        qs.extend(f.iter().map(|k| pr.q(verts[*k])));
+        // Nothing behind the camera (the usual case): no clipping, no copy.
+        let poly: &[V3] = if pr.ortho || qs.iter().all(|q| pr.ok(*q)) {
+            &qs
+        } else {
+            clip_near_into(pr, &qs, &mut cut);
+            &cut
+        };
+        if poly.len() < 3 {
             continue;
         }
-        let pts: Vec<[f32; 2]> = qs.iter().map(|q| pr.s(*q)).collect();
-        let ns: Vec<f32> = qs.iter().map(|q| nearness(pr, q[2])).collect();
+        pts.clear();
+        pts.extend(poly.iter().map(|q| pr.s(*q)));
+        ns.clear();
+        ns.extend(poly.iter().map(|q| nearness(pr, q[2])));
         let corner = |i: usize| [pts[i][0], pts[i][1], ns[i]];
         if pts.len() == 3 || polygon2d::is_convex(&pts) {
             for i in 1..pts.len() - 1 {
@@ -148,29 +176,22 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
 /// `verts` are world points. With an occluder, only the parts not behind a face are kept.
 pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], occ: Option<&Occluder>) -> Vec<[f32; 4]> {
     let normals = forge_geometry::normals::outward_face_normals(verts, faces);
-    // edge -> (touches a front face, touches a back face, faces on it)
-    let mut edges: BTreeMap<(usize, usize), (bool, bool, u32)> = BTreeMap::new();
-    for (k, f) in faces.iter().enumerate() {
-        if f.len() < 3 || f.iter().any(|v| *v >= verts.len()) {
-            continue;
-        }
-        let cen = mul(f.iter().fold([0.0_f32; 3], |a, q| add(a, verts[*q])), 1.0 / f.len() as f32);
-        let front = if pr.ortho { dot(normals[k], pr.b.ph) > 0.0 } else { dot(normals[k], sub(pr.e, cen)) > 0.0 };
-        for j in 0..f.len() {
-            let (a, b) = (f[j], f[(j + 1) % f.len()]);
-            let e = edges.entry((a.min(b), a.max(b))).or_insert((false, false, 0));
-            e.0 |= front;
-            e.1 |= !front;
-            e.2 += 1;
-        }
-    }
-    let mut out = vec![];
-    for ((a, b), (front, back, n)) in edges {
-        if (front && back) || (n == 1 && front) {
-            match occ {
-                Some(o) => out.extend(o.segments(pr, verts[a], verts[b])),
-                None => out.extend(pr.line(verts[a], verts[b])),
+    let front: Vec<bool> = faces
+        .iter()
+        .enumerate()
+        .map(|(k, f)| {
+            if f.len() < 3 || f.iter().any(|v| *v >= verts.len()) {
+                return false;
             }
+            let cen = mul(f.iter().fold([0.0_f32; 3], |a, q| add(a, verts[*q])), 1.0 / f.len() as f32);
+            if pr.ortho { dot(normals[k], pr.b.ph) > 0.0 } else { dot(normals[k], sub(pr.e, cen)) > 0.0 }
+        })
+        .collect();
+    let mut out = vec![];
+    for (a, b) in forge_geometry::fast::silhouette_edges(faces, &front, verts.len()) {
+        match occ {
+            Some(o) => o.segments_into(pr, verts[a], verts[b], &mut out),
+            None => out.extend(pr.line(verts[a], verts[b])),
         }
     }
     out
@@ -210,10 +231,5 @@ impl Blender {
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
         fill_faces(&mut buf, pr, &verts, &mesh.faces);
         Some(Occluder { buf })
-    }
-
-    /// The occluder for the edit mesh being shown.
-    pub(crate) fn occluder(&self, pr: &Proj) -> Option<Occluder> {
-        self.occluder_of(pr, &self.ed.mesh)
     }
 }
