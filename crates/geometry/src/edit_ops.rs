@@ -613,6 +613,16 @@ impl EditMesh {
     /// negative one toward `a` (so one cut at slide `2p - 1` sits at `p` of the way from `a` to `b`).
     /// Every other edge of the ring follows the same direction through the quads. Returns the new vertices.
     pub fn loop_cut_ring(&mut self, a: usize, b: usize, cuts: usize, slide: f32) -> Result<Vec<usize>, String> {
+        self.loop_cut_ring_opts(a, b, cuts, slide, false, false)
+    }
+
+    /// `loop_cut_ring` with Blender's Even and Flipped. Off, every ring edge is cut at the same FRACTION of its
+    /// length (loops follow the proportions of each quad). With `even`, the loops sit the same DISTANCE from
+    /// the reference edge's `a` side on every ring edge (as measured on `a`-`b`), so a loop cut across quads of
+    /// different widths keeps a constant offset; `flipped` measures that distance from the `b` side instead.
+    /// An edge too short for the distance (the loop would leave it, or two loops would meet) falls back to the
+    /// proportional place, so nothing ever crosses. Without `even`, `flipped` changes nothing.
+    pub fn loop_cut_ring_opts(&mut self, a: usize, b: usize, cuts: usize, slide: f32, even: bool, flipped: bool) -> Result<Vec<usize>, String> {
         if !self.faces.iter().any(|f| (0..f.len()).any(|k| key(f[k], f[(k + 1) % f.len()]) == key(a, b))) {
             return Err("Loop cut: not an edge of the mesh".into());
         }
@@ -624,14 +634,30 @@ impl EditMesh {
                 if s >= 0.0 { t + s * (1.0 - t) } else { t + s * t }
             })
             .collect();
-        let mut new = self.cut_ring_ts(a, b, &ts)?;
+        let pos = self.pos.clone();
+        let reference = len(sub(pos[b], pos[a]));
+        let mut new = self.cut_ring_with(a, b, ts.len(), &|from, to| {
+            let l = len(sub(pos[to], pos[from]));
+            if !even || l < 1e-9 || reference < 1e-9 {
+                return ts.clone();
+            }
+            let even_ts: Vec<f32> = ts.iter().map(|t| if flipped { 1.0 - ((1.0 - t) * reference / l) } else { t * reference / l }).collect();
+            let inside = even_ts.iter().all(|t| *t > 0.01 && *t < 0.99);
+            let apart = even_ts.windows(2).all(|w| w[1] - w[0] > 1e-3);
+            if inside && apart { even_ts } else { ts.clone() }
+        })?;
         new.sort_unstable();
         new.dedup();
         Ok(new)
     }
 
     fn cut_ring_ts(&mut self, a: usize, b: usize, ts: &[f32]) -> Result<Vec<usize>, String> {
-        let cuts = ts.len();
+        self.cut_ring_with(a, b, ts.len(), &|_, _| ts.to_vec())
+    }
+
+    /// The ring cut: `ts_for(from, to)` gives the `cuts` places (0..1, increasing, measured from `from`) of the
+    /// new points on the ring edge walked from -> to.
+    fn cut_ring_with(&mut self, a: usize, b: usize, cuts: usize, ts_for: &dyn Fn(usize, usize) -> Vec<f32>) -> Result<Vec<usize>, String> {
         let ef = self.edge_faces();
         // Ring edges with the direction they are walked in; a quad passes the direction on to its
         // opposite edge (corner 0 pairs with corner 3, corner 1 with corner 2).
@@ -660,7 +686,7 @@ impl EditMesh {
         let mut created = vec![];
         for (k, (from, to)) in ring_edges {
             let mut chain = vec![from];
-            for t in ts.iter().copied() {
+            for t in ts_for(from, to) {
                 out.pos.push(lerp(self.pos[from], self.pos[to], t));
                 let id = out.pos.len() - 1;
                 chain.push(id);
@@ -2075,6 +2101,50 @@ mod tests {
         let loose = (0..4).map(|i| key(i, (i + 1) % 4)).chain((0..4).map(|i| key(4 + i, 4 + (i + 1) % 4))).collect();
         let mut m = EditMesh { pos, faces: vec![], creases: BTreeMap::new(), loose };
         assert!(m.make_round(&flags(8, &[0, 1, 2, 3, 4, 5, 6, 7])).is_err());
+    }
+
+    /// One trapezoid: bottom edge 0-1 is 1 long, top edge 3-2 is 5 long.
+    fn trapezoid() -> EditMesh {
+        EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [3., 1., 0.], [-2., 1., 0.]], vec![vec![0, 1, 2, 3]])
+    }
+
+    fn new_xs(m: &EditMesh, new: &[usize], y: f32) -> Vec<f32> {
+        new.iter().map(|v| m.pos[*v]).filter(|p| (p[1] - y).abs() < 1e-5).map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn loop_cut_even_keeps_a_constant_distance_from_the_reference_side_and_flipped_swaps_sides() {
+        // Proportional (default): the middle of both edges.
+        let mut m = trapezoid();
+        let new = m.loop_cut_ring(0, 1, 1, 0.0).unwrap();
+        assert!((new_xs(&m, &new, 1.0)[0] - 0.5).abs() < 1e-4);
+        // Even: half a unit (the reference edge's middle) from the a side on the long edge too: x = -2 + 0.5.
+        let mut m = trapezoid();
+        let new = m.loop_cut_ring_opts(0, 1, 1, 0.0, true, false).unwrap();
+        assert!((new_xs(&m, &new, 0.0)[0] - 0.5).abs() < 1e-4);
+        assert!((new_xs(&m, &new, 1.0)[0] - -1.5).abs() < 1e-4, "{:?}", new_xs(&m, &new, 1.0));
+        // Flipped: measured from the b side instead: 3 - 0.5.
+        let mut m = trapezoid();
+        let new = m.loop_cut_ring_opts(0, 1, 1, 0.0, true, true).unwrap();
+        assert!((new_xs(&m, &new, 1.0)[0] - 2.5).abs() < 1e-4);
+        // Flipped without Even changes nothing.
+        let (mut p, mut q) = (trapezoid(), trapezoid());
+        p.loop_cut_ring_opts(0, 1, 2, 0.3, false, true).unwrap();
+        q.loop_cut_ring_opts(0, 1, 2, 0.3, false, false).unwrap();
+        assert_eq!(p, q);
+    }
+
+    #[test]
+    fn loop_cut_even_falls_back_to_the_proportional_place_where_the_distance_does_not_fit() {
+        // Reference edge is the long one (2.5 units in): the 1-unit edge cannot hold that, so it is cut in the middle.
+        let mut m = trapezoid();
+        let new = m.loop_cut_ring_opts(3, 2, 1, 0.0, true, false).unwrap();
+        assert!((new_xs(&m, &new, 0.0)[0] - 0.5).abs() < 1e-4);
+        assert!((new_xs(&m, &new, 1.0)[0] - 0.5).abs() < 1e-4);
+        // Several cuts stay in order and the mesh stays sound.
+        let mut c = cube();
+        c.loop_cut_ring_opts(0, 1, 3, 0.4, true, true).unwrap();
+        assert_sound(&c, "even loop cut");
     }
 
     #[test]

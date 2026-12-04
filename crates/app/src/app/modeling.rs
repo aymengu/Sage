@@ -34,6 +34,9 @@ pub(crate) struct EditPre {
     pub(crate) edge: Option<(usize, usize)>,
     /// Loop cut phase: 0 hovering (the edge follows the mouse), 1 sliding, 2 finished centred.
     pub(crate) phase: u8,
+    /// Loop cut: Even (E) and Flipped (F): the loops sit the same distance from one side of the edge on every quad of the ring.
+    pub(crate) even: bool,
+    pub(crate) flip: bool,
     /// Edge / vertex slide: the slide line of the vertex nearest the mouse (drawn yellow, with a white dot).
     pub(crate) guide: Option<SlideGuide>,
     /// Edge / vertex slide: what the mouse was reading last time (the vertex, or the vertex and the far end
@@ -314,7 +317,7 @@ impl Blender {
             scl: self.cube_scl(),
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
-            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, guide: None, sticky: None })),
+            pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, even: false, flip: false, guide: None, sticky: None })),
             back: None,
             label: "",
         });
@@ -398,14 +401,17 @@ impl Blender {
                         }
                     }
                 }
-                let cuts = if pre.n == 1 { "1 cut".to_string() } else { format!("{} cuts", pre.n) };
+                let mut cuts = if pre.n == 1 { "1 cut".to_string() } else { format!("{} cuts", pre.n) };
+                if pre.even {
+                    cuts.push_str(if pre.flip { ", even, flipped" } else { ", even" });
+                }
                 let st = match (pre.phase, hover) {
                     (_, None) => "Loop Cut    point at a face    (right-click / Esc: cancel)".to_string(),
-                    (0, _) => format!("Loop Cut    {cuts}    (wheel / Up / Down: number of cuts, click: slide, right-click: cancel)"),
-                    _ => format!("Loop Cut    {cuts}    Slide {:+.0}%    (click: confirm, right-click / Esc: keep centred)", slide * 100.0),
+                    (0, _) => format!("Loop Cut    {cuts}    (wheel / Up / Down: cuts, E: even, F: flip, click: slide, right-click: cancel)"),
+                    _ => format!("Loop Cut    {cuts}    Slide {:+.0}%    (E: even, F: flip, click: confirm, right-click / Esc: keep centred)", slide * 100.0),
                 };
                 match hover {
-                    Some((a, b)) => (work.loop_cut_ring(a, b, pre.n, slide), st),
+                    Some((a, b)) => (work.loop_cut_ring_opts(a, b, pre.n, slide, pre.even, pre.flip), st),
                     None => (Err(String::new()), st),
                 }
             }
