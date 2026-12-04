@@ -458,12 +458,9 @@ impl Blender {
                 "z" if !rep => {
                     if m.shift { self.redo_step() } else { self.undo_step() }
                 }
-                "s" if !rep => self.save_scene(),
-                "o" if !rep => self.open_scene(),
-                "n" if !rep => {
-                    self.reset_scene();
-                    self.say("Scene reset");
-                }
+                "s" if !rep => self.save_cmd(m.shift, cx),
+                "o" if !rep => self.open_cmd(cx),
+                "n" if !rep => self.new_cmd(),
                 "b" if !rep && over_vp && self.edit => self.edit_op_start('b'),
                 "r" if !rep && m.shift && over_vp && self.edit => self.replace_copies_selected(),
                 "r" if !rep && over_vp && self.edit => self.edit_op_start('l'),

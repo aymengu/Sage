@@ -89,12 +89,10 @@ impl Blender {
 
     pub(crate) fn exec(&mut self, cmd: Cmd, cx: &mut App) {
         match cmd {
-            Cmd::New => {
-                self.reset_scene();
-                self.say("Scene reset");
-            }
-            Cmd::Save => self.save_scene(),
-            Cmd::Open => self.open_scene(),
+            Cmd::New => self.new_cmd(),
+            Cmd::Save => self.save_cmd(false, cx),
+            Cmd::SaveAs => self.save_cmd(true, cx),
+            Cmd::Open => self.open_cmd(cx),
             Cmd::Quit => cx.quit(),
             Cmd::UiUp => self.ui_step(1),
             Cmd::UiDown => self.ui_step(-1),
