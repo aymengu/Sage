@@ -342,7 +342,7 @@ impl Blender {
         o += &format!("build: {}\n", if cfg!(debug_assertions) { "DEBUG (numbers mean little)" } else { "release" });
         o += &format!("os: {} {}, cpu threads: {}\n", std::env::consts::OS, std::env::consts::ARCH, std::thread::available_parallelism().map_or(0, |n| n.get()));
         o += &format!("gpu: {}\n", self.gpu.renderer.as_ref().map_or("none (no GPU renderer)".to_string(), |r| r.adapter_info().to_string()));
-        o += &format!("viewport image: {}x{} px, render scale {:.2}, ui scale {:.2}\n", self.gpu.size.0, self.gpu.size.1, self.gpu.scale, self.ui);
+        o += &format!("viewport image: {}x{} px, render scale {:.2} (adaptive x{:.2} when the run ended), ui scale {:.2}\n", self.gpu.size.0, self.gpu.size.1, self.gpu.scale, self.gpu.adapt, self.ui);
         o += &format!("objects: {}, heavy 5M: {}\n", self.objs.len(), self.live.heavy);
         o += "columns: polygons | fps | ms avg | median | p95 | max | 1% low fps | gpu ms | cpu ms (render() call) | ms - cpu (paint + present) | frames | rss MiB\n";
         o += "frame = interval between two render() calls; gpu = solid render + read-back + swap; stage lines are avg ms per frame\n";
