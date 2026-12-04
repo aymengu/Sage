@@ -593,7 +593,9 @@ impl Blender {
             )
             .with_focus_dist(view.dist);
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            let params = PatchParams { occlusion: !rebuild && !landed, lmax: mr.unwrap_or(5), auto_lmax: mr.is_none(), target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
+            // SDiv n of the cage: the tiles make up what the (possibly pre-refined) GPU cage lacks, so SDiv means the same thing for every cage.
+            let lmax = mr.map(|n| sage_patch::multires::lmax_for(&self.ed.mesh.faces, cage_gpu.patch_count() as usize, n));
+            let params = PatchParams { occlusion: !rebuild && !landed, lmax: lmax.unwrap_or(5), auto_lmax: mr.is_none(), target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
             let patch_count = cage_gpu.patch_count() as f64;
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             // The budget controller moves the LOD scale between frames; a still camera would
