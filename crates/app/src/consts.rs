@@ -20,8 +20,11 @@ pub(crate) const BRUSHES: [&str; 4] = ["Draw", "Clay Strips", "Grab", "Smooth"];
 /// Move / Rotate / Scale / Transform used to be here too, but they only selected; G / R / S do the work.
 pub(crate) const TOOLS: [(usize, &str); 5] = [(0, "Select"), (1, "3D Cursor"), (6, "Annotate"), (7, "Measure"), (8, "Add Cube")];
 /// The select tools that share ONE toolbar button (press and hold it, or click its corner mark, to pick one):
-/// (tool id, name). 0 is the plain click select; 9 / 10 / 11 are Select Box / Circle / Lasso.
-pub(crate) const SEL_TOOLS: [(usize, &str); 4] = [(0, "Select"), (9, "Select Box"), (10, "Select Circle"), (11, "Select Lasso")];
+/// (tool id, name): 9 / 10 / 11 are Select Box / Circle / Lasso. Select Box is the default tool, and a plain click
+/// with it selects like the old plain Select did (there is no separate Select tool any more).
+pub(crate) const SEL_TOOLS: [(usize, &str); 3] = [(9, "Select Box"), (10, "Select Circle"), (11, "Select Lasso")];
+/// The tool (and toolbar button choice) the app starts with.
+pub(crate) const DEFAULT_SEL_TOOL: usize = 9;
 pub(crate) fn is_sel_tool(t: usize) -> bool {
     SEL_TOOLS.iter().any(|s| s.0 == t)
 }

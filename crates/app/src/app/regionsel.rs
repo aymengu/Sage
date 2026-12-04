@@ -30,7 +30,7 @@ impl Blender {
     }
 
     /// How the result of a drag joins the selection: Ctrl takes out, Shift adds, otherwise the mode the tool is
-    /// set to (the plain Select tool always replaces).
+    /// set to.
     pub(crate) fn region_op(&self, shift: bool, ctrl: bool) -> SelOp {
         if ctrl {
             SelOp::Subtract
@@ -263,7 +263,7 @@ impl Blender {
         self.set_objects(active, all);
     }
 
-    /// Use select tool `id` (0 Select, 9 Box, 10 Circle, 11 Lasso) and make it the one the toolbar button shows.
+    /// Use select tool `id` (9 Box, 10 Circle, 11 Lasso) and make it the one the toolbar button shows.
     pub(crate) fn pick_sel_tool(&mut self, id: usize) {
         if let Some((_, name)) = SEL_TOOLS.iter().find(|t| t.0 == id) {
             self.tool = id;
