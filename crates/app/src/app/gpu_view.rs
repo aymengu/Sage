@@ -497,25 +497,28 @@ impl Blender {
         };
 
         // Geometry key (cube corners) and image key (everything that changes the picture).
-        let mut gk: Vec<u32> = vec![];
-        for p in &world {
-            gk.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
-        }
-        if !mr_no_creases {
-            for ((a, b), w) in &self.ed.mesh.creases {
-                gk.extend([*a as u32, *b as u32, w.to_bits()]);
+        // The key is a 64-bit hash (two u32) instead of a copy of every coordinate: no allocation, and the keys
+        // compared every frame are a few numbers long. The object transform is affine, so where it sends the origin
+        // and the three unit points fixes the world points given the cage's own.
+        let t_key = Instant::now();
+        let mut gh = forge_geometry::fast::Fp::new();
+        if cube_vis {
+            gh.points(&self.ed.mesh.pos);
+            for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+                gh.v3(self.cube_t(p));
             }
-        }
-        gk.push(mr_no_creases as u32);
-        // Topology changes (extrude, inset, bevel, loop cut) rebuild the cage even when no corner moved.
-        let mut topo: u32 = 0x811c_9dc5;
-        for f in &self.ed.mesh.faces {
-            for v in f {
-                topo = (topo ^ *v as u32).wrapping_mul(16_777_619);
+            if !mr_no_creases {
+                for ((a, b), w) in &self.ed.mesh.creases {
+                    gh.usize(*a).usize(*b).f32(*w);
+                }
             }
-            topo = (topo ^ 0xffff).wrapping_mul(16_777_619);
+            gh.bool(mr_no_creases);
+            // Topology changes (extrude, inset, bevel, loop cut) rebuild the cage even when no corner moved.
+            gh.faces(&self.ed.mesh.faces);
         }
-        gk.push(topo);
+        let gkh = gh.finish();
+        let gk: Vec<u32> = vec![gkh as u32, (gkh >> 32) as u32, cube_vis as u32];
+        self.ovc.prof.gpu_key_ms.ema(t_key.elapsed().as_secs_f32() * 1e3);
         let use_patch = (self.gpu.patch_on || mr.is_some())
             && self.gpu.patch.is_some()
             && cube_vis
