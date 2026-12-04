@@ -127,24 +127,35 @@ impl Occluder {
 
 /// Draw `faces` (indices into the world-space `verts`) into the depth buffer.
 fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize>]) {
-    // Scratch space reused for every face: a 100 000 face mesh used to allocate four vectors per face per frame.
+    // Every vertex is projected ONCE (a face corner used to be projected once per face that shares it) and the
+    // faces are filled on several threads (`raster::fill_projected`). Faces with a corner behind the near plane
+    // come back and are cut here.
+    let sv: Vec<[f32; 3]> = verts
+        .iter()
+        .map(|p| {
+            let q = pr.q(*p);
+            if pr.ok(q) {
+                let s = pr.s(q);
+                [s[0], s[1], nearness(pr, q[2])]
+            } else {
+                [f32::NAN, 0.0, 0.0]
+            }
+        })
+        .collect();
+    let skipped = forge_geometry::raster::fill_projected(buf, &sv, faces);
+    if skipped.is_empty() {
+        return;
+    }
     let mut qs: Vec<V3> = Vec::with_capacity(8);
     let mut cut: Vec<V3> = Vec::with_capacity(8);
     let mut pts: Vec<[f32; 2]> = Vec::with_capacity(8);
     let mut ns: Vec<f32> = Vec::with_capacity(8);
-    for f in faces {
-        if f.len() < 3 || f.iter().any(|k| *k >= verts.len()) {
-            continue;
-        }
+    for k in skipped {
+        let f = &faces[k];
         qs.clear();
         qs.extend(f.iter().map(|k| pr.q(verts[*k])));
-        // Nothing behind the camera (the usual case): no clipping, no copy.
-        let poly: &[V3] = if pr.ortho || qs.iter().all(|q| pr.ok(*q)) {
-            &qs
-        } else {
-            clip_near_into(pr, &qs, &mut cut);
-            &cut
-        };
+        clip_near_into(pr, &qs, &mut cut);
+        let poly: &[V3] = &cut;
         if poly.len() < 3 {
             continue;
         }

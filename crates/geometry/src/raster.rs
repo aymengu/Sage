@@ -70,6 +70,23 @@ impl DepthBuffer {
         }
     }
 
+    /// An empty buffer with the same rectangle and cell size.
+    pub fn like(&self) -> Self {
+        Self { x0: self.x0, y0: self.y0, cell: self.cell, w: self.w, h: self.h, d: vec![f32::NEG_INFINITY; self.d.len()], slope: vec![0.0; self.d.len()] }
+    }
+
+    /// Keeps, per cell, the nearer of the two buffers (`other` loses ties, like a later triangle does). Both must be
+    /// the same size.
+    pub fn merge(&mut self, other: &DepthBuffer) {
+        debug_assert_eq!(self.d.len(), other.d.len());
+        for k in 0..self.d.len() {
+            if other.d[k] > self.d[k] {
+                self.d[k] = other.d[k];
+                self.slope[k] = other.slope[k];
+            }
+        }
+    }
+
     /// The nearest nearness drawn at the screen point (`NEG_INFINITY` when nothing is, or outside).
     pub fn nearness_at(&self, x: f32, y: f32) -> f32 {
         let (cx, cy) = (((x - self.x0) / self.cell).floor(), ((y - self.y0) / self.cell).floor());
@@ -92,6 +109,74 @@ impl DepthBuffer {
         let allow = self.slope[k].min(n.abs() * 0.03);
         n + bias + allow >= self.d[k]
     }
+}
+
+/// Draws every face whose corners are all in front of the camera into `buf`. `sv[i]` is vertex `i` already projected,
+/// `[screen x, screen y, nearness]`, with a NaN x for a vertex that is behind the near plane. Projecting each vertex
+/// ONCE (not once per face corner) and filling bands of faces on several threads is what makes a million-face frame
+/// cheap. Returns the indices of the faces it did not draw because a corner is behind the near plane; the caller clips
+/// those. Faces that are not convex on screen are triangulated.
+pub fn fill_projected(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize>]) -> Vec<usize> {
+    const PAR_MIN: usize = 20_000;
+    let threads = if faces.len() < PAR_MIN {
+        1
+    } else {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8)
+    };
+    if threads <= 1 {
+        return fill_range(buf, sv, faces, 0);
+    }
+    let per = faces.len().div_ceil(threads);
+    let mut parts: Vec<(DepthBuffer, Vec<usize>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = faces
+            .chunks(per)
+            .enumerate()
+            .map(|(i, chunk)| {
+                let mut b = buf.like();
+                sc.spawn(move || {
+                    let skipped = fill_range(&mut b, sv, chunk, i * per);
+                    (b, skipped)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("fill thread")).collect()
+    });
+    let mut skipped = vec![];
+    for (b, s) in parts.drain(..) {
+        buf.merge(&b);
+        skipped.extend(s);
+    }
+    skipped
+}
+
+fn fill_range(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize>], first: usize) -> Vec<usize> {
+    let mut skipped = vec![];
+    let mut pts: Vec<[f32; 2]> = Vec::with_capacity(8);
+    for (j, f) in faces.iter().enumerate() {
+        if f.len() < 3 || f.iter().any(|k| *k >= sv.len()) {
+            continue;
+        }
+        if f.iter().any(|k| sv[*k][0].is_nan()) {
+            skipped.push(first + j);
+            continue;
+        }
+        if f.len() == 3 {
+            buf.triangle(sv[f[0]], sv[f[1]], sv[f[2]]);
+            continue;
+        }
+        pts.clear();
+        pts.extend(f.iter().map(|k| [sv[*k][0], sv[*k][1]]));
+        if crate::polygon2d::is_convex(&pts) {
+            for i in 1..f.len() - 1 {
+                buf.triangle(sv[f[0]], sv[f[i]], sv[f[i + 1]]);
+            }
+        } else {
+            for t in crate::polygon2d::triangulate(&pts) {
+                buf.triangle(sv[f[t[0]]], sv[f[t[1]]], sv[f[t[2]]]);
+            }
+        }
+    }
+    skipped
 }
 
 /// Turns per-sample visibility along an edge into the index ranges to draw. A single hidden sample between
@@ -127,6 +212,42 @@ pub fn for_visible_runs(vis: &[bool], mut f: impl FnMut(usize, usize)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threaded_fill_equals_the_single_thread_fill() {
+        // 150 x 150 overlapping quads (22 500 faces, above the threading limit) at pseudo-random depths, plus a
+        // triangle, a concave quad and a face with a corner behind the camera (NaN).
+        let n = 150;
+        let mut sv: Vec<[f32; 3]> = vec![];
+        let mut s = 99u32;
+        let mut rnd = || {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            (s >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for y in 0..=n {
+            for x in 0..=n {
+                sv.push([x as f32 * 0.6 + rnd() * 2.0, y as f32 * 0.6 + rnd() * 2.0, 0.1 + rnd()]);
+            }
+        }
+        let mut faces: Vec<Vec<usize>> = vec![];
+        for y in 0..n {
+            for x in 0..n {
+                let a = y * (n + 1) + x;
+                faces.push(vec![a, a + 1, a + n + 2, a + n + 1]);
+            }
+        }
+        faces.push(vec![0, 1, 2]);
+        sv.push([f32::NAN, 0.0, 0.0]);
+        faces.push(vec![0, 1, sv.len() - 1]);
+        let mut a = DepthBuffer::new(0.0, 0.0, 100.0, 100.0, 1.0);
+        let mut b = a.like();
+        let sa = fill_projected(&mut a, &sv, &faces);
+        let sb = fill_range(&mut b, &sv, &faces, 0);
+        assert_eq!(sa, sb);
+        assert_eq!(sa, vec![faces.len() - 1]);
+        assert_eq!(a.d, b.d);
+        assert_eq!(a.slope, b.slope);
+    }
 
     fn big_tri(n: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
         ([0.0, 0.0, n], [100.0, 0.0, n], [0.0, 100.0, n])

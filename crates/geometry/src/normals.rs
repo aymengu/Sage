@@ -6,20 +6,27 @@
 //! picked the wrong faces. Faces here are wound counter-clockwise seen from outside, so the winding gives
 //! the answer; only a CLOSED mesh that is wound inside out (negative volume) is turned around as a whole.
 
-use std::collections::HashMap;
-
 type V3 = [f32; 3];
+
+fn is_closed(faces: &[Vec<usize>]) -> bool {
+    let mut edges: crate::fast::FastMap<(usize, usize), u32> = Default::default();
+    for f in faces {
+        for j in 0..f.len() {
+            let (a, b) = (f[j], f[(j + 1) % f.len()]);
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    !faces.is_empty() && edges.values().all(|c| *c == 2)
+}
 
 /// One unit normal per face (zero for a degenerate face), pointing out of the solid by winding.
 pub fn outward_face_normals(pos: &[V3], faces: &[Vec<usize>]) -> Vec<V3> {
     let mut out = Vec::with_capacity(faces.len());
     let mut volume = 0.0_f64;
-    let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
     for f in faces {
         let (mut n, mut c) = ([0.0_f32; 3], [0.0_f32; 3]);
         for j in 0..f.len() {
             let (a, b) = (f[j], f[(j + 1) % f.len()]);
-            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
             let (Some(p), Some(q)) = (pos.get(a), pos.get(b)) else { continue };
             n[0] += (p[1] - q[1]) * (p[2] + q[2]);
             n[1] += (p[2] - q[2]) * (p[0] + q[0]);
@@ -32,8 +39,9 @@ pub fn outward_face_normals(pos: &[V3], faces: &[Vec<usize>]) -> Vec<V3> {
         let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
         out.push(if l > 1e-12 && l.is_finite() { [n[0] / l, n[1] / l, n[2] / l] } else { [0.0; 3] });
     }
-    let closed = !faces.is_empty() && edges.values().all(|c| *c == 2);
-    if closed && volume < 0.0 {
+    // The "is it closed" test hashes every edge, which was most of the cost on a big mesh; only a mesh with a
+    // negative signed volume needs the answer, and that is rare.
+    if volume < 0.0 && is_closed(faces) {
         for n in &mut out {
             *n = [-n[0], -n[1], -n[2]];
         }
