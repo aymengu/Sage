@@ -208,6 +208,157 @@ fn silhouette_try(faces: &[Vec<usize>], front: &[bool], vert_count: usize, part:
     )
 }
 
+/// The edge-to-faces adjacency of a mesh, built once, so the outline for a new camera costs one pass over a flat
+/// array instead of hashing every edge again (`silhouette_edges` re-hashes 4 edges per quad on every call).
+/// Valid for exactly the `faces` / `vert_count` it was built from: the caller keeps it under the mesh fingerprint.
+pub struct SilhouetteTopo {
+    /// One record per unique edge in the order `silhouette_edges` meets them: (low, high, first face, second face).
+    /// The second face is `NONE` for an edge met once.
+    edges: Vec<(u32, u32, u32, u32)>,
+    /// Faces beyond the second on an edge (non-manifold): (edge index, face).
+    extra: Vec<(u32, u32)>,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl SilhouetteTopo {
+    /// `None` when the mesh is too big for 32-bit ids (use `silhouette_edges`, which has a fallback).
+    pub fn build(faces: &[Vec<usize>], vert_count: usize) -> Option<SilhouetteTopo> {
+        let total: usize = faces.iter().filter(|f| f.len() >= 3).map(|f| f.len()).sum();
+        if vert_count >= 1 << 31 || faces.len() >= NONE as usize {
+            return None;
+        }
+        let mut cap = (total * 3 / 4 + 1024).next_power_of_two();
+        loop {
+            if let Some(t) = Self::try_build(faces, vert_count, cap) {
+                return Some(t);
+            }
+            cap *= 2;
+        }
+    }
+
+    fn try_build(faces: &[Vec<usize>], vert_count: usize, cap: usize) -> Option<SilhouetteTopo> {
+        let mask = cap - 1;
+        let limit = cap / 4 * 3;
+        let mut keys: Vec<u64> = vec![0; cap];
+        let mut ix: Vec<u32> = vec![0; cap]; // slot -> edge index
+        let mut edges: Vec<(u32, u32, u32, u32)> = Vec::new();
+        let mut extra: Vec<(u32, u32)> = Vec::new();
+        for (k, f) in faces.iter().enumerate() {
+            if f.len() < 3 || f.iter().any(|v| *v >= vert_count) {
+                continue;
+            }
+            for j in 0..f.len() {
+                let (a, b) = (f[j], f[if j + 1 == f.len() { 0 } else { j + 1 }]);
+                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                let key = ((lo as u64) << 32 | hi as u64) + 1;
+                let mut i = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 16) as usize & mask;
+                loop {
+                    let slot = keys[i];
+                    if slot == key {
+                        let e = ix[i] as usize;
+                        if edges[e].3 == NONE {
+                            edges[e].3 = k as u32;
+                        } else {
+                            extra.push((e as u32, k as u32));
+                        }
+                        break;
+                    }
+                    if slot == 0 {
+                        if edges.len() >= limit {
+                            return None;
+                        }
+                        keys[i] = key;
+                        ix[i] = edges.len() as u32;
+                        edges.push((lo as u32, hi as u32, k as u32, NONE));
+                        break;
+                    }
+                    i = (i + 1) & mask;
+                }
+            }
+        }
+        Some(SilhouetteTopo { edges, extra })
+    }
+
+    /// Same result as `silhouette_edges(faces, front, vert_count)` for the mesh this was built from.
+    pub fn edges(&self, front: &[bool]) -> Vec<(usize, usize)> {
+        let side = |f: u32| if front.get(f as usize).copied().unwrap_or(false) { 1u8 } else { 2u8 };
+        // Non-manifold edges (rare): faces past the second add their side to the edge.
+        let mut more: Vec<u8> = Vec::new();
+        if !self.extra.is_empty() {
+            more = vec![0; self.edges.len()];
+            for &(e, f) in &self.extra {
+                more[e as usize] |= side(f);
+            }
+        }
+        let mut out = Vec::new();
+        for (i, &(lo, hi, fa, fb)) in self.edges.iter().enumerate() {
+            let mut fl = side(fa);
+            let once = fb == NONE && (more.is_empty() || more[i] == 0);
+            if fb != NONE {
+                fl |= side(fb);
+            }
+            if !more.is_empty() {
+                fl |= more[i];
+            }
+            if (fl & 3 == 3) || (once && fl & 1 != 0) {
+                out.push((lo as usize, hi as usize));
+            }
+        }
+        out
+    }
+}
+
+/// `silhouette_edges` with the adjacency cached across calls (per thread, 3 meshes, least recently used goes first).
+/// The cache key is a fingerprint of the faces (points do not matter: the outline depends on `front`, not on
+/// positions). A mesh is only given an adjacency the SECOND time the same faces come in, so a mesh that changes
+/// every frame (a drag) never pays the build and costs the same as `silhouette_edges` plus one fingerprint.
+/// Same result as `silhouette_edges`.
+pub fn silhouette_edges_cached(faces: &[Vec<usize>], front: &[bool], vert_count: usize) -> Vec<(usize, usize)> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    struct Cache {
+        topos: Vec<(u64, Rc<SilhouetteTopo>)>, // most recent first
+        pending: u64,                          // fingerprint of the last mesh that missed
+    }
+    thread_local! {
+        static CACHE: RefCell<Cache> = const { RefCell::new(Cache { topos: Vec::new(), pending: 0 }) };
+    }
+    // Small meshes: the plain path is already cheap and the fingerprint would be a visible share of it.
+    if faces.len() < 20_000 {
+        return silhouette_edges(faces, front, vert_count);
+    }
+    let key = Fp::new().usize(vert_count).faces(faces).finish();
+    let hit = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let i = c.topos.iter().position(|(k, _)| *k == key)?;
+        let e = c.topos.remove(i);
+        let t = e.1.clone();
+        c.topos.insert(0, e);
+        Some(t)
+    });
+    if let Some(t) = hit {
+        return t.edges(front);
+    }
+    let second_sight = CACHE.with(|c| std::mem::replace(&mut c.borrow_mut().pending, key) == key);
+    if !second_sight {
+        return silhouette_edges(faces, front, vert_count);
+    }
+    match SilhouetteTopo::build(faces, vert_count) {
+        Some(t) => {
+            let t = Rc::new(t);
+            let out = t.edges(front);
+            CACHE.with(|c| {
+                let mut c = c.borrow_mut();
+                c.topos.insert(0, (key, t));
+                c.topos.truncate(3);
+            });
+            out
+        }
+        None => silhouette_edges(faces, front, vert_count),
+    }
+}
+
 /// The plain hash-map version (used only for meshes too big for the packed key); same result.
 fn silhouette_edges_slow(faces: &[Vec<usize>], front: &[bool], vert_count: usize) -> Vec<(usize, usize)> {
     let mut ix: FastMap<(usize, usize), usize> = FastMap::default();
@@ -238,6 +389,41 @@ fn silhouette_edges_slow(faces: &[Vec<usize>], front: &[bool], vert_count: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_matches_plain_and_follows_the_mesh() {
+        // 150 x 150 quad grid (22 500 faces: over the cache threshold), then the same grid with one face flipped.
+        let n = 150usize;
+        let id = |i: usize, j: usize| i * (n + 1) + j;
+        let mut faces: Vec<Vec<usize>> = (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| vec![id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)]).collect();
+        let vc = (n + 1) * (n + 1);
+        let front: Vec<bool> = (0..faces.len()).map(|k| (k / 7) % 3 != 0).collect();
+        let plain = silhouette_edges(&faces, &front, vc);
+        for _ in 0..4 {
+            assert_eq!(silhouette_edges_cached(&faces, &front, vc), plain, "first, second (builds), later (hits)");
+        }
+        faces[10].reverse();
+        faces[11] = vec![id(5, 5), id(5, 6), id(6, 6)];
+        let plain2 = silhouette_edges(&faces, &front, vc);
+        for _ in 0..3 {
+            assert_eq!(silhouette_edges_cached(&faces, &front, vc), plain2, "changed faces must not reuse the old adjacency");
+        }
+        assert_eq!(silhouette_edges_cached(&faces[..100], &front[..100], vc), silhouette_edges(&faces[..100], &front[..100], vc));
+    }
+
+    #[test]
+    fn topo_matches_silhouette_edges() {
+        // A strip of quads, a fork (3 faces on one edge), a triangle, a degenerate face and an out-of-range one.
+        let faces: Vec<Vec<usize>> = vec![
+            vec![0, 1, 2, 3], vec![3, 2, 4, 5], vec![2, 4, 6], vec![2, 4, 7], vec![1, 2, 8, 9, 10], vec![0, 1], vec![0, 1, 99], vec![5, 4, 11, 12],
+        ];
+        let n = 13;
+        for mask in 0..(1u32 << faces.len()) {
+            let front: Vec<bool> = (0..faces.len()).map(|i| mask >> i & 1 == 1).collect();
+            let topo = SilhouetteTopo::build(&faces, n).unwrap();
+            assert_eq!(topo.edges(&front), silhouette_edges(&faces, &front, n), "mask {mask}");
+        }
+    }
 
     #[test]
     fn fingerprint_changes_with_any_value_and_order() {

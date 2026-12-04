@@ -1,0 +1,5 @@
+[
+{"target":"100k","polygons":99846,"objects":1,"verts":99848,"reps":5,"key_ms":0.376,"occlude_ms":22.753,"outline_ms":2.494,"canvas_ms":34.805,"orbit_frame_ms":62.261,"orbit_frame_min_ms":54.411,"orbit_fps":16.06,"orbit_1pct_low_fps":14.92,"hover_fps":2659.2,"cpu_pct":96,"peak_rss_mib":27,"bench_seconds":0.77,"gpu_pct":null,"vram_mib":null},
+{"target":"500k","polygons":501126,"objects":1,"verts":501128,"reps":5,"key_ms":2.404,"occlude_ms":73.476,"outline_ms":17.470,"canvas_ms":41.014,"orbit_frame_ms":135.655,"orbit_frame_min_ms":131.992,"orbit_fps":7.37,"orbit_1pct_low_fps":7.07,"hover_fps":416.0,"cpu_pct":99,"peak_rss_mib":91,"bench_seconds":1.78,"gpu_pct":null,"vram_mib":null},
+{"target":"1m","polygons":998784,"objects":1,"verts":998786,"reps":5,"key_ms":8.343,"occlude_ms":149.460,"outline_ms":36.383,"canvas_ms":33.455,"orbit_frame_ms":233.623,"orbit_frame_min_ms":203.193,"orbit_fps":4.28,"orbit_1pct_low_fps":3.28,"hover_fps":119.9,"cpu_pct":98,"peak_rss_mib":192,"bench_seconds":3.09,"gpu_pct":null,"vram_mib":null}
+]
