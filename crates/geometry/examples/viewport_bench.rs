@@ -108,8 +108,12 @@ fn outline(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], topo: &SilhouetteTopo, b
     let eye = forge_geometry::normals::Eye::Point(cam.e);
     // OUTLINE=old / new: time the whole app path (normals + adjacency, fingerprints included) as the app calls it.
     if let Ok(mode) = std::env::var("OUTLINE") {
+        // "shared" = the app's path now: the face fingerprint comes from the frame's one edit-mesh hash (not timed here).
+        let shared_fk = (mode == "shared").then(|| forge_geometry::fast::faces_key(faces));
         let t = Instant::now();
-        let edges = if mode == "old" {
+        let edges = if mode == "shared" {
+            forge_geometry::normals::outline_edges_cached_fk(pos, faces, eye, shared_fk)
+        } else if mode == "old" {
             let front = forge_geometry::normals::front_flags_cached(pos, faces, eye);
             forge_geometry::fast::silhouette_edges_cached(faces, &front, pos.len())
         } else {

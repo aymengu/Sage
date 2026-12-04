@@ -163,11 +163,19 @@ pub fn front_flags_cached_keyed(pos: &[V3], faces: &[Vec<usize>], eye: Eye, poin
 /// face fingerprints each computed ONCE (the two caches used to walk the faces separately every frame).
 /// Same edges in the same order as calling the two functions one after the other.
 pub fn outline_edges_cached(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<(usize, usize)> {
+    outline_edges_cached_fk(pos, faces, eye, None)
+}
+
+/// `outline_edges_cached` with the face fingerprint (`fast::faces_key(faces)`) supplied by a caller that already
+/// has it (the app hashes the edit mesh's faces once per frame), so the faces are not walked a second time.
+/// `None` computes it here. The key is only a cache key: the same value gives the same edges. Ignored below
+/// 20 000 faces.
+pub fn outline_edges_cached_fk(pos: &[V3], faces: &[Vec<usize>], eye: Eye, faces_key: Option<u64>) -> Vec<(usize, usize)> {
     if faces.len() < 20_000 {
         let front = front_flags(pos, faces, eye);
         return crate::fast::silhouette_edges(faces, &front, pos.len());
     }
-    let (pk, fk) = (crate::fast::points_key(pos), crate::fast::faces_key(faces));
+    let (pk, fk) = (crate::fast::points_key(pos), faces_key.unwrap_or_else(|| crate::fast::faces_key(faces)));
     let front = front_flags_cached_keyed(pos, faces, eye, pk, fk);
     crate::fast::silhouette_edges_cached_keyed(faces, &front, pos.len(), fk)
 }
@@ -299,6 +307,20 @@ mod tests {
                 assert_eq!(old, new, "round {round}");
                 let plain = crate::fast::silhouette_edges(&faces, &front_flags(&pos, &faces, eye), pos.len());
                 assert_eq!(plain, new, "round {round} vs the uncached path");
+            }
+        }
+    }
+
+    #[test]
+    fn outline_edges_cached_with_a_supplied_faces_key_is_identical() {
+        let n = 150;
+        for (round, bump) in [(0, 1.0f32), (1, 1.0), (2, 1.0), (3, 1.7), (4, 1.7), (5, 1.7)] {
+            let (pos, faces) = bumpy_grid(n, bump);
+            let fk = crate::fast::faces_key(&faces);
+            for eye in [Eye::Point([20.0, 30.0, 40.0]), Eye::Point([-50.0, 10.0, 8.0]), Eye::Dir([0.2, 0.3, 0.9])] {
+                let own = outline_edges_cached(&pos, &faces, eye);
+                assert_eq!(outline_edges_cached_fk(&pos, &faces, eye, Some(fk)), own, "round {round}");
+                assert_eq!(outline_edges_cached_fk(&pos, &faces, eye, None), own, "round {round} (None)");
             }
         }
     }

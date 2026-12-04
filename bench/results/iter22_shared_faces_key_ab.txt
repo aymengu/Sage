@@ -1,0 +1,6 @@
+#184 outline stage (outline_full, ms, min of 9 reps per run), 1 vCPU / 4 GB, interleaved A/B, 3 rounds each.
+new = outline_edges_cached (hashes the faces itself); shared = outline_edges_cached_fk with the face fingerprint
+supplied (the app's once-per-frame edit_mesh_fp). Command: OUTLINE=<mode> SUB=1 viewport_bench --sizes <n> --reps 9
+100k  new 0.6 / 0.9 / 0.8     shared 0.4 / 0.5 / 0.5
+500k  new 8.7 / 8.7 / 8.4     shared 5.6 / 5.9 / 5.3
+1m    new 15.9 / 16.8 / 19.4  shared 11.7 / 13.5 / 13.2
