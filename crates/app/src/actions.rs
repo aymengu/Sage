@@ -30,9 +30,9 @@ pub(crate) enum Act {
     Vtog(u8),
     VB(u8),
     PTab(usize),
-    /// Modifiers tab: add Multiresolution; press row i (select, drag to reorder); screen icon / duplicate / remove / Use Creases of
+    /// Modifiers tab: add a modifier of kind 0 Multiresolution / 1 Subdivision Surface; press row i (select, drag to reorder); screen icon / duplicate / remove / Use Creases of
     /// row i; press the Preview slider of row i (bar start x, width).
-    ModAdd,
+    ModAdd(usize),
     ModSel(usize),
     ModVis(usize),
     ModDup(usize),

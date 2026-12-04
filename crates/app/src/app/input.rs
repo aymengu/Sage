@@ -79,7 +79,7 @@ impl Blender {
                 }
             },
             Act::PTab(i) => self.prop_tab = i,
-            Act::ModAdd => self.mod_add(),
+            Act::ModAdd(k) => self.mod_add(k),
             Act::ModSel(i) => {
                 self.mod_sel = i;
                 self.mod_orig = Some((self.mods.clone(), i));

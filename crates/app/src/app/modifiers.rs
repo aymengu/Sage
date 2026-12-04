@@ -1,4 +1,4 @@
-//! Properties > Modifiers tab. One kind exists: Multiresolution, and it is real for display. Its Preview level shows the
+//! Properties > Modifiers tab. Two kinds exist, Multiresolution and Subdivision Surface, and both are real for display. Their level shows the
 //! exact smooth surface of the active mesh through the GPU patch surface (`gpu_view.rs`, `multires_level`), live, with
 //! no Subdivide / Delete Higher step: level 0 is the plain cage. The stack itself is app state (not saved, not undoable).
 
@@ -7,11 +7,18 @@ use crate::prelude::*;
 const ROW_H: f32 = 20.0;
 /// Deepest Preview level the slider offers.
 pub(crate) const MAX_LEVEL: u8 = 6;
+/// The kinds Add Modifier offers: (default name, slider label, hint under the settings). Index = `Modifier.kind`.
+const KINDS: [(&str, &str, &str); 2] = [
+    ("Multiresolution", "Preview", "Exact surface, live: no Subdivide step."),
+    ("Subdivision Surface", "Levels Viewport", "Smooth surface of the cage, live."),
+];
 
 /// One row of the modifier stack.
 #[derive(Clone)]
 pub(crate) struct Modifier {
     pub(crate) name: String,
+    /// 0 = Multiresolution, 1 = Subdivision Surface (index into `KINDS`).
+    pub(crate) kind: usize,
     /// The screen icon: shown in the viewport.
     pub(crate) show: bool,
     /// Preview level: 0 = the cage as it is, 1.. = the smooth surface, each level splits every patch twice as fine.
@@ -21,8 +28,8 @@ pub(crate) struct Modifier {
 }
 
 impl Modifier {
-    fn multires(name: String) -> Self {
-        Modifier { name, show: true, preview: 0, creases: true }
+    fn new(kind: usize, name: String) -> Self {
+        Modifier { name, kind, show: true, preview: 0, creases: true }
     }
 }
 
@@ -57,6 +64,11 @@ impl Blender {
             0 => {
                 d.frame([m[0] - 4.5, m[1] - 4.5, 9.0, 9.0], 1.0, 1.1, col);
                 d.lines(&[[m[0], m[1] - 4.5, m[0], m[1] + 4.5], [m[0] - 4.5, m[1], m[0] + 4.5, m[1]]], 0.9, col);
+            }
+            // subdivision surface: a rounded square with a ring inside
+            4 => {
+                d.frame([m[0] - 4.5, m[1] - 4.5, 9.0, 9.0], 3.0, 1.1, col);
+                d.ring(m, 1.8, 1.0, col);
             }
             // screen
             1 => {
@@ -102,15 +114,20 @@ impl Blender {
 
         // The list drops over everything below the button.
         if open {
-            let pr = [x, add_y + 20.0, w, 46.0];
+            let pr = [x, add_y + 20.0, w, 66.0];
             d.rect(pr, 3.0, c(0x1b1b1b));
             d.frame(pr, 3.0, 1.0, c(0x3a3a3a));
             d.text(x + 8.0, pr[1] + 9.0, "Generate", 9.0, c(0x8a8a8a), 0);
             let ir = [x + 4.0, pr[1] + 18.0, w - 8.0, 20.0];
             d.rect(ir, 2.0, if self.hov(ir) { c(0x3d6fe0) } else { none() });
             Self::m_icon(d, 0, [ir[0] + 10.0, ir[1] + 10.0], c(0xd8d8d8));
-            d.text(ir[0] + 24.0, ir[1] + 10.0, "Multiresolution", 10.0, c(0xf0f0f0), 0);
-            d.hit(ir, Act::ModAdd);
+            d.text(ir[0] + 24.0, ir[1] + 10.0, KINDS[0].0, 10.0, c(0xf0f0f0), 0);
+            d.hit(ir, Act::ModAdd(0));
+            let ir2 = [ir[0], ir[1] + 20.0, ir[2], 20.0];
+            d.rect(ir2, 2.0, if self.hov(ir2) { c(0x3d6fe0) } else { none() });
+            Self::m_icon(d, 4, [ir2[0] + 10.0, ir2[1] + 10.0], c(0xd8d8d8));
+            d.text(ir2[0] + 24.0, ir2[1] + 10.0, KINDS[1].0, 10.0, c(0xf0f0f0), 0);
+            d.hit(ir2, Act::ModAdd(1));
         }
     }
 
@@ -124,7 +141,7 @@ impl Blender {
             let rr = [x + 2.0, *y, w - 4.0, ROW_H];
             let on = i == self.mod_sel;
             d.rect(rr, 2.0, if on { c(0x3d6fe0) } else if !dragging && self.hov(rr) { c(0x2d2d2d) } else { none() });
-            Self::m_icon(d, 0, [x + 13.0, *y + ROW_H / 2.0], c(0xe0e0e0));
+            Self::m_icon(d, if self.mods[i].kind == 1 { 4 } else { 0 }, [x + 13.0, *y + ROW_H / 2.0], c(0xe0e0e0));
             d.text(x + 26.0, *y + ROW_H / 2.0, &self.mods[i].name, 9.5, c(0xf0f0f0), 0);
             d.hit(rr, Act::ModSel(i));
             let show = self.mods[i].show;
@@ -137,27 +154,28 @@ impl Blender {
 
         // Settings of the selected modifier: just what does something.
         let i = self.mod_sel.min(n - 1);
-        let (name, show, preview, creases) = {
+        let (name, kind, show, preview, creases) = {
             let m = &self.mods[i];
-            (m.name.clone(), m.show, m.preview, m.creases)
+            (m.name.clone(), m.kind.min(KINDS.len() - 1), m.show, m.preview, m.creases)
         };
-        Self::m_icon(d, 0, [x + 7.0, *y + 8.0], c(0xd8d8d8));
+        Self::m_icon(d, if kind == 1 { 4 } else { 0 }, [x + 7.0, *y + 8.0], c(0xd8d8d8));
         let nr = [x + 20.0, *y, w - 20.0 - 24.0, 17.0];
         d.rect(nr, 3.0, c(0x2b2b2b));
         d.text(nr[0] + 6.0, *y + 8.5, &name, 9.5, c(0xf0f0f0), 0);
         self.m_ibtn(d, [x + w - 21.0, *y, 21.0, 17.0], 1, Some(show), Act::ModVis(i), "Display modifier in viewport");
         *y += 26.0;
-        self.m_slide(d, x, w, y, "Preview", preview, i, "Detail of the smooth surface in the viewport, 0 = the cage. Drag; right-click cancels");
+        self.m_slide(d, x, w, y, KINDS[kind].1, preview, i, "Detail of the smooth surface in the viewport, 0 = the cage. Drag; right-click cancels");
         self.m_check(d, x, w, *y, "Use Creases", creases, Act::ModCrease(i));
         *y += 22.0;
-        d.text(x, *y + 6.0, "Exact surface, live: no Subdivide step.", 9.0, c(0x777777), 0);
+        d.text(x, *y + 6.0, KINDS[kind].2, 9.0, c(0x777777), 0);
         *y += 16.0;
     }
 
-    /// Add a Multiresolution modifier at the end of the stack, selected.
-    pub(crate) fn mod_add(&mut self) {
-        let name = self.mod_name("Multiresolution");
-        self.mods.push(Modifier::multires(name));
+    /// Add a modifier of `kind` at the end of the stack, selected.
+    pub(crate) fn mod_add(&mut self, kind: usize) {
+        let kind = kind.min(KINDS.len() - 1);
+        let name = self.mod_name(KINDS[kind].0);
+        self.mods.push(Modifier::new(kind, name));
         self.mod_sel = self.mods.len() - 1;
         self.sv("mod_add", 0.0);
         self.multires_changed();
