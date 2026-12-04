@@ -184,6 +184,28 @@ impl Blender {
             self.ed.select = next;
             return;
         }
+        if self.ed.mode == SelectMode::Edge {
+            // An edge counts when any part of it is in the rectangle, but only if it is seen (the same
+            // visible edges that clicking uses), so an edge that runs over the silhouette still works.
+            let seen: BTreeSet<(usize, usize)> = self.edit_topo(&pr).1.into_iter().map(|(x, y)| (x.min(y), x.max(y))).collect();
+            let all = |v: usize| -> Option<[f32; 2]> {
+                let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
+                pr.ok(q).then(|| pr.s(q))
+            };
+            let hit = Selection::none(mesh.pos.len()).box_select(&mesh, all, a, b, SelectMode::Edge, false);
+            let hit: BTreeSet<(usize, usize)> = hit.edges.intersection(&seen).copied().collect();
+            let edges: BTreeSet<(usize, usize)> = if subtract {
+                self.ed.select.edges.difference(&hit).copied().collect()
+            } else if extend {
+                self.ed.select.edges.union(&hit).copied().collect()
+            } else {
+                hit
+            };
+            let next = Selection::from_edges(&mesh, &edges);
+            self.say(&format!("Box select: {} edges", next.edges.len()));
+            self.ed.select = next;
+            return;
+        }
         let next = if subtract { self.ed.select.box_subtract(&mesh, project, a, b, self.ed.mode) } else { self.ed.select.box_select(&mesh, project, a, b, self.ed.mode, extend) };
         let (v, e, f) = (next.vert_count(), next.edges.len(), next.faces.len());
         self.ed.select = next;

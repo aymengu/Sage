@@ -329,9 +329,9 @@ impl Selection {
 
     /// Box select. `project(v)` is the screen position of vertex `v` (`None` when it cannot be shown:
     /// behind the camera, or hidden if the caller does occlusion), `min` / `max` the rectangle's
-    /// corners (in any order). What is picked depends on `mode`: vertices inside; edges with BOTH
-    /// ends inside; faces whose centre (the mean of their projected corners, all of which must
-    /// project) is inside. With `extend` the result is added to this selection, otherwise it
+    /// corners (in any order). What is picked depends on `mode`: vertices inside; edges with any part
+    /// inside (the segment touches the rectangle); faces that overlap the rectangle at all (all their
+    /// corners must project). With `extend` the result is added to this selection, otherwise it
     /// replaces it. NaN corners or positions are never inside.
     pub fn box_select(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, min: [f32; 2], max: [f32; 2], mode: SelectMode, extend: bool) -> Self {
         let n = m.pos.len();
@@ -342,6 +342,11 @@ impl Selection {
         let inside = |p: [f32; 2]| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
         let screen: Vec<Option<[f32; 2]>> = (0..n).map(|v| project(v).filter(|p| p[0].is_finite() && p[1].is_finite())).collect();
         let vin = |v: usize| screen.get(v).copied().flatten().is_some_and(inside);
+        // Blender's solid-mode box: an edge counts when any part of it is inside the rectangle, not only when both ends are.
+        let edge_touches = |e: (usize, usize)| match (screen.get(e.0).copied().flatten(), screen.get(e.1).copied().flatten()) {
+            (Some(a), Some(b)) => crate::polygon2d::segment_hits_rect(a, b, lo, hi),
+            _ => false,
+        };
         let valid = |f: &Vec<usize>| f.len() >= 3 && f.iter().all(|v| *v < n);
         match mode {
             SelectMode::Vertex => {
@@ -357,13 +362,13 @@ impl Selection {
                 let mut picked: BTreeSet<(usize, usize)> = if extend { self.edges.clone() } else { BTreeSet::new() };
                 for f in m.faces.iter().filter(|f| valid(f)) {
                     for e in face_edges(f) {
-                        if vin(e.0) && vin(e.1) {
+                        if edge_touches(e) {
                             picked.insert(e);
                         }
                     }
                 }
                 for e in &m.loose {
-                    if vin(e.0) && vin(e.1) {
+                    if edge_touches(*e) {
                         picked.insert(*e);
                     }
                 }
@@ -376,7 +381,7 @@ impl Selection {
                     if let Some(pts) = pts {
                         let k = pts.len() as f32;
                         let c = [pts.iter().map(|p| p[0]).sum::<f32>() / k, pts.iter().map(|p| p[1]).sum::<f32>() / k];
-                        if inside(c) {
+                        if inside(c) || crate::polygon2d::polygon_hits_rect(&pts, lo, hi) {
                             picked.insert(i);
                         }
                     }
@@ -872,8 +877,13 @@ mod tests {
         // Covers x 0..=1, y 0..=1: vertices 0, 1, 4, 5 = one face.
         let v = none.box_select(&m, top(&m), [-0.1, -0.1], [1.1, 1.1], SelectMode::Vertex, false);
         assert_eq!(counts(&v), (4, 4, 1));
-        let e = none.box_select(&m, top(&m), [-0.1, -0.1], [1.1, 1.1], SelectMode::Edge, false);
-        assert_eq!(e.edges.len(), 4);
+        // Edges count when any part of them is in the box: a thin box across the middle of edge 0-1 picks it
+        // although neither end is inside, and nothing else.
+        let e = none.box_select(&m, top(&m), [0.4, -0.1], [0.6, 0.1], SelectMode::Edge, false);
+        assert_eq!(e.edges.iter().copied().collect::<Vec<_>>(), vec![(0, 1)]);
+        // Likewise a small box on a grid corner touches all four faces around it, though no centre is inside.
+        let c = none.box_select(&m, top(&m), [0.9, 0.9], [1.1, 1.1], SelectMode::Face, false);
+        assert_eq!(c.faces.len(), 4);
         // Face mode takes faces by centre: a box around only the centre (0.5, 0.5) picks that face.
         let f = none.box_select(&m, top(&m), [0.4, 0.4], [0.6, 0.6], SelectMode::Face, false);
         assert_eq!(f.faces.iter().copied().collect::<Vec<_>>(), vec![0]);
