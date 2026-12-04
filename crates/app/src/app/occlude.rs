@@ -230,6 +230,7 @@ impl Blender {
     }
 
     fn build_occluder_scene(&self, pr: &Proj) -> Option<Occluder> {
+        let _s = super::bench::span("occluder_scene");
         let r = self.vp?;
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
@@ -252,6 +253,7 @@ impl Blender {
             return None;
         }
         let r = self.vp?;
+        let _s = super::bench::span("occluder_edit");
         let verts: Vec<V3> = self.cube_world(&mesh.pos);
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
