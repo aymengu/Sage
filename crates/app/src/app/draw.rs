@@ -126,41 +126,29 @@ impl Blender {
         if self.editing() && v.overlays {
             return;
         }
-        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let sel = self.is_sel(self.mesh_slot);
         // Solid / material view in Object Mode is like Blender's: no wireframe, only an orange outline round the
-        // selected object's silhouette (hidden where another object is in front of it).
+        // selected object's silhouette (hidden where another object is in front of it). Kept between frames
+        // until the view or the mesh changes (`overlay_cache.rs`).
         if v.shading != 0 && !v.xray && !self.wire_only() {
             if sel {
-                let occ = self.occluder_scene(pr);
-                d.lines(&super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_ref()), 2.0, c(0xffa028));
+                d.lines(&self.outline_segments(pr), 2.0, c(0xffa028));
             }
             return;
         }
-        let wn = self.world_normals(&verts);
-        let mut faces: Vec<(usize, f32)> = vec![];
-        for (i, f) in self.ed.mesh.faces.iter().enumerate() {
-            let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
-            let n = wn[i];
-            let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
-            // Hidden by depth (the occluder), not by facing, so the back of a wall keeps its edges.
-            let _ = front;
-            {
-                faces.push((i, f.iter().map(|k| pr.q(verts[*k])[2]).sum::<f32>()));
-            }
-        }
-        faces.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let orange = c(0xf5792a);
         // The shaded faces come from the GPU image drawn in `draw_scene`; only edges are drawn here.
-        let occ = self.occluder(pr);
-        let mut seen = HashSet::new();
+        let ov = self.edit_overlay(pr);
+        let occ = &ov.occ;
+        // Every edge once (their drawing order does not matter: one batch, one colour).
+        let mut seen: forge_geometry::fast::FastSet<(usize, usize)> = Default::default();
         let mut edges = vec![];
-        for (i, _) in &faces {
-            let f = &self.ed.mesh.faces[*i];
+        for f in &self.ed.mesh.faces {
             for j in 0..f.len() {
                 let (a, b) = (f[j], f[(j + 1) % f.len()]);
                 if seen.insert((a.min(b), a.max(b))) {
-                    match &occ {
+                    match occ {
                         // Solid view: only the parts of the edge that are not behind a face.
                         Some(o) => edges.extend(o.segments(pr, verts[a], verts[b])),
                         None => edges.extend(pr.line(verts[a], verts[b])),
@@ -170,7 +158,7 @@ impl Blender {
         }
         for (a, b) in &self.ed.mesh.loose {
             if *a < verts.len() && *b < verts.len() && seen.insert((*a, *b)) {
-                match &occ {
+                match occ {
                     Some(o) => edges.extend(o.segments(pr, verts[*a], verts[*b])),
                     None => edges.extend(pr.line(verts[*a], verts[*b])),
                 }
@@ -192,74 +180,79 @@ impl Blender {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
-        let occ = self.occluder(pr);
-        let (vis, edges) = self.edit_topo_with(pr, occ.as_ref());
+        // The depth buffer, the visible edges / points and the cut edge segments are kept between frames
+        // (`overlay_cache.rs`): a mouse move that changes nothing in the picture no longer rebuilds them.
+        let ov = self.edit_overlay(pr);
+        let occ = &ov.occ;
+        let (vis, _) = ov.topo(self, pr);
         let segs_of = |a: usize, b: usize| -> Vec<[f32; 4]> {
-            match &occ {
+            match occ {
                 // Solid view: only the parts of an edge that are not behind a face.
                 Some(o) => o.segments(pr, verts[a], verts[b]),
                 None => pr.line(verts[a], verts[b]).into_iter().collect(),
             }
         };
-        let segs: Vec<[f32; 4]> = edges.iter().flat_map(|(a, b)| segs_of(*a, *b)).collect();
         // Face mode: selected faces are tinted. Like Blender, the dot in every face's middle only shows in
         // X-ray; otherwise the tint shows which face is picked.
-        let see_through = self.view.xray;
-        let mut face_dots = vec![];
         if self.ed.mode == SelectMode::Face {
-            for (i, p) in self.front_faces(pr) {
-                let on = self.ed.select.faces.contains(&i);
+            // Only the picked faces are tinted, so only they are looked at (not every face of the mesh).
+            for i in &self.ed.select.faces {
+                let Some(f) = self.ed.mesh.faces.get(*i) else { continue };
+                let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
                 if occ.as_ref().is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
                     continue;
                 }
-                if on {
-                    if let Some(poly) = pr.poly(&p) {
-                        // A concave face (L shape after an inset / dissolve) is split into triangles so
-                        // the tint cannot spill over the neighbour that sits in its notch.
-                        if forge_geometry::polygon2d::is_convex(&poly) {
-                            d.poly(&poly, ca(0xffa028, 0.28));
-                        } else {
-                            for t in forge_geometry::polygon2d::triangulate(&poly) {
-                                d.poly(&[poly[t[0]], poly[t[1]], poly[t[2]]], ca(0xffa028, 0.28));
-                            }
+                if let Some(poly) = pr.poly(&p) {
+                    // A concave face (L shape after an inset / dissolve) is split into triangles so
+                    // the tint cannot spill over the neighbour that sits in its notch.
+                    if forge_geometry::polygon2d::is_convex(&poly) {
+                        d.poly(&poly, ca(0xffa028, 0.28));
+                    } else {
+                        for t in forge_geometry::polygon2d::triangulate(&poly) {
+                            d.poly(&[poly[t[0]], poly[t[1]], poly[t[2]]], ca(0xffa028, 0.28));
                         }
                     }
-                }
-                if !see_through {
-                    continue;
-                }
-                // The dot is a fixed point ON the face (worked out in the face's own plane, not from its
-                // outline on screen), so it stays put on the face while the view orbits.
-                let on_face = forge_geometry::polygon2d::interior_point_3d(&p).unwrap_or_else(|| mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32));
-                if let Some(s) = pr.pt(on_face) {
-                    face_dots.push((s, on));
                 }
             }
         }
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
-        d.lines(&segs, 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) });
-        let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.ed.select.edges.contains(&((*a).min(*b), (*a).max(*b)))).flat_map(|(a, b)| segs_of(*a, *b)).collect();
-        d.lines(&chosen, 2.0, c(0xffa028));
-        for (s, on) in face_dots {
-            d.circle(s, 2.2, c(if on { 0xffa028 } else { 0x101010 }));
+        d.lines(ov.segs(self, pr), 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) });
+        if !self.ed.select.edges.is_empty() {
+            let seen = ov.edge_set(self, pr);
+            let chosen: Vec<[f32; 4]> = self.ed.select.edges.iter().filter(|e| seen.contains(*e)).flat_map(|(a, b)| segs_of(*a, *b)).collect();
+            d.lines(&chosen, 2.0, c(0xffa028));
+        }
+        if self.ed.mode == SelectMode::Face && self.view.xray {
+            let (mut on, mut off) = (vec![], vec![]);
+            for (i, s) in ov.face_dots(self, pr) {
+                if self.ed.select.faces.contains(i) { on.push(*s) } else { off.push(*s) }
+            }
+            d.dots(&off, 2.2, c(0x101010));
+            d.dots(&on, 2.2, c(0xffa028));
         }
         if self.ed.mode != SelectMode::Vertex {
             return;
         }
+        // Points are one rounded quad each (`Dl::dots`). A mesh with more than `DENSE_POINTS` visible points
+        // shows only the picked ones: the rest is a smear and used to cost a path per point per frame.
+        let dense = vis.iter().filter(|v| **v).count() > DENSE_POINTS;
+        let (mut plain, mut picked) = (vec![], vec![]);
         for k in 0..self.ed.mesh.pos.len() {
             if !vis[k] {
                 continue;
             }
+            let on = self.ed.select.verts[k];
+            if dense && !on {
+                continue;
+            }
             if let Some(s) = pr.pt(verts[k]) {
-                if self.ed.select.verts[k] {
-                    d.circle(s, 4.2, c(0xffffff));
-                    d.circle(s, 3.2, c(0xffa028));
-                } else {
-                    d.circle(s, 3.0, c(0xbbbbbb));
-                    d.circle(s, 2.3, c(0x101010));
-                }
+                if on { picked.push(s) } else { plain.push(s) }
             }
         }
+        d.dots(&plain, 3.0, c(0xbbbbbb));
+        d.dots(&plain, 2.3, c(0x101010));
+        d.dots(&picked, 4.2, c(0xffffff));
+        d.dots(&picked, 3.2, c(0xffa028));
     }
 
     pub(crate) fn draw_camera(&self, d: &mut Dl, pr: &Proj) {

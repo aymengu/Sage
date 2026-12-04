@@ -98,29 +98,30 @@ impl DepthBuffer {
 /// two visible ones is depth noise and is bridged; a lone visible sample is a speck and is dropped (unless
 /// the edge is only a few samples long). Ranges are inclusive `(first, last)` sample indices.
 pub fn visible_runs(vis: &[bool]) -> Vec<(usize, usize)> {
-    let n = vis.len();
-    let mut v = vis.to_vec();
-    for i in 1..n.saturating_sub(1) {
-        if !vis[i] && vis[i - 1] && vis[i + 1] {
-            v[i] = true;
-        }
-    }
     let mut out = vec![];
+    for_visible_runs(vis, |a, b| out.push((a, b)));
+    out
+}
+
+/// Same as [`visible_runs`] but hands each range to `f` instead of building a list, so a frame that tests
+/// hundreds of thousands of edges allocates nothing per edge.
+pub fn for_visible_runs(vis: &[bool], mut f: impl FnMut(usize, usize)) {
+    let n = vis.len();
+    // A hidden sample with a visible sample on both sides counts as visible (bridged).
+    let on = |i: usize| vis[i] || (i > 0 && i + 1 < n && vis[i - 1] && vis[i + 1]);
     let mut start: Option<usize> = None;
     for i in 0..=n {
-        match (i < n && v[i], start) {
+        match (i < n && on(i), start) {
             (true, None) => start = Some(i),
             (false, Some(j)) => {
-                out.push((j, i - 1));
+                if !(n > 4 && i - 1 <= j) {
+                    f(j, i - 1);
+                }
                 start = None;
             }
             _ => {}
         }
     }
-    if n > 4 {
-        out.retain(|(a, b)| b > a);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -162,6 +163,43 @@ mod tests {
         assert_eq!(visible_runs(&[f, t]), vec![(1, 1)]);
         assert!(visible_runs(&[]).is_empty());
         assert!(visible_runs(&[f, f, f]).is_empty());
+    }
+
+    /// The first (allocating) version, kept as the reference the walker must agree with.
+    fn reference_runs(vis: &[bool]) -> Vec<(usize, usize)> {
+        let n = vis.len();
+        let mut v = vis.to_vec();
+        for i in 1..n.saturating_sub(1) {
+            if !vis[i] && vis[i - 1] && vis[i + 1] {
+                v[i] = true;
+            }
+        }
+        let mut out = vec![];
+        let mut start: Option<usize> = None;
+        for i in 0..=n {
+            match (i < n && v[i], start) {
+                (true, None) => start = Some(i),
+                (false, Some(j)) => {
+                    out.push((j, i - 1));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if n > 4 {
+            out.retain(|(a, b)| b > a);
+        }
+        out
+    }
+
+    #[test]
+    fn the_run_walker_agrees_with_the_list_version_on_every_pattern() {
+        for n in 0..=12usize {
+            for bits in 0u32..(1 << n) {
+                let vis: Vec<bool> = (0..n).map(|i| bits >> i & 1 == 1).collect();
+                assert_eq!(visible_runs(&vis), reference_runs(&vis), "pattern {vis:?}");
+            }
+        }
     }
 
     #[test]

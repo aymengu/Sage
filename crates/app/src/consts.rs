@@ -48,3 +48,11 @@ pub(crate) const UNDO_LIMIT: usize = 64;
 
 /// Deepest zoom of the viewport.
 pub(crate) const ZOOM_MAX: f32 = 80.0;
+
+// Level of detail of the CPU edit overlay on dense meshes (a 100 000 face cage after Apply / Del Lower or a
+// lot of loop cuts). A wire that dense is a smear and cost one path tessellation per frame, so:
+/// More visible edges than this: edges shorter than `DENSE_MIN_EDGE_PX` on screen are not drawn (picked ones always are).
+pub(crate) const DENSE_EDGES: usize = 40_000;
+pub(crate) const DENSE_MIN_EDGE_PX: f32 = 2.5;
+/// More visible points than this in vertex mode: only picked points get a dot.
+pub(crate) const DENSE_POINTS: usize = 30_000;
