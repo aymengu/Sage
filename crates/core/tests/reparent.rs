@@ -129,3 +129,24 @@ fn position_keys_follow_so_the_animated_pose_keeps_its_world_place_and_undo_rest
     assert_eq!(p.doc().animation(b).cloned(), keys_before);
     assert!(!p.can_undo());
 }
+
+#[test]
+fn reparent_ops_run_by_the_caller_do_the_same_as_reparent_keeping_world() {
+    // The app runs these through its own Timeline step (outliner drag), so it must match exactly.
+    let (mut p, a, b) = two();
+    place(&mut p, a, Transform { translation: Vec3::new(3.0, -2.0, 1.0), rotation: Quat::from_rotation_z(0.7), scale: Vec3::splat(2.0) });
+    place(&mut p, b, Transform::from_translation(Vec3::new(1.0, 1.0, 1.0)));
+    let before = world(&p, b);
+    let ops = p.reparent_ops(b, Some(a)).unwrap();
+    p.execute_boxed("Reparent", Box::new(forge_core::ops::Batch::new(ops))).unwrap();
+    assert_eq!(p.doc().object(b).unwrap().parent, Some(a));
+    assert!(world(&p, b).abs_diff_eq(before, 1e-4));
+    assert!(p.undo());
+    assert_eq!(p.doc().object(b).unwrap().parent, None);
+    assert!(world(&p, b).abs_diff_eq(before, 1e-4));
+    // A cycle: the ops are made, but running them is refused and changes nothing (the app asks `can_parent` first).
+    p.execute("p", SetParent { id: b, parent: Some(a) }).unwrap();
+    let cyc = p.reparent_ops(a, Some(b)).unwrap();
+    assert!(p.execute_boxed("Reparent", Box::new(forge_core::ops::Batch::new(cyc))).is_err());
+    assert_eq!(p.doc().object(a).unwrap().parent, None);
+}

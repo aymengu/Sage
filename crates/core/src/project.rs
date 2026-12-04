@@ -311,6 +311,12 @@ impl Project {
         self.execute("Reparent", Batch::new(ops))
     }
 
+    /// The ops of `reparent_keeping_world`, not yet executed, for a caller that runs them itself (the app's
+    /// `Timeline` step with its own state, or a delete that first moves the children up). Same refusals.
+    pub fn reparent_ops(&self, id: ObjectId, parent: Option<ObjectId>) -> Result<Vec<Box<dyn Op>>, OpError> {
+        self.keep_world_ops(id, parent)
+    }
+
     /// The ops of `reparent_keeping_world`, not yet executed (so `delete_selected` can put them in its own batch).
     fn keep_world_ops(&self, id: ObjectId, parent: Option<ObjectId>) -> Result<Vec<Box<dyn Op>>, OpError> {
         let world = self.doc.world_matrix(id).ok_or(OpError::MissingObject(id))?;
