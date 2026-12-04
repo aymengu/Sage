@@ -1,0 +1,11 @@
+#181 tried and dropped: reuse the renderer's colour / MSAA / depth textures and the read-back buffer while the
+viewport size is unchanged (Renderer::draw created 3 textures + 1 buffer per frame) and copy the read-back in one
+memcpy when rows are unpadded. Tests green (14 renderer tests, software Vulkan).
+In-app SAGE_BENCH, 500k polygons, 1 vCPU, software Vulkan (lavapipe), old binary vs new binary, 1 round:
+scenario        gpu_draw_readback old -> new     frame ms old -> new
+object_orbit    592.7 -> 605.2                   981 -> 1018
+sculpt_orbit    603.8 -> 612.1                   1033 -> 1033
+No gain: the stage is software rasterisation of the triangles; texture creation is not visible under lavapipe.
+May still help on a real GPU (allocation + zero-init of 1600x900 MSAA targets per frame): measure there first.
+100k in-app baseline (this machine, old binary): object_orbit frame 548 ms, build 187 (gpu_draw_readback 159, draw_scene 27,
+occluder_scene 24, outline 27); edit_orbit 558 / build 200 (edit_topo 7.4); sculpt_stroke 610 / build 197 (gpu_upload 3.2).
