@@ -547,6 +547,7 @@ impl Blender {
     }
 
     pub(crate) fn modal_end(&mut self, ok: bool) {
+        self.fine_wait = false;
         let Some(m) = self.modal.take() else { return };
         if ok {
             // An object move is one open group since it started: close it. A mesh tool commits now.

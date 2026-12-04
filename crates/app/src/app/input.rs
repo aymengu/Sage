@@ -239,7 +239,12 @@ impl Blender {
         // Shift = fine control, like Blender: movement counts a tenth while it is held, and what was moved
         // stays (letting go does not jump). A running tool reads this slower mouse (`self.mouse`) and a
         // slider / number drag reads `self.vx`; the real pointer is `p`.
-        let k = if e.modifiers.shift { FINE_SCALE } else { 1.0 };
+        // Shift+D starts its move with Shift still down: that Shift is not a fine-control press, so it only counts
+        // once it has been let go and pressed again (`fine_wait`).
+        if !e.modifiers.shift {
+            self.fine_wait = false;
+        }
+        let k = if e.modifiers.shift && !self.fine_wait { FINE_SCALE } else { 1.0 };
         self.mouse = if self.modal.is_some() { [self.mouse[0] + dx * k, self.mouse[1] + dy * k] } else { p };
         self.vx += dx * k;
         self.slide_alt = e.modifiers.alt;
@@ -635,7 +640,11 @@ impl Blender {
                 "g" if !rep => self.toggle_gpu_solid(),
                 "p" if !rep => self.toggle_patch_surface(),
                 "e" if !rep && self.edit => self.toggle_crease(),
-                "d" if !rep => self.duplicate_sel(),
+                "d" if !rep => {
+                    self.duplicate_sel();
+                    // The move it started must not be slowed by the Shift that was pressed for Shift+D.
+                    self.fine_wait = self.modal.is_some();
+                }
                 "v" if !rep && self.edit => self.edit_op_start('v'),
                 "l" if !rep && self.edit => self.select_loops(),
                 "c" => {

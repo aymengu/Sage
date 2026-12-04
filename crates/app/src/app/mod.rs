@@ -176,6 +176,8 @@ pub(crate) struct Blender {
     /// A horizontal position that moves 10x slower while Shift is held (Blender's precision drag): what
     /// sliders and number fields read while one is being dragged.
     vx: f32,
+    /// Shift+D started a move with Shift still held: Shift gives no fine control until it has been let go once.
+    fine_wait: bool,
     mv: f32,
     vp: Option<R4>,
     drag: Option<Drag>,
@@ -191,8 +193,8 @@ impl Blender {
             tab: 0,
             sel: Some(SLOT_CUBE),
             view: View::new(),
-            tool: 0,
-            sel_grp: 0,
+            tool: DEFAULT_SEL_TOOL,
+            sel_grp: DEFAULT_SEL_TOOL,
             fly: false,
             hold: None,
             sel_row: [0.0; 4],
@@ -241,6 +243,7 @@ impl Blender {
             mouse: [0.0; 2],
             last: [0.0; 2],
             vx: 0.0,
+            fine_wait: false,
             mv: 0.0,
             vp: None,
             drag: None,
