@@ -79,9 +79,21 @@ impl Blender {
                 }
             },
             Act::PTab(i) => self.prop_tab = i,
-            Act::ModAdd(k) => self.mod_add(k),
-            Act::ModSel(i) => self.mod_sel = i,
+            Act::ModAdd => self.mod_add(),
+            Act::ModSel(i) => {
+                self.mod_sel = i;
+                self.drag = Some(Drag::ModRow(i));
+            }
+            Act::ModVis(i) => {
+                if let Some(m) = self.mods.get_mut(i) {
+                    m.show = !m.show;
+                }
+            }
+            Act::ModDup(i) => self.mod_dup(i),
             Act::ModDel(i) => self.mod_del(i),
+            Act::ModStep(f, dir) => self.mod_step(f, dir),
+            Act::ModFlag(f) => self.mod_flag(f),
+            Act::ModCycle(f) => self.mod_cycle(f),
             Act::Sec(k) => {
                 let cur = self.sec.get(k).copied();
                 let def = matches!(k, "Sampling" | "Format" | "Output" | "Passes" | "Surface" | "Transform" | "Patches");
@@ -324,6 +336,7 @@ impl Blender {
                     }
                 }
             }
+            Some(Drag::ModRow(i)) => self.mod_drag(i, p[1]),
             Some(Drag::Box(..)) | Some(Drag::Row(_)) | None => {}
         }
     }

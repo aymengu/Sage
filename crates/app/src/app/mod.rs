@@ -82,6 +82,8 @@ pub(crate) enum Drag {
     Box([f32; 2], bool),
     /// Outliner row pressed: a release after a real drag reparents it onto the row under the mouse.
     Row(usize),
+    /// Modifier row pressed: it moves up / down the stack with the mouse.
+    ModRow(usize),
     /// Select Circle held down: the bool is "takes out" (Ctrl), so every stamp along the way subtracts instead of adds.
     Circle(bool),
     /// Select Lasso held down: the outline so far is `Blender.lasso`.
@@ -165,8 +167,10 @@ pub(crate) struct Blender {
     sec: BTreeMap<&'static str, bool>,
     prop_tab: usize,
     /// Properties > Modifiers: the stack (kind names, UI only for now) and the selected row.
-    mods: Vec<&'static str>,
+    mods: Vec<modifiers::Modifier>,
     mod_sel: usize,
+    /// Where the first stack row was drawn last frame (for drag-to-reorder).
+    mod_list_y: f32,
     rendered: bool,
     ann: Vec<Vec<[f32; 2]>>,
     meas: Vec<V3>,
@@ -241,6 +245,7 @@ impl Blender {
             prop_tab: 1,
             mods: vec![],
             mod_sel: 0,
+            mod_list_y: 0.0,
             rendered: false,
             ann: vec![],
             meas: vec![],

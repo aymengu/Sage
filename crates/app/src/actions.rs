@@ -30,10 +30,16 @@ pub(crate) enum Act {
     Vtog(u8),
     VB(u8),
     PTab(usize),
-    /// Modifiers tab: add a modifier of that kind / select row i / remove row i.
-    ModAdd(&'static str),
+    /// Modifiers tab: add Multiresolution; press row i (select, drag to reorder); screen icon / duplicate / remove of row i;
+    /// number field (Preview 0, Sculpt 1, Render 2, Quality 3) step +-1; checkbox / dropdown of the selected modifier.
+    ModAdd,
     ModSel(usize),
+    ModVis(usize),
+    ModDup(usize),
     ModDel(usize),
+    ModStep(u8, i8),
+    ModFlag(u8),
+    ModCycle(u8),
     Sec(&'static str),
     Toggle(&'static str),
     Set(&'static str, usize),
