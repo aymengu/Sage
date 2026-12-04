@@ -118,6 +118,18 @@ impl Blender {
             return;
         }
         let Some(wm) = self.world_mesh(i) else { return };
+        // Solid / material view: no wireframe, only the selected object's orange outline (see `draw_cube`).
+        if v.shading != 0 && !v.xray && !self.wire_only() {
+            if self.sel == Some(i) {
+                let occ = self.occluder_scene(pr);
+                d.lines(&super::occlude::silhouette_segments(pr, &wm.verts, &wm.faces, occ.as_ref()), 2.0, c(0xffa028));
+                if let Some(s) = pr.pt(self.obj_wpos(i)) {
+                    d.ring(s, 5.0, 1.2, c(0xff9a8a));
+                    d.circle(s, 1.5, c(0xffffff));
+                }
+            }
+            return;
+        }
         let normals = forge_geometry::normals::outward_face_normals(&wm.verts, &wm.faces);
         let see_through = v.xray || self.wire_only();
         let mut front: BTreeMap<(usize, usize), bool> = BTreeMap::new();
