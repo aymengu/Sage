@@ -1,0 +1,6 @@
+iter13 (#170): outline call as the app makes it, old (front_flags_cached + silhouette_edges_cached, faces hashed twice)
+vs new (normals::outline_edges_cached, points + faces hashed once). 1 vCPU / 4 GB, interleaved, min of 15 reps.
+  OUTLINE=old|new SUB=1 target/release/examples/viewport_bench --sizes <n> --reps 15
+500k round1 old 8.2  new 7.6  | round2 old 11.1 new 9.2  | round3 old 7.6  new 9.5   (noise)
+1m   round1 old 27.3 new 18.9 | round2 old 23.4 new 18.3 | round3 old 26.0 new 19.1  (new lower in 3/3)
+Baseline orbit frame before the session (iter13_before): 1M 146 ms (key 7.1, occlude 84.9, outline 21.4, canvas 31.7), 6.8 fps, CPU ~98 %, RSS 1.0 GiB-class.

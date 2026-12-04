@@ -96,6 +96,15 @@ pub fn front_flags(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<bool> {
 /// cache entry the SECOND time the same one comes in, so a mesh that changes every frame (a drag) never pays the
 /// build and costs the plain version plus one fingerprint. Two meshes are kept per thread, least recently used out.
 pub fn front_flags_cached(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<bool> {
+    if faces.len() < 20_000 {
+        return front_flags(pos, faces, eye);
+    }
+    front_flags_cached_keyed(pos, faces, eye, crate::fast::points_key(pos), crate::fast::faces_key(faces))
+}
+
+/// `front_flags_cached` with the point and face fingerprints (`fast::points_key` / `fast::faces_key`) already
+/// computed by the caller. Both are ignored below 20 000 faces.
+pub fn front_flags_cached_keyed(pos: &[V3], faces: &[Vec<usize>], eye: Eye, points_key: u64, faces_key: u64) -> Vec<bool> {
     use std::cell::RefCell;
     use std::rc::Rc;
     // An invalid face has a zero normal and centre, so it is never front (dot = 0).
@@ -113,7 +122,7 @@ pub fn front_flags_cached(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<boo
     if faces.len() < 20_000 {
         return front_flags(pos, faces, eye);
     }
-    let key = crate::fast::Fp::new().usize(pos.len()).points(pos).faces(faces).finish();
+    let key = crate::fast::Fp::new().usize(pos.len()).u64(points_key).u64(faces_key).finish();
     let hit = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let i = c.frames.iter().position(|(k, _)| *k == key)?;
@@ -148,6 +157,19 @@ pub fn front_flags_cached(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<boo
         c.frames.truncate(2);
     });
     out
+}
+
+/// The outline edges of a mesh from `eye`: `front_flags_cached` + `silhouette_edges_cached` with the point and
+/// face fingerprints each computed ONCE (the two caches used to walk the faces separately every frame).
+/// Same edges in the same order as calling the two functions one after the other.
+pub fn outline_edges_cached(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<(usize, usize)> {
+    if faces.len() < 20_000 {
+        let front = front_flags(pos, faces, eye);
+        return crate::fast::silhouette_edges(faces, &front, pos.len());
+    }
+    let (pk, fk) = (crate::fast::points_key(pos), crate::fast::faces_key(faces));
+    let front = front_flags_cached_keyed(pos, faces, eye, pk, fk);
+    crate::fast::silhouette_edges_cached_keyed(faces, &front, pos.len(), fk)
 }
 
 #[cfg(test)]
@@ -244,5 +266,48 @@ mod tests {
             x.reverse();
         }
         assert_eq!(front_flags_cached(&p, &f, eyes[0]), front_flags(&p, &f, eyes[0]));
+    }
+
+    /// A bumpy open grid of `n * n` quads (above the 20 000 face cache threshold for n >= 142).
+    fn bumpy_grid(n: usize, bump: f32) -> (Vec<V3>, Vec<Vec<usize>>) {
+        let mut pos = Vec::new();
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32, y as f32);
+                pos.push([fx, fy, bump * ((fx * 0.37).sin() + (fy * 0.23).cos()) * 3.0]);
+            }
+        }
+        let mut faces = Vec::new();
+        for y in 0..n {
+            for x in 0..n {
+                let a = y * (n + 1) + x;
+                faces.push(vec![a, a + 1, a + n + 2, a + n + 1]);
+            }
+        }
+        (pos, faces)
+    }
+
+    #[test]
+    fn outline_edges_cached_matches_the_two_separate_calls() {
+        let n = 150; // 22 500 faces: the cached path
+        for (round, bump) in [(0, 1.0f32), (1, 1.0), (2, 1.0), (3, 1.7), (4, 1.7), (5, 1.7)] {
+            let (pos, faces) = bumpy_grid(n, bump);
+            for eye in [Eye::Point([20.0, 30.0, 40.0]), Eye::Point([-50.0, 10.0, 8.0]), Eye::Dir([0.2, 0.3, 0.9])] {
+                let front = front_flags_cached(&pos, &faces, eye);
+                let old = crate::fast::silhouette_edges_cached(&faces, &front, pos.len());
+                let new = outline_edges_cached(&pos, &faces, eye);
+                assert_eq!(old, new, "round {round}");
+                let plain = crate::fast::silhouette_edges(&faces, &front_flags(&pos, &faces, eye), pos.len());
+                assert_eq!(plain, new, "round {round} vs the uncached path");
+            }
+        }
+    }
+
+    #[test]
+    fn outline_edges_cached_small_meshes_use_the_plain_path() {
+        let (pos, faces) = bumpy_grid(10, 1.0);
+        let eye = Eye::Point([5.0, 5.0, 30.0]);
+        let front = front_flags(&pos, &faces, eye);
+        assert_eq!(outline_edges_cached(&pos, &faces, eye), crate::fast::silhouette_edges(&faces, &front, pos.len()));
     }
 }
