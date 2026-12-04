@@ -93,6 +93,27 @@ impl DepthBuffer {
         }
     }
 
+    /// True when the screen bounding box of `corners` (`[x, y, nearness]`) holds no cell centre, so NO triangle made
+    /// from these corners can write a cell: the same conservative test `triangle` makes per triangle, done once per
+    /// face. A triangle's box lies inside the face's box and its margin is no wider, so whenever this says "skip",
+    /// `triangle` would have skipped every triangle of the face too (#160).
+    #[inline]
+    fn misses_every_centre(&self, corners: impl Iterator<Item = [f32; 3]>) -> bool {
+        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for p in corners {
+            let (x, y) = ((p[0] - self.x0) / self.cell, (p[1] - self.y0) / self.cell);
+            lo_x = lo_x.min(x);
+            hi_x = hi_x.max(x);
+            lo_y = lo_y.min(y);
+            hi_y = hi_y.max(y);
+        }
+        let m = 1e-3 * ((hi_x - lo_x) + (hi_y - lo_y)) + 1e-5;
+        if !m.is_finite() {
+            return false; // let `triangle` judge odd input exactly as before
+        }
+        ceil_fast(lo_x - 0.5 - m) + ceil_fast(0.5 - m - hi_x) > 0.0 || ceil_fast(lo_y - 0.5 - m) + ceil_fast(0.5 - m - hi_y) > 0.0
+    }
+
     /// An empty buffer with the same rectangle and cell size.
     pub fn like(&self) -> Self {
         Self { x0: self.x0, y0: self.y0, cell: self.cell, w: self.w, h: self.h, d: vec![f32::NEG_INFINITY; self.d.len()], slope: vec![0.0; self.d.len()] }
@@ -181,6 +202,11 @@ fn fill_range(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize>], firs
         }
         if f.iter().any(|k| sv[*k][0].is_nan()) {
             skipped.push(first + j);
+            continue;
+        }
+        // Most faces of a dense mesh are smaller than a cell and hold no cell centre: drop them before the
+        // convexity test and the per-triangle setup (identical output, #160).
+        if buf.misses_every_centre(f.iter().map(|k| sv[*k])) {
             continue;
         }
         if f.len() == 3 {
@@ -464,6 +490,59 @@ mod tests {
 
     /// #159: the faster `triangle` writes exactly the same depth and slope cells as the original, on random triangles of
     /// every size (sub-cell to screen-wide), thin slivers, shared edges, off-screen and partly off-screen ones.
+    /// `fill_range` without the whole-face reject (#160), triangle for triangle as before.
+    fn fill_range_reference(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize>]) {
+        for f in faces {
+            if f.len() < 3 || f.iter().any(|k| *k >= sv.len() || sv[*k][0].is_nan()) {
+                continue;
+            }
+            let pts: Vec<[f32; 2]> = f.iter().map(|k| [sv[*k][0], sv[*k][1]]).collect();
+            if f.len() == 3 || crate::polygon2d::is_convex(&pts) {
+                for i in 1..f.len() - 1 {
+                    buf.triangle(sv[f[0]], sv[f[i]], sv[f[i + 1]]);
+                }
+            } else {
+                for t in crate::polygon2d::triangulate(&pts) {
+                    buf.triangle(sv[f[t[0]]], sv[f[t[1]]], sv[f[t[2]]]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn face_reject_matches_the_per_triangle_fill() {
+        // Faces from far below a cell to several cells wide, triangles, quads (convex and not), pentagons, faces
+        // sitting on cell centres, off-screen faces, at several cell sizes and offsets.
+        let mut s = 7u32;
+        let mut rnd = || {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            (s >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for (cell, x0) in [(1.0_f32, 0.0_f32), (1.777, 3.25), (2.5, -7.0), (0.5, 0.5)] {
+            let mut sv: Vec<[f32; 3]> = vec![];
+            let mut faces: Vec<Vec<usize>> = vec![];
+            for i in 0..60_000 {
+                let size = [0.05, 0.3, 1.0, 2.0, 6.0, 40.0][i % 6] * cell;
+                let (cx, cy) = (rnd() * 140.0 - 10.0, rnd() * 90.0 - 10.0);
+                let (cx, cy) = if i % 11 == 0 { ((cx * 0.5).floor() * 2.0 + x0 + 0.5 * cell, cy.floor() + 0.5 * cell) } else { (cx, cy) };
+                let n = 3 + i % 3;
+                let base = sv.len();
+                for k in 0..n {
+                    let a = k as f32 / n as f32 * std::f32::consts::TAU + rnd() * 0.8;
+                    let r = size * (0.3 + rnd()) * if i % 7 == 0 && k == 1 { 0.1 } else { 1.0 };
+                    sv.push([cx + a.cos() * r, cy + a.sin() * r, 0.05 + rnd()]);
+                }
+                faces.push((base..base + n).collect());
+            }
+            let (mut a, mut b) = (DepthBuffer::new(x0, 0.0, 120.0, 70.0, cell), DepthBuffer::new(x0, 0.0, 120.0, 70.0, cell));
+            fill_range(&mut a, &sv, &faces, 0);
+            fill_range_reference(&mut b, &sv, &faces);
+            assert!(a.d.iter().zip(&b.d).all(|(p, q)| p.to_bits() == q.to_bits()), "depth differs at cell {cell}");
+            assert!(a.slope.iter().zip(&b.slope).all(|(p, q)| p.to_bits() == q.to_bits()), "slope differs at cell {cell}");
+            assert!(a.d.iter().any(|v| v.is_finite()));
+        }
+    }
+
     #[test]
     fn triangle_matches_reference() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
