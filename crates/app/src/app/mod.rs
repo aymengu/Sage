@@ -153,6 +153,9 @@ pub(crate) struct Blender {
     hits: Vec<(R4, Act)>,
     mouse: [f32; 2],
     last: [f32; 2],
+    /// A horizontal position that moves 10x slower while Shift is held (Blender's precision drag): what
+    /// sliders and number fields read while one is being dragged.
+    vx: f32,
     mv: f32,
     vp: Option<R4>,
     drag: Option<Drag>,
@@ -209,6 +212,7 @@ impl Blender {
             hits: vec![],
             mouse: [0.0; 2],
             last: [0.0; 2],
+            vx: 0.0,
             mv: 0.0,
             vp: None,
             drag: None,
