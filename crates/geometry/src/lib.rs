@@ -15,6 +15,7 @@ pub mod curves;
 pub mod detail;
 pub mod edit_bridge;
 pub mod edit_ops;
+pub mod edit_visibility;
 pub mod fast;
 pub mod geometry_set;
 pub mod mesh;

@@ -126,7 +126,10 @@ impl EditOverlay {
 
     /// The visible points (flag per point) and visible edges, as `edit_topo_with` finds them.
     pub(crate) fn topo(&self, b: &Blender, pr: &Proj) -> &Topo {
-        self.topo.get_or_init(|| b.edit_topo_with(pr, self.occ.as_ref()))
+        self.topo.get_or_init(|| {
+            let _s = super::bench::span("edit_topo");
+            b.edit_topo_with(pr, self.verts(b), self.occ.as_ref())
+        })
     }
 
     /// The visible edges as unordered `(low, high)` pairs.
@@ -174,7 +177,11 @@ impl EditOverlay {
 
     /// Screen segments of every visible edge (the edit wire).
     pub(crate) fn segs(&self, b: &Blender, pr: &Proj) -> &Segs {
-        self.segs.get_or_init(|| self.build_segs(b, pr, &self.topo(b, pr).1))
+        self.segs.get_or_init(|| {
+            let edges = &self.topo(b, pr).1;
+            let _s = super::bench::span("edit_segs");
+            self.build_segs(b, pr, edges)
+        })
     }
 
     /// Screen segments of every edge of the mesh, each once, hidden parts cut away (the object's own wire in
@@ -290,6 +297,7 @@ impl EditOverlay {
         self.points.get_or_init(|| {
             let (vis, _) = self.topo(b, pr);
             let verts = self.verts(b);
+            let _s = super::bench::span("edit_points");
             let dense = vis.iter().filter(|v| **v).count() > DENSE_POINTS;
             let screen: Vec<[f32; 2]> = (0..verts.len()).map(|k| if vis[k] { pr.pt(verts[k]).unwrap_or([f32::NAN; 2]) } else { [f32::NAN; 2] }).collect();
             let shown = screen.iter().filter(|q: &&[f32; 2]| !q[0].is_nan()).count();
@@ -327,6 +335,7 @@ impl Blender {
                 return Some(img.clone());
             }
         }
+        let _s = super::bench::span("edit_canvas");
         let mut cv = forge_geometry::canvas::Canvas::new(w, h);
         paint(&mut cv);
         // gpui paints premultiplied BGRA, which is what the canvas holds.
@@ -431,12 +440,14 @@ impl Blender {
             }
         }
         let t = Instant::now();
-        let occ = self.occluder_of(pr, &self.ed.mesh);
+        // The world points are needed by the occluder and by everything drawn after it: work them out once.
+        let verts = self.cube_world(&self.ed.mesh.pos);
+        let occ = self.occluder_from(pr, &verts, &self.ed.mesh.faces);
         self.ovc.prof.occluder_ms.set(t.elapsed().as_secs_f32() * 1e3);
         let ov = Rc::new(EditOverlay {
             key,
             occ,
-            verts: OnceCell::new(),
+            verts: OnceCell::from(verts),
             topo: OnceCell::new(),
             segs: OnceCell::new(),
             wire: OnceCell::new(),

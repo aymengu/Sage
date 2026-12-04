@@ -52,11 +52,24 @@ impl Blender {
 
     /// The vertices and edges of the faces that face the camera. With an occluder (solid view) anything
     /// hidden behind another face is left out, so picking and drawing agree with what is on screen.
-    pub(crate) fn edit_topo_with(&self, pr: &Proj, occ: Option<&Occluder>) -> (Vec<bool>, Vec<(usize, usize)>) {
-        let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
-        let mut vis = vec![false; self.ed.mesh.pos.len()];
-        let wn = self.world_normals(&verts);
+    pub(crate) fn edit_topo_with(&self, pr: &Proj, verts: &[V3], occ: Option<&Occluder>) -> (Vec<bool>, Vec<(usize, usize)>) {
         let see = |p: V3| occ.is_none_or(|o| o.point_visible(pr, p));
+        // Hidden by depth only (or not at all): no face normals needed, every point tested once, the edge list kept
+        // per topology (`forge_geometry::edit_visibility`).
+        if occ.is_some() || self.view.xray {
+            let (_, faces_key) = self.edit_mesh_fp();
+            let edges = forge_geometry::edit_visibility::unique_face_edges_cached(&self.ed.mesh.faces, faces_key);
+            return forge_geometry::edit_visibility::visible_topology(
+                verts.len(),
+                &edges,
+                &self.ed.mesh.loose,
+                |k| see(verts[k]),
+                |a, b| see(mul(add(verts[a], verts[b]), 0.5)),
+            );
+        }
+        // No occluder outside X-ray (no viewport yet): only what faces the camera.
+        let mut vis = vec![false; self.ed.mesh.pos.len()];
+        let wn = self.world_normals(verts);
         let mut seen: forge_geometry::fast::FastSet<(usize, usize)> = Default::default();
         let mut edges = vec![];
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {
@@ -65,7 +78,7 @@ impl Blender {
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
             // Hidden by depth (the occluder), not by which way the face points: the back of a wall seen from
             // behind still shows its edges and points.
-            if !(front || self.view.xray || occ.is_some()) {
+            if !front {
                 continue;
             }
             for j in 0..f.len() {
@@ -73,14 +86,14 @@ impl Blender {
                 if see(verts[a]) {
                     vis[a] = true;
                 }
-                if seen.insert((a.min(b), a.max(b))) && (occ.is_none() || see(verts[a]) || see(verts[b]) || see(mul(add(verts[a], verts[b]), 0.5))) {
+                if seen.insert((a.min(b), a.max(b))) {
                     edges.push((a, b));
                 }
             }
         }
         // Loose edges (a line out of an extruded vertex) are drawn and picked like face edges, unless hidden.
         for (a, b) in &self.ed.mesh.loose {
-            if *a < verts.len() && *b < verts.len() && seen.insert((*a, *b)) && (occ.is_none() || see(verts[*a]) || see(verts[*b]) || see(mul(add(verts[*a], verts[*b]), 0.5))) {
+            if *a < verts.len() && *b < verts.len() && seen.insert((*a, *b)) {
                 edges.push((*a, *b));
             }
         }

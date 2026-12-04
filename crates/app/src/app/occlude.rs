@@ -249,15 +249,22 @@ impl Blender {
     /// The depth buffer for `mesh` in the current view, or `None` when everything should show (X-ray,
     /// no viewport yet).
     pub(crate) fn occluder_of(&self, pr: &Proj, mesh: &EditMesh) -> Option<Occluder> {
+        if self.view.xray || self.vp.is_none() {
+            return None;
+        }
+        self.occluder_from(pr, &self.cube_world(&mesh.pos), &mesh.faces)
+    }
+
+    /// `occluder_of` with the mesh's world points already worked out by the caller.
+    pub(crate) fn occluder_from(&self, pr: &Proj, verts: &[V3], faces: &[Vec<usize>]) -> Option<Occluder> {
         if self.view.xray {
             return None;
         }
         let r = self.vp?;
         let _s = super::bench::span("occluder_edit");
-        let verts: Vec<V3> = self.cube_world(&mesh.pos);
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
-        fill_faces(&mut buf, pr, &verts, &mesh.faces);
+        fill_faces(&mut buf, pr, verts, faces);
         Some(Occluder { buf })
     }
 }
