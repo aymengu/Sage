@@ -1,7 +1,40 @@
 use crate::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 // ───────────────────────── display list ─────────────────────────
+
+/// Paths tessellated once and replayed while the paint origin, the UI scale and the line width stay the same.
+/// A 100 000 face cage draws about as many edges as a frame can bear; building those paths again on every
+/// mouse move was most of the lag. One cache belongs to one cached piece of geometry (it is dropped with it).
+#[derive(Default)]
+pub(crate) struct PathCache {
+    built: RefCell<Option<([u32; 4], Vec<gpui::Path<Pixels>>)>>,
+}
+
+impl PathCache {
+    fn paint(&self, key: [u32; 4], window: &mut Window, col: Hsla, build: impl FnOnce() -> Vec<gpui::Path<Pixels>>) {
+        let mut slot = self.built.borrow_mut();
+        if slot.as_ref().is_none_or(|(k, _)| *k != key) {
+            *slot = Some((key, build()));
+        }
+        if let Some((_, paths)) = slot.as_ref() {
+            for p in paths {
+                window.paint_path(p.clone(), col);
+            }
+        }
+    }
+}
+
+/// How many polygons share one filled path (a filled path uses the even-odd rule, so overlapping tints in
+/// one path would cancel; small groups keep that to a few X-ray faces).
+const TINT_GROUP: usize = 16;
+
 pub(crate) enum Prim {
+    /// Segments that are already clipped to the viewport and finite, shared with a cache; their paths are cached too.
+    CLines { s: Rc<Vec<[f32; 4]>>, w: f32, col: Hsla, cache: Rc<PathCache> },
+    /// Many filled polygons of one colour (the face tint), shared with a cache; their paths are cached too.
+    CTint { polys: Rc<Vec<Vec<[f32; 2]>>>, col: Hsla, cache: Rc<PathCache> },
     Rect { r: R4, rad: f32, col: Hsla, bw: f32, bc: Hsla },
     Poly { p: Vec<[f32; 2]>, col: Hsla },
     Lines { s: Vec<[f32; 4]>, w: f32, col: Hsla },
@@ -87,6 +120,19 @@ impl Dl {
             .collect();
         if !s.is_empty() {
             self.cur().prims.push(Prim::Lines { s, w, col });
+        }
+    }
+    /// [`Self::lines`] for segments a cache already clipped (to the viewport) and filtered: nothing is copied here and
+    /// the built path is kept in `cache` between frames.
+    pub(crate) fn lines_cached(&mut self, segs: &Rc<Vec<[f32; 4]>>, w: f32, col: Hsla, cache: &Rc<PathCache>) {
+        if !segs.is_empty() {
+            self.cur().prims.push(Prim::CLines { s: segs.clone(), w, col, cache: cache.clone() });
+        }
+    }
+    /// Filled polygons from a cache (already clipped and checked), painted from cached paths.
+    pub(crate) fn tint_cached(&mut self, polys: &Rc<Vec<Vec<[f32; 2]>>>, col: Hsla, cache: &Rc<PathCache>) {
+        if !polys.is_empty() {
+            self.cur().prims.push(Prim::CTint { polys: polys.clone(), col, cache: cache.clone() });
         }
     }
     pub(crate) fn dots(&mut self, pts: &[[f32; 2]], r: f32, col: Hsla) {
@@ -187,8 +233,34 @@ impl Dl {
 
 pub(crate) fn paint_prims(prims: &[Prim], o: Point<Pixels>, ui: f32, window: &mut Window) {
     let pt = |x: f32, y: f32| point(o.x + px(x * ui), o.y + px(y * ui));
+    let key = |w: f32| [f32::from(o.x).to_bits(), f32::from(o.y).to_bits(), ui.to_bits(), w.to_bits()];
     for p in prims {
         match p {
+            Prim::CLines { s, w, col, cache } => cache.paint(key(*w), window, *col, || {
+                let mut pb = PathBuilder::stroke(px(*w * ui));
+                for g in s.iter() {
+                    pb.move_to(pt(g[0], g[1]));
+                    pb.line_to(pt(g[2], g[3]));
+                }
+                pb.build().map(|p| vec![p]).unwrap_or_default()
+            }),
+            Prim::CTint { polys, col, cache } => cache.paint(key(0.0), window, *col, || {
+                let mut out = vec![];
+                for group in polys.chunks(TINT_GROUP) {
+                    let mut pb = PathBuilder::fill();
+                    for poly in group {
+                        pb.move_to(pt(poly[0][0], poly[0][1]));
+                        for q in &poly[1..] {
+                            pb.line_to(pt(q[0], q[1]));
+                        }
+                        pb.close();
+                    }
+                    if let Ok(path) = pb.build() {
+                        out.push(path);
+                    }
+                }
+                out
+            }),
             Prim::Rect { r, rad, col, bw, bc } => {
                 let b = Bounds::new(pt(r[0], r[1]), size(px(r[2] * ui), px(r[3] * ui)));
                 let mut q = fill(b, *col);
