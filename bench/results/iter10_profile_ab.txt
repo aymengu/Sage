@@ -1,0 +1,4 @@
+#165 release profile A/B: default (opt-level 3, thin LTO, 16 CGU) vs codegen-units=1 + lto=fat (env override, separate target dir)
+1 vCPU / 3 GB, viewport_bench --sizes 100k,1m --reps 15, 4 interleaved rounds. 1M orbit frame (ms):
+default 139.6 134.4 132.3 132.3 | cg1+fat 133.9 135.6 131.9 131.5   -> noise; canvas stage 27 -> 28-31 ms (slightly worse). Dropped.
+Baseline stages at 1M (SUB=1): key 5.0, occlude 76 (fill 69), outline 19, canvas 27, orbit 129 ms.
