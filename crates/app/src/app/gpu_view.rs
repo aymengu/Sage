@@ -439,7 +439,7 @@ impl Blender {
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
         // The other mesh objects of the scene, read from the document .
-        let others: Vec<(ObjectId, Vec<Vec3>, std::rc::Rc<Vec<Vec<u32>>>, Vec<u32>)> = self.others().into_iter().filter_map(|i| self.gpu_geometry(i)).collect();
+        let others: Vec<(usize, ObjectId, Vec<u32>)> = self.others().into_iter().filter_map(|i| self.gpu_geometry(i).map(|(id, key)| (i, id, key))).collect();
         if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import() && others.is_empty()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
@@ -535,7 +535,7 @@ impl Blender {
             k.push(f.to_bits());
         }
         k.extend_from_slice(&gk);
-        for (id, _, _, key) in &others {
+        for (_, id, key) in &others {
             k.push(id.0 as u32);
             k.extend_from_slice(key);
         }
@@ -650,11 +650,12 @@ impl Blender {
             }
         }
         // The other meshes: upload what changed, forget what left the scene.
-        self.gpu.others_gpu.retain(|id, _| others.iter().any(|o| o.0 == *id));
-        for (id, verts, polys, key) in others {
+        self.gpu.others_gpu.retain(|id, _| others.iter().any(|o| o.1 == *id));
+        for (slot, id, key) in others {
             if self.gpu.others_gpu.get(&id).is_some_and(|(old, _)| *old == key) {
                 continue;
             }
+            let Some((verts, polys)) = self.gpu_geometry_data(slot) else { continue };
             let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
             if let Ok(m) = Mesh::from_polygons(verts, &refs) {
                 self.gpu.others_gpu.insert(id, (key, renderer.upload(&m)));
