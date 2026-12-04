@@ -1,0 +1,9 @@
+#180 tried and dropped: normals + centres fused into one walk (front_flags, cache-miss path).
+1 vCPU / 4 GB, interleaved old/new binaries, min of 15-25 reps, same mesh (welded cube-sphere), perspective eye.
+faces      old ms   new ms
+100k       2.56     2.58
+500k       12.93    13.36
+1M         26.81 / 26.20 / 26.18   28.50 / 28.36 / 28.21   (new ~7 % slower, 3 of 3 rounds)
+Bit-identical flags (test on 5000 random faces incl. invalid ones). Reverted: the extra per-corner sum + the
+second Vec<V3> written per face cost more than the second gather saved.
+Baseline of the session (viewport_bench, 1M orbit): 143.8 ms / 7.0 fps, 1% low 6.8 fps; fill ~77, canvas ~31.6, outline ~22.8, key ~5.
