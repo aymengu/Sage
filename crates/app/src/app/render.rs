@@ -6,6 +6,7 @@ impl Render for Blender {
         let s = self.ui;
         let (w, h) = (f32::from(sz.width) / s, f32::from(sz.height) / s);
         self.tick(window);
+        self.bench_step(window, cx);
         self.gpu.scale = window.scale_factor() * s;
         if self.poll_import() | self.poll_file() {
             window.request_animation_frame();
@@ -17,7 +18,9 @@ impl Render for Blender {
         }
         self.gpu_prepare();
         self.begin_frame();
+        let span_build = super::bench::span("build");
         let mut dl = self.build(w, h);
+        drop(span_build);
         self.end_frame();
         if self.gpu.settling {
             window.request_animation_frame();
@@ -78,7 +81,10 @@ impl Render for Blender {
             root = root.child(
                 canvas(
                     |_b: Bounds<Pixels>, _w: &mut Window, _c: &mut App| (),
-                    move |b: Bounds<Pixels>, _: (), win: &mut Window, _c: &mut App| paint_prims(&prims, b.origin, s, win),
+                    move |b: Bounds<Pixels>, _: (), win: &mut Window, _c: &mut App| {
+                        let _s = super::bench::span("paint");
+                        paint_prims(&prims, b.origin, s, win)
+                    },
                 )
                 .absolute()
                 .size_full(),

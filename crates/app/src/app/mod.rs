@@ -20,6 +20,7 @@ mod multi;
 mod outliner;
 mod regionsel;
 mod files;
+pub(crate) mod bench;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
 pub(crate) use regionsel::SelOp;
@@ -204,6 +205,8 @@ pub(crate) struct Blender {
     gz_axis: Option<V3>,
     gpu: gpu_view::GpuView,
     /// Cached CPU work of the edit overlay and the outline (`overlay_cache.rs`).
+    /// The automated benchmark run (`SAGE_BENCH`), if any.
+    pub(crate) bench: Option<bench::Bench>,
     ovc: overlay_cache::OverlayCache,
 }
 
@@ -279,6 +282,7 @@ impl Blender {
             gz_axis: None,
             gpu: gpu_view::GpuView::new(),
             ovc: Default::default(),
+            bench: bench::Bench::from_env(),
         }
     }
 

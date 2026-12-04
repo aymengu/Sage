@@ -445,6 +445,7 @@ impl Blender {
 
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
+        let _s = super::bench::span("gpu_solid");
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
         // The other mesh objects of the scene, read from the document .
@@ -651,6 +652,7 @@ impl Blender {
         let t0 = Instant::now();
 
         // Upload only what changed: the tiny cube whenever it moves, the import once.
+        let span_up = super::bench::span("gpu_upload");
         if have_world && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
             let world = self.gpu_world(cube_vis);
             let polys: Vec<Vec<u32>> = self.ed.mesh.faces.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
@@ -676,6 +678,7 @@ impl Blender {
                 self.gpu.others_gpu.insert(id, (key, renderer.upload(&m)));
             }
         }
+        drop(span_up);
         let mut meshes: Vec<&GpuMesh> = vec![];
         if cube_vis {
             if let Some((_, m)) = &self.gpu.cube_gpu {
@@ -687,7 +690,10 @@ impl Blender {
         }
         meshes.extend(self.gpu.others_gpu.values().map(|(_, m)| m));
 
+        let span_draw = super::bench::span("gpu_draw_readback");
         let mut pixels = renderer.render_view_uploaded(&meshes, &view, &params, w, h);
+        drop(span_draw);
+        let _span_img = super::bench::span("gpu_image");
         // gpui wants premultiplied BGRA; the renderer outputs premultiplied RGBA.
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);

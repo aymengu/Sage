@@ -15,6 +15,7 @@ struct EditDots {
 impl Blender {
     // ───────────────────────── scene drawing ─────────────────────────
     pub(crate) fn draw_scene(&self, d: &mut Dl, r: R4) {
+        let _s = super::bench::span("draw_scene");
         let v = &self.view;
         let pr = self.proj(r);
         if v.overlays {
