@@ -421,7 +421,7 @@ impl Blender {
                 return;
             }
             // No undo step yet: the mesh edit commits as one step when the move is confirmed.
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None, label: "" });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, others: vec![], pre: None, back: None, label: "" });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -432,7 +432,13 @@ impl Blender {
                 return;
             }
             self.begin_xf(nm);
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None, label: "" });
+            // G moves every selected object together (not one whose parent is selected too: it follows that parent).
+            let others: Vec<(usize, V3)> = if mode == 'g' && !self.ancestor_selected(i) {
+                self.sel_slots().into_iter().filter(|j| *j != i && self.exists(*j) && !self.ancestor_selected(*j)).map(|j| (j, self.obj_pos(j))).collect()
+            } else {
+                vec![]
+            };
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], others, pre: None, back: None, label: "" });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -468,6 +474,14 @@ impl Blender {
                 // Back into the parent's space (a child of a moved / turned parent follows the mouse in the world).
                 let np = Transform::world_point_to_parent(par, Vec3::from(nw)).to_array();
                 self.live_xf(m.i, Some(np), None, None);
+                // The other selected objects move by the same world step the active one really made (snap included).
+                let step = sub(nw, org);
+                for (j, p0) in &m.others {
+                    let pj = self.parent_world(*j);
+                    let oj = pj.map_or(*p0, |p| p.transform_point3(Vec3::from(*p0)).to_array());
+                    let npj = Transform::world_point_to_parent(pj, Vec3::from(add(oj, step))).to_array();
+                    self.live_xf(*j, Some(npj), None, None);
+                }
             } else {
                 let l0 = rotinv(self.dir_to_parent(self.mesh_slot, w), self.cube_rot());
                 let l = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
