@@ -205,3 +205,17 @@ fn duplicate_selected_with_nothing_selected_is_no_step() {
     assert_eq!(p.undo_label().map(str::to_string), label);
     let _ = a;
 }
+
+#[test]
+fn duplicate_ops_change_nothing_until_run_and_match_duplicate_object() {
+    let mut p = Project::new();
+    let a = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
+    let count = p.doc().objects().count();
+    let (ops, copy) = p.duplicate_ops(a).unwrap();
+    assert_eq!(p.doc().objects().count(), count, "building the ops does not touch the document");
+    p.execute("Duplicate", forge_core::ops::Batch::new(ops)).unwrap();
+    assert_eq!(p.doc().objects().count(), count + 1);
+    assert_eq!(p.doc().object(copy).unwrap().name, "Cube.001");
+    assert_ne!(p.mesh_id_of(a).unwrap(), p.mesh_id_of(copy).unwrap());
+    assert!(p.doc().selection() != [copy], "the app keeps selection as session state, so the ops leave it alone");
+}
