@@ -47,6 +47,52 @@ impl Blender {
         (t0 > 0.0 || pr.ortho).then(|| [0, 1, 2].map(|i| o[i] + d[i] * t0))
     }
 
+    /// Where the ray through screen point `p` first hits the surface of a visible mesh (the working copy of the
+    /// active mesh and every other visible mesh, all faces, nearest wins, so it also works from behind and in
+    /// X-ray). `None` when it hits nothing.
+    pub(crate) fn surface_hit(&self, r: R4, p: [f32; 2]) -> Option<V3> {
+        let pr = self.proj(r);
+        let (o, d) = if pr.ortho {
+            let a = (p[0] - pr.cx) * pr.dist / pr.fp;
+            let b = -(p[1] - pr.cy) * pr.dist / pr.fp;
+            ([0, 1, 2].map(|i| pr.e[i] + pr.b.r[i] * a + pr.b.u[i] * b), pr.b.f)
+        } else {
+            let a = (p[0] - pr.cx) / pr.fp;
+            let b = -(p[1] - pr.cy) / pr.fp;
+            (pr.e, [0, 1, 2].map(|i| pr.b.r[i] * a + pr.b.u[i] * b + pr.b.f[i]))
+        };
+        let mut best: Option<f32> = None;
+        let mut test = |verts: &[V3], faces: &[Vec<usize>]| {
+            for f in faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|k| *k < verts.len())) {
+                for k in 1..f.len() - 1 {
+                    if let Some(t) = ray_triangle(o, d, verts[f[0]], verts[f[k]], verts[f[k + 1]]) {
+                        if best.is_none_or(|b| t < b) {
+                            best = Some(t);
+                        }
+                    }
+                }
+            }
+        };
+        for i in 0..self.nslots() {
+            if !self.visible(i) || !self.is_mesh(i) {
+                continue;
+            }
+            if i == self.mesh_slot {
+                let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+                test(&verts, &self.ed.mesh.faces);
+            } else if let Some(wm) = self.world_mesh(i) {
+                test(&wm.verts, &wm.faces);
+            }
+        }
+        best.map(|t| [0, 1, 2].map(|i| o[i] + d[i] * t))
+    }
+
+    /// Where the 3D cursor goes for a press / drag at `p`: on the surface of the mesh under the mouse, otherwise
+    /// on the ground plane.
+    pub(crate) fn cursor_target(&self, r: R4, p: [f32; 2]) -> Option<V3> {
+        self.surface_hit(r, p).or_else(|| self.unproject(r, p))
+    }
+
     /// Outward unit normals of the edit mesh's faces for the world-space vertices `verts`, from the
     /// winding of the faces (`forge_geometry::normals`). This used to flip a normal that pointed toward the
     /// middle of the mesh, which is wrong on every concave shape (an extruded column, an L, steps): walls
@@ -128,4 +174,28 @@ impl Blender {
         self.view.cam = !self.view.cam;
         self.view.ortho = false;
     }
+}
+
+/// Moller-Trumbore: the distance along `d` (not normalised) from `o` to triangle `a b c`, when the ray hits it in front of `o`.
+fn ray_triangle(o: V3, d: V3, a: V3, b: V3, c: V3) -> Option<f32> {
+    let cross = |u: V3, v: V3| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let h = cross(d, e2);
+    let det = dot(e1, h);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(o, a);
+    let u = dot(s, h) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = dot(e2, q) * inv;
+    (t > 1e-6).then_some(t)
 }

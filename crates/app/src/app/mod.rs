@@ -73,6 +73,8 @@ pub(crate) enum Drag {
     Zoom,
     Sculpt,
     Annot,
+    /// 3D Cursor tool held down: the cursor follows the mouse over the surface.
+    Cursor,
     Slide(&'static str, f32, f32, u8, f32, f32),
     Num(u8, u8, f32, f32),
     Scrub(f32, f32),
