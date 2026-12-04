@@ -164,6 +164,34 @@ impl Blender {
             pr.ok(q).then(|| pr.s(q))
         };
         let mesh = self.edit_mesh();
+        if self.ed.mode == SelectMode::Face {
+            // Faces are judged by their middle and by whether most of the face can be seen, not by all their
+            // corners being visible (a corner on a silhouette or a wall edge often fails the depth test, which
+            // made the box pick only a few faces).
+            let occ = self.occluder(&pr);
+            let all = |v: usize| -> Option<[f32; 2]> {
+                let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
+                pr.ok(q).then(|| pr.s(q))
+            };
+            let hit = Selection::none(mesh.pos.len()).box_select(&mesh, all, a, b, SelectMode::Face, false);
+            let seen: BTreeSet<usize> = self
+                .front_faces(&pr)
+                .into_iter()
+                .filter(|(i, p)| hit.faces.contains(i) && occ.as_ref().is_none_or(|o| o.face_mostly_visible(&pr, p)))
+                .map(|(i, _)| i)
+                .collect();
+            let faces: BTreeSet<usize> = if subtract {
+                self.ed.select.faces.difference(&seen).copied().collect()
+            } else if extend {
+                self.ed.select.faces.union(&seen).copied().collect()
+            } else {
+                seen
+            };
+            let next = Selection::from_faces(&mesh, &faces);
+            self.say(&format!("Box select: {} faces", next.faces.len()));
+            self.ed.select = next;
+            return;
+        }
         let next = if subtract { self.ed.select.box_subtract(&mesh, project, a, b, self.ed.mode) } else { self.ed.select.box_select(&mesh, project, a, b, self.ed.mode, extend) };
         let (v, e, f) = (next.vert_count(), next.edges.len(), next.faces.len());
         self.ed.select = next;

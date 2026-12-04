@@ -291,7 +291,7 @@ impl Blender {
         let m = e.modifiers;
         if self.modal.as_ref().is_some_and(|m| m.pre.is_some()) {
             if dy != 0.0 {
-                self.modal_step(if dy < 0.0 { 1 } else { -1 });
+                self.modal_step(if dy > 0.0 { 1 } else { -1 });
             }
             return;
         }

@@ -205,9 +205,6 @@ impl Blender {
             Err(e) => self.say(e),
             Ok((keep, faces)) => {
                 self.ed.checkpoint();
-                if !faces.is_empty() {
-                    self.ed.mode = SelectMode::Face;
-                }
                 let made = if faces.is_empty() { "Joined two points with an edge".to_string() } else { format!("Filled {} face(s)", faces.len()) };
                 self.put_edit_mesh(m, &keep, &faces);
                 self.commit_edit("Fill", None);
