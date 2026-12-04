@@ -191,6 +191,28 @@ impl Blender {
         }
     }
 
+    /// F in Edit Mode: a closed loop of picked loose edges becomes a face (and the view switches to face mode so it
+    /// stays picked), or two picked points get a loose edge between them. One undo step.
+    pub(crate) fn fill_selected(&mut self) {
+        if !self.edit {
+            return self.say("Fill works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        match m.fill(&self.ed.select) {
+            Err(e) => self.say(e),
+            Ok((keep, faces)) => {
+                self.ed.checkpoint();
+                if !faces.is_empty() {
+                    self.ed.mode = SelectMode::Face;
+                }
+                let made = if faces.is_empty() { "Joined two points with an edge".to_string() } else { format!("Filled {} face(s)", faces.len()) };
+                self.put_edit_mesh(m, &keep, &faces);
+                self.commit_edit("Fill", None);
+                self.say(made);
+            }
+        }
+    }
+
     /// M in Edit Mode: merge the selected vertices into one at their average (Merge at Center). One undo step.
     pub(crate) fn merge_selected(&mut self) {
         if !self.edit {

@@ -1074,6 +1074,80 @@ impl EditMesh {
         removed
     }
 
+    /// Blender's F, for loose geometry. Every closed loop of picked loose edges (each point on exactly two of
+    /// them, three or more points) becomes one face and its edges stop being loose; a loose edge counts as
+    /// picked when it is in the pick or both its ends are. With no such loop, exactly two picked points that
+    /// no edge joins yet get a loose edge between them. Refused, with nothing changed, otherwise. Returns
+    /// the points to keep picked and the new faces (empty when an edge was made).
+    pub fn fill<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<(Vec<usize>, BTreeSet<usize>), String> {
+        let verts: BTreeSet<usize> = sel.verts_in(self).into_iter().collect();
+        let edges: BTreeSet<(usize, usize)> = sel.edges_in(self).into_iter().collect();
+        let cand: Vec<(usize, usize)> = self.loose.iter().copied().filter(|(a, b)| edges.contains(&(*a, *b)) || (verts.contains(a) && verts.contains(b))).collect();
+        let mut adj: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (a, b) in &cand {
+            adj.entry(*a).or_default().push(*b);
+            adj.entry(*b).or_default().push(*a);
+        }
+        // Walk every connected piece; keep the ones that are a simple closed loop.
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut loops: Vec<Vec<usize>> = vec![];
+        for &start in adj.keys() {
+            if seen.contains(&start) {
+                continue;
+            }
+            let mut comp = vec![start];
+            let mut stack = vec![start];
+            seen.insert(start);
+            while let Some(v) = stack.pop() {
+                for &n in &adj[&v] {
+                    if seen.insert(n) {
+                        comp.push(n);
+                        stack.push(n);
+                    }
+                }
+            }
+            if comp.len() < 3 || comp.iter().any(|v| adj[v].len() != 2) {
+                continue;
+            }
+            // Walk the loop from its lowest point towards its lower neighbour (a fixed, repeatable order).
+            let first = *comp.iter().min().unwrap();
+            let mut ring = vec![first];
+            let mut prev = first;
+            let mut cur = *adj[&first].iter().min().unwrap();
+            while cur != first {
+                ring.push(cur);
+                let next = adj[&cur].iter().copied().find(|n| *n != prev).unwrap();
+                prev = cur;
+                cur = next;
+            }
+            loops.push(ring);
+        }
+        if !loops.is_empty() {
+            let first_new = self.faces.len();
+            for ring in &loops {
+                for k in 0..ring.len() {
+                    self.loose.remove(&key(ring[k], ring[(k + 1) % ring.len()]));
+                }
+                self.faces.push(ring.clone());
+            }
+            let keep: Vec<usize> = loops.iter().flatten().copied().collect();
+            return Ok((keep, (first_new..self.faces.len()).collect()));
+        }
+        if verts.len() == 2 {
+            let mut it = verts.iter().copied();
+            let (a, b) = (it.next().unwrap(), it.next().unwrap());
+            if a >= self.pos.len() || b >= self.pos.len() {
+                return Err("Fill: pick two points".into());
+            }
+            if self.loose.contains(&key(a, b)) || self.edge_faces().contains_key(&key(a, b)) {
+                return Err("Fill: those two points are already joined by an edge".into());
+            }
+            self.loose.insert(key(a, b));
+            return Ok((vec![a, b], BTreeSet::new()));
+        }
+        Err("Fill: pick loose edges that form a closed loop of three or more, or two points to join".into())
+    }
+
     /// Collapses the selected vertices (two or more) into one new vertex at their average position
     /// (Blender's Merge at Center). Faces that lose corners shrink (a quad with two merged corners
     /// becomes a triangle); faces left with fewer than three corners disappear. Refused, with nothing
@@ -1712,6 +1786,59 @@ mod tests {
         let mut c = m.clone();
         assert_eq!(c.remove_loose(&flags(10, &[0, 1]), &BTreeSet::new()), 0);
         assert_eq!(c, m);
+    }
+
+    fn loose_ring(n: usize) -> EditMesh {
+        let pos = (0..n).map(|i| [i as f32, (i * i) as f32, 0.0]).collect();
+        let loose = (0..n).map(|i| key(i, (i + 1) % n)).collect();
+        EditMesh { pos, faces: vec![], creases: BTreeMap::new(), loose }
+    }
+
+    #[test]
+    fn fill_turns_a_closed_loop_of_loose_edges_into_a_face_and_stops_them_being_loose() {
+        for n in [3, 4, 7] {
+            let mut m = loose_ring(n);
+            let (keep, faces) = m.fill(&flags(n, &(0..n).collect::<Vec<_>>())).unwrap();
+            assert_eq!((m.faces.len(), m.loose.len(), keep.len(), faces.len()), (1, 0, n, 1));
+            assert_eq!(m.faces[0].len(), n);
+            assert!(m.to_mesh(None).unwrap().loose_edges().is_empty());
+        }
+        // Picked by edges instead of points.
+        let mut m = loose_ring(4);
+        let sel = crate::select::Selection { verts: flags(4, &[]), edges: m.loose.clone(), faces: BTreeSet::new() };
+        assert!(m.fill(&sel).is_ok());
+        assert_eq!(m.faces.len(), 1);
+    }
+
+    #[test]
+    fn fill_refuses_open_chains_forks_and_an_unpicked_loop_and_changes_nothing() {
+        // Open chain of three points.
+        let mut m = loose_ring(4);
+        m.loose.remove(&key(3, 0));
+        let before = m.clone();
+        assert!(m.fill(&flags(4, &[0, 1, 2, 3])).is_err());
+        assert_eq!(m, before);
+        // A point with three edges is not a simple loop.
+        let mut m = loose_ring(4);
+        m.loose.insert(key(0, 2));
+        let before = m.clone();
+        assert!(m.fill(&flags(4, &[0, 1, 2, 3])).is_err());
+        assert_eq!(m, before);
+        // Loop exists but only some of it is picked.
+        let mut m = loose_ring(4);
+        assert!(m.fill(&flags(4, &[0, 1, 2])).is_err());
+        assert!(m.faces.is_empty());
+    }
+
+    #[test]
+    fn fill_on_two_points_makes_a_loose_edge_unless_they_are_already_joined() {
+        let mut m = cube();
+        let (keep, faces) = m.fill(&flags(8, &[0, 6])).unwrap();
+        assert_eq!((keep, faces.len(), m.loose.len(), m.faces.len()), (vec![0, 6], 0, 1, 6));
+        assert!(m.fill(&flags(8, &[0, 6])).is_err(), "already a loose edge");
+        let (a, b) = (m.faces[0][0], m.faces[0][1]);
+        assert!(m.fill(&flags(8, &[a, b])).is_err(), "already a face edge");
+        assert!(m.fill(&flags(8, &[1])).is_err());
     }
 
     #[test]
