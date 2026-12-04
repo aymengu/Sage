@@ -3,7 +3,7 @@
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Cmd {
-    New, Save, Open, Quit, UiUp, UiDown, UiReset, Undo, Redo, HideSel, HideUns, Deselect, UnhideAll, Restore, Render, Start, End, Play,
+    New, Save, SaveAs, Open, Quit, UiUp, UiDown, UiReset, Undo, Redo, HideSel, HideUns, Deselect, UnhideAll, Restore, Render, Start, End, Play,
     Wire, Xray, Overlays, Gizmo, ResetView, Frame, Help, ModeObject, ModeEdit, ModeSculpt, Del, ClearLoc,
     ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Duplicate, Fill, MakeRound, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), CopyDetail, PasteDetail, Clipboard, SelectCopies, ReplaceCopies, SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeMenu, MergeCenter, MergeCursor, MergeCollapse, MergeFirst, MergeLast, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
 }

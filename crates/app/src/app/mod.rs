@@ -16,6 +16,7 @@ mod clipboard;
 mod occlude;
 mod multi;
 mod outliner;
+mod files;
 mod test_world;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
@@ -39,22 +40,6 @@ pub(crate) struct Snap {
     pub(crate) sel: Option<usize>,
     /// Which slot the edit session / Test world work on (`Blender.mesh_slot`), so undo and redo put it back.
     pub(crate) mesh_slot: usize,
-}
-/// File > Save keeps the app state and the edit mesh with its selection (an in-memory stand-in for
-/// a project file, README What next 0c).
-#[derive(Clone)]
-pub(crate) struct Saved {
-    pub(crate) snap: Snap,
-    pub(crate) mesh: EditMesh,
-    pub(crate) select: Selection,
-    pub(crate) mode: SelectMode,
-    /// The cube slot was the Test world (its `ObjectRole`); opening restores the role.
-    pub(crate) world: bool,
-    /// Which of the three slots (camera, cube, light) had an object, and their base transforms and
-    /// keyframes. Opening re-adds the missing ones and removes the extra ones.
-    pub(crate) present: Vec<bool>,
-    pub(crate) xf: Vec<Transform>,
-    pub(crate) anim: Vec<Option<Animation>>,
 }
 #[derive(Clone)]
 pub(crate) struct Modal {
@@ -128,7 +113,10 @@ pub(crate) struct Blender {
     pub(crate) collapsed: Vec<ObjectId>,
     pub(crate) out_scroll: usize,
     pub(crate) out_rect: Option<R4>,
-    saved: Option<Saved>,
+    /// The scene file (Ctrl S writes here), the open file dialog, and whether the last Open / New already warned about unsaved changes.
+    pub(crate) file: Option<std::path::PathBuf>,
+    pub(crate) file_job: Option<(files::FileJob, Box<dyn FnMut() -> gpu_view::Pick>)>,
+    pub(crate) discard_ok: bool,
     edit: bool,
     /// The document: today it holds the editable object as one mesh object (more in What next 0b).
     /// Only `EditSession::commit` writes to it, through `tl`.
@@ -192,7 +180,9 @@ impl Blender {
             collapsed: vec![],
             out_scroll: 0,
             out_rect: None,
-            saved: None,
+            file: None,
+            file_job: None,
+            discard_ok: false,
             edit: false,
             ed,
             proj,

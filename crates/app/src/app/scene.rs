@@ -11,7 +11,7 @@ use crate::prelude::*;
 
 /// The built-in object as a mesh (also what Add puts back after it was deleted): a quad sphere, a cube
 /// with two subdivision levels applied and every point pushed onto the sphere of radius 1 (98 points, 96 quads).
-fn cube_mesh() -> forge_geometry::Mesh {
+pub(crate) fn cube_mesh() -> forge_geometry::Mesh {
     forge_geometry::quad_sphere(1.0, 2).to_mesh(None).expect("the built-in quad sphere is a valid mesh")
 }
 
@@ -408,98 +408,13 @@ impl Blender {
         self.edit = false;
         self.modal = None;
         self.mesh_slot = SLOT_CUBE;
+        self.file = None;
+        self.collapsed.clear();
+        self.out_scroll = 0;
         self.sel = Some(SLOT_CUBE);
         self.cursor = [0.0; 3];
         self.view = View::new();
         self.frame = 1;
         self.playing = 0;
-    }
-
-    pub(crate) fn save_scene(&mut self) {
-        self.saved = Some(Saved {
-            snap: self.snapshot(),
-            mesh: self.ed.mesh.clone(),
-            select: self.ed.select.clone(),
-            mode: self.ed.mode,
-            world: self.world(),
-            present: (0..self.nslots()).map(|i| self.exists(i)).collect(),
-            xf: (0..self.nslots()).map(|i| self.base_xf(i)).collect(),
-            anim: (0..self.nslots()).map(|i| self.proj.doc().animation(self.objs[i]).cloned()).collect(),
-        });
-        self.say("Saved");
-    }
-
-    /// Opening is one undo step (Ctrl Z returns to what you had), mesh included. A slot the saved scene
-    /// has and the scene now lacks gets a new object; one the scene has and the saved one lacks is removed.
-    pub(crate) fn open_scene(&mut self) {
-        match self.saved.clone() {
-            Some(s) => {
-                let (before, was) = (self.snapshot(), self.world());
-                self.ed.checkpoint();
-                // App state, objects, transforms, keyframes and the mesh are ONE undo step.
-                self.tl.begin(&mut self.proj, "Open scene", before);
-                for i in 0..self.nslots() {
-                    let id = self.objs[i];
-                    let mut added = None;
-                    // The cube slot is the Test world or not, as saved.
-                    let role = if s.world { ObjectRole::EndlessWorld } else { ObjectRole::Normal };
-                    // Objects added after the save (slots the saved scene does not know) are removed again.
-                    let ops: Vec<Box<dyn Op>> = match (self.exists(i), s.present.get(i).copied().unwrap_or(false)) {
-                        (true, true) => {
-                            let mut ops: Vec<Box<dyn Op>> = vec![
-                                Box::new(SetTransform { id, transform: s.xf[i] }),
-                                Box::new(SetAnimation { id, animation: s.anim[i].clone() }),
-                            ];
-                            if i == SLOT_CUBE {
-                                ops.push(Box::new(SetRole { id, role }));
-                            }
-                            ops
-                        }
-                        (true, false) => vec![Box::new(RemoveObject { id })],
-                        (false, true) => {
-                            let (mut ops, new) = self.new_slot_ops(i, None);
-                            ops.push(Box::new(SetTransform { id: new, transform: s.xf[i] }));
-                            ops.push(Box::new(SetAnimation { id: new, animation: s.anim[i].clone() }));
-                            if i == SLOT_CUBE {
-                                ops.push(Box::new(SetRole { id: new, role }));
-                            }
-                            added = Some(new);
-                            ops
-                        }
-                        (false, false) => vec![],
-                    };
-                    if ops.is_empty() {
-                        continue;
-                    }
-                    match self.tl.live(&mut self.proj, Box::new(Batch::new(ops))) {
-                        Ok(()) => {
-                            if let Some(new) = added {
-                                self.objs[i] = new;
-                            }
-                        }
-                        Err(e) => self.say(format!("Open scene: {e}")),
-                    }
-                }
-                // The saved selection; the slots are the objects just made current. The world role was
-                // restored by the ops above, so only the view needs to follow.
-                let mut snap = s.snap;
-                snap.objs = self.objs.clone();
-                self.apply_snap(snap);
-                self.leave_world_view(was);
-                self.edit = false;
-                self.modal = None;
-                // Without a cube there is no mesh to commit (the group still closes as one step).
-                if self.exists(self.mesh_slot) {
-                    self.ed.mesh = s.mesh;
-                    self.ed.select = s.select;
-                    self.ed.mode = s.mode;
-                    if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Open scene") {
-                        self.say(format!("Open scene: {e}"));
-                    }
-                }
-                self.say("Opened saved scene");
-            }
-            None => self.say("Nothing saved yet"),
-        }
     }
 }
