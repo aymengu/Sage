@@ -79,7 +79,7 @@ impl Blender {
             if ax >= 0 {
                 let mut e = [0.0_f32; 3];
                 e[ax as usize] = 1.0;
-                let org = if x.mode == 'g' && x.obj { x.pos } else { self.obj_pos(x.i) };
+                let org = if x.mode == 'g' && x.obj { self.parent_world(x.i).map_or(x.pos, |p| p.transform_point3(Vec3::from(x.pos)).to_array()) } else { self.obj_wpos(x.i) };
                 if let Some(l) = pr.line(sub(org, mul(e, 200.0)), add(org, mul(e, 200.0))) {
                     d.lines(&[l], 1.0, c([0xe8465a, 0x8cc63e, 0x3f8df0][ax as usize]));
                 }

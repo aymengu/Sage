@@ -421,8 +421,8 @@ impl Blender {
             if !self.visible(i) {
                 return;
             }
-            if mode != 'g' && i != 1 {
-                self.say("Only the Cube has rotation and scale");
+            if mode != 'g' && i != self.mesh_slot {
+                self.say("Only meshes have rotation and scale");
                 return;
             }
             self.begin_xf(nm);
@@ -440,7 +440,10 @@ impl Blender {
         let pr = self.proj(area);
         let t = d[0] - d[1];
         if m.mode == 'g' {
-            let at = if m.obj { m.pos } else { self.obj_pos(self.mesh_slot) };
+            // `m.pos` is the object's own (parent-space) position; its origin in the world is what the mouse moves.
+            let par = if m.obj { self.parent_world(m.i) } else { None };
+            let org = par.map_or(m.pos, |p| p.transform_point3(Vec3::from(m.pos)).to_array());
+            let at = if m.obj { org } else { self.obj_pos(self.mesh_slot) };
             let depth = (if pr.ortho { pr.dist } else { pr.q(at)[2] }).max(0.05);
             let k = depth / pr.fp;
             let mut w = [0, 1, 2].map(|n: usize| pr.b.r[n] * d[0] * k - pr.b.u[n] * d[1] * k);
@@ -452,13 +455,15 @@ impl Blender {
                 }
             }
             if m.obj {
-                let mut np = add(m.pos, w);
+                let mut nw = add(org, w);
                 if self.snap {
-                    np = np.map(|v| (v * 4.0).round() / 4.0);
+                    nw = nw.map(|v| (v * 4.0).round() / 4.0);
                 }
+                // Back into the parent's space (a child of a moved / turned parent follows the mouse in the world).
+                let np = Transform::world_point_to_parent(par, Vec3::from(nw)).to_array();
                 self.live_xf(m.i, Some(np), None, None);
             } else {
-                let l0 = rotinv(w, self.cube_rot());
+                let l0 = rotinv(self.dir_to_parent(self.mesh_slot, w), self.cube_rot());
                 let l = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
                 for k2 in &m.sel {
                     self.ed.mesh.pos[*k2] = add(m.cv[*k2], l);
@@ -488,6 +493,18 @@ impl Blender {
                     av = (av / stp).round() * stp;
                 }
                 rr[ax] = av;
+                if let Some(par) = self.parent_world(m.i) {
+                    // A child turns about the WORLD axis you see, whatever its parent's own turn is.
+                    let mut e = [0.0_f32; 3];
+                    e[ax] = 1.0;
+                    let mut delta = t * 0.01;
+                    if self.snap {
+                        let stp = 5.0 * D2R;
+                        delta = (delta / stp).round() * stp;
+                    }
+                    let start = Transform::from_trs_euler(Vec3::ZERO, Vec3::from(m.rot), Vec3::ONE);
+                    rr = start.rotated_in_world(Some(par), Vec3::from(e), delta).euler_xyz().to_array();
+                }
                 self.live_xf(self.mesh_slot, None, Some(rr), None);
             } else {
                 let mut f = (t * 0.005 + 1.0).max(0.01);
@@ -609,7 +626,7 @@ impl Blender {
                     let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
                     let kk = depth / pr.fp;
                     let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
-                    let l0 = rotinv(w, self.cube_rot());
+                    let l0 = rotinv(self.dir_to_parent(self.mesh_slot, w), self.cube_rot());
                     let lv = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
                     nv[i] = add(self.ed.mesh.pos[i], mul(lv, f));
                 }
