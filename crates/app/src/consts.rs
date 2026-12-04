@@ -25,6 +25,8 @@ pub(crate) const UI_SCALE_MIN: f32 = 0.8;
 pub(crate) const UI_SCALE_MAX: f32 = 2.5;
 
 /// How close (UI units) a click has to be to pick a vertex / an edge in Edit Mode; the nearest one inside wins.
+/// Holding Shift while dragging makes the mouse count this much (fine control, like Blender's precision mode).
+pub(crate) const FINE_SCALE: f32 = 0.1;
 pub(crate) const PICK_VERT_RADIUS: f32 = 20.0;
 pub(crate) const PICK_EDGE_RADIUS: f32 = 16.0;
 

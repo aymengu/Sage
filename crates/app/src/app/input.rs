@@ -130,8 +130,12 @@ impl Blender {
 
     pub(crate) fn on_down(&mut self, e: &MouseDownEvent, cx: &mut App) {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
-        self.mouse = p;
+        // While a tool runs, `mouse` is the fine-control position (see `on_move`): a click must not jump it.
+        if self.modal.is_none() {
+            self.mouse = p;
+        }
         self.last = p;
+        self.vx = p[0];
         self.mv = 0.0;
         let m = e.modifiers;
         if self.modal.is_some() {
@@ -209,9 +213,14 @@ impl Blender {
 
     pub(crate) fn on_move(&mut self, e: &MouseMoveEvent) {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
-        self.mouse = p;
-        self.slide_alt = e.modifiers.alt;
         let (dx, dy) = (p[0] - self.last[0], p[1] - self.last[1]);
+        // Shift = fine control, like Blender: movement counts a tenth while it is held, and what was moved
+        // stays (letting go does not jump). A running tool reads this slower mouse (`self.mouse`) and a
+        // slider / number drag reads `self.vx`; the real pointer is `p`.
+        let k = if e.modifiers.shift { FINE_SCALE } else { 1.0 };
+        self.mouse = if self.modal.is_some() { [self.mouse[0] + dx * k, self.mouse[1] + dy * k] } else { p };
+        self.vx += dx * k;
+        self.slide_alt = e.modifiers.alt;
         self.last = p;
         self.mv += dx.abs() + dy.abs();
         if e.pressed_button.is_none() && self.drag.is_some() {
@@ -255,10 +264,10 @@ impl Blender {
                     }
                 }
             }
-            Some(Drag::Slide(k, lo, hi, dec, x, w)) => self.slide_set(k, lo, hi, dec, x, w, p[0]),
+            Some(Drag::Slide(k, lo, hi, dec, x, w)) => self.slide_set(k, lo, hi, dec, x, w, self.vx),
             Some(Drag::Num(kind, ax, v0, x0)) => {
                 let speed = match kind { 0 => 0.02, 1 => 0.5, _ => 0.01 };
-                self.num_set(kind, ax as usize, v0 + (p[0] - x0) * speed);
+                self.num_set(kind, ax as usize, v0 + (self.vx - x0) * speed);
             }
             Some(Drag::Scrub(tr, ppf)) => self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32),
             Some(Drag::Box(..)) | Some(Drag::Row(_)) | None => {}
