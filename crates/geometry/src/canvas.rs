@@ -98,6 +98,56 @@ impl Canvas {
         // Squared distances decide the two easy cases (outside: nothing; well inside: full cover) so only the
         // one pixel wide rim pays for a square root.
         let (out2, in2) = ((r + 0.5) * (r + 0.5), if r > 0.5 { (r - 0.5) * (r - 0.5) } else { -1.0 });
+        let w = self.w as usize;
+        let (xs, xe) = (x0.max(0), x1.min(self.w as i32 - 1));
+        if xs > xe {
+            return;
+        }
+        let (c0, c1, c2) = (rgb[2] as f32, rgb[1] as f32, rgb[0] as f32); // B, G, R: the byte order of `px`
+        let solid = [rgb[2], rgb[1], rgb[0], 255];
+        for y in y0.max(0)..=y1.min(self.h as i32 - 1) {
+            let dy = y as f32 + 0.5 - c[1];
+            let dy2 = dy * dy;
+            // dx * dx >= 0, so d2 >= dy2: a row whose dy2 is already out of range has no pixel to draw.
+            if dy2 >= out2 {
+                continue;
+            }
+            let base = y as usize * w;
+            let row = &mut self.px[(base + xs as usize) * 4..(base + xe as usize + 1) * 4];
+            for (k, d) in row.chunks_exact_mut(4).enumerate() {
+                let dx = (xs + k as i32) as f32 + 0.5 - c[0];
+                let d2 = dx * dx + dy2;
+                if d2 >= out2 {
+                    continue;
+                }
+                if d2 <= in2 {
+                    d.copy_from_slice(&solid);
+                } else {
+                    // Same arithmetic, in the same order, as `blend`.
+                    let a = (r + 0.5 - d2.sqrt()).clamp(0.0, 1.0);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let keep = 1.0 - a;
+                    d[0] = (c0 * a + d[0] as f32 * keep + 0.5) as u8;
+                    d[1] = (c1 * a + d[1] as f32 * keep + 0.5) as u8;
+                    d[2] = (c2 * a + d[2] as f32 * keep + 0.5) as u8;
+                    d[3] = (255.0 * a + d[3] as f32 * keep + 0.5) as u8;
+                }
+            }
+        }
+    }
+
+    /// The straightforward disc (every pixel of the bounding box through `blend`), kept as the reference the
+    /// fast `disc` is tested and benchmarked against. Same pixels, slower.
+    #[doc(hidden)]
+    pub fn disc_plain(&mut self, c: [f32; 2], r: f32, rgb: [u8; 3]) {
+        if !(c[0].is_finite() && c[1].is_finite() && r.is_finite()) || r <= 0.0 {
+            return;
+        }
+        let (x0, x1) = ((c[0] - r - 1.0).floor() as i32, (c[0] + r + 1.0).ceil() as i32);
+        let (y0, y1) = ((c[1] - r - 1.0).floor() as i32, (c[1] + r + 1.0).ceil() as i32);
+        let (out2, in2) = ((r + 0.5) * (r + 0.5), if r > 0.5 { (r - 0.5) * (r - 0.5) } else { -1.0 });
         for y in y0.max(0)..=y1.min(self.h as i32 - 1) {
             let dy = y as f32 + 0.5 - c[1];
             for x in x0.max(0)..=x1.min(self.w as i32 - 1) {
@@ -192,5 +242,25 @@ mod tests {
             c.px.chunks_exact(4).map(|p| p[3] as u32).sum::<u32>()
         };
         assert!(ink(3.0) > ink(1.0) * 2);
+    }
+
+    #[test]
+    fn fast_disc_equals_plain_disc_on_random_discs() {
+        let mut st = 0x9e37_79b9_u32;
+        let mut rnd = || {
+            st = st.wrapping_mul(1664525).wrapping_add(1013904223);
+            (st >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut a = Canvas::new(64, 48);
+        a.px.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 7 % 251) as u8);
+        let mut b = Canvas::new(64, 48);
+        b.px.copy_from_slice(&a.px);
+        for _ in 0..4000 {
+            let (c, r) = ([rnd() * 90.0 - 13.0, rnd() * 70.0 - 11.0], rnd() * 6.0);
+            let col = [(rnd() * 255.0) as u8, (rnd() * 255.0) as u8, (rnd() * 255.0) as u8];
+            a.disc(c, r, col);
+            b.disc_plain(c, r, col);
+        }
+        assert_eq!(a.px, b.px);
     }
 }

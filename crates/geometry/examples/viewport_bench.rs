@@ -215,8 +215,10 @@ fn canvas_pass(w: u32, h: u32) -> u8 {
     }
     let lines_ms = tl.elapsed().as_secs_f64() * 1e3;
     let td = Instant::now();
+    let plain = std::env::var("REF_DISC").is_ok();
     for _ in 0..60_000 {
-        c.disc([rnd() * w as f32, rnd() * h as f32], 2.5, [255, 255, 255]);
+        let p = [rnd() * w as f32, rnd() * h as f32];
+        if plain { c.disc_plain(p, 2.5, [255, 255, 255]) } else { c.disc(p, 2.5, [255, 255, 255]) }
     }
     if std::env::var("SUB").is_ok() { eprintln!("  canvas: 60k lines {lines_ms:.1}ms, 60k discs {:.1}ms", td.elapsed().as_secs_f64() * 1e3); }
     c.px[c.px.len() / 2]
