@@ -995,6 +995,91 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Dissolves every flagged vertex that sits inside a closed fan of three or more faces (Blender's Dissolve
+    /// Vertices on a point with any number of edges): the faces around it become one polygon whose outline is
+    /// the ring of their outer edges, and the point is left unused. Skipped, with nothing changed for that
+    /// point: border points (the fan is open), points with a loose edge, points on a polygon another picked point
+    /// just made (neighbouring picks are taken one at a time, never merged into each other), and fans that
+    /// would not make one simple outline or would face the wrong way. Creases on the removed edges go with them. Does not renumber; returns the outline points.
+    fn dissolve_fans(&mut self, verts: &[bool]) -> Vec<usize> {
+        let loose_ends: HashSet<usize> = self.loose.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        let mut keep: Vec<usize> = vec![];
+        // Points on a polygon this call already made: a fan touching one would merge a merge, so it waits.
+        let mut touched: HashSet<usize> = HashSet::new();
+        for v in 0..self.pos.len() {
+            if !verts.get(v).copied().unwrap_or(false) || loose_ends.contains(&v) || touched.contains(&v) {
+                continue;
+            }
+            // Every face at v as (face, the other corners walking on from v).
+            let mut ring: Vec<(usize, Vec<usize>)> = vec![];
+            let mut twice = false;
+            for (fi, f) in self.faces.iter().enumerate() {
+                let hits = f.iter().filter(|x| **x == v).count();
+                twice |= hits > 1;
+                if let Some(k) = f.iter().position(|x| *x == v) {
+                    ring.push((fi, (1..f.len()).map(|j| f[(k + j) % f.len()]).collect()));
+                }
+            }
+            if twice || ring.len() < 3 {
+                continue;
+            }
+            // Chain the faces: the next one starts with the corner this one ends on.
+            let mut by_first: HashMap<usize, usize> = HashMap::new();
+            if ring.iter().enumerate().any(|(i, (_, p))| by_first.insert(p[0], i).is_some()) {
+                continue;
+            }
+            let (mut order, mut cur, mut closed) = (vec![0usize], 0usize, false);
+            while let Some(&n) = by_first.get(ring[cur].1.last().unwrap()) {
+                if n == 0 {
+                    closed = true;
+                    break;
+                }
+                if order.contains(&n) {
+                    break;
+                }
+                order.push(n);
+                cur = n;
+            }
+            if !closed || order.len() != ring.len() {
+                continue;
+            }
+            let mut outline: Vec<usize> = vec![];
+            for (i, idx) in order.iter().enumerate() {
+                let path = &ring[*idx].1;
+                outline.extend_from_slice(if i == 0 { &path[..] } else { &path[1..] });
+            }
+            if outline.last() == outline.first() {
+                outline.pop();
+            }
+            let distinct: HashSet<usize> = outline.iter().copied().collect();
+            if outline.len() < 3 || distinct.len() != outline.len() || distinct.contains(&v) {
+                continue;
+            }
+            // The merged polygon must face the way the faces it replaces did (not fold over or collapse).
+            let newell = |poly: &[usize]| {
+                let mut n = [0.0f32; 3];
+                for k in 0..poly.len() {
+                    let (a, b) = (self.pos[poly[k]], self.pos[poly[(k + 1) % poly.len()]]);
+                    n = [n[0] + (a[1] - b[1]) * (a[2] + b[2]), n[1] + (a[2] - b[2]) * (a[0] + b[0]), n[2] + (a[0] - b[0]) * (a[1] + b[1])];
+                }
+                n
+            };
+            let want = ring.iter().fold([0.0f32; 3], |s, (fi, _)| add(s, newell(&self.faces[*fi])));
+            if dot(newell(&outline), want) <= 1e-9 {
+                continue;
+            }
+            let gone: HashSet<usize> = ring.iter().map(|(fi, _)| *fi).collect();
+            let mut faces: Vec<Vec<usize>> = self.faces.iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, f)| f.clone()).collect();
+            faces.push(outline.clone());
+            self.faces = faces;
+            self.creases.retain(|(a, b), _| *a != v && *b != v);
+            touched.extend(outline.iter().copied());
+            touched.insert(v);
+            keep.extend(outline);
+        }
+        keep
+    }
+
     /// Removes each selected vertex that has exactly two edges (it only bends or splits an outline, like
     /// the ones dissolving a loop leaves behind) from the faces around it, so the faces stay as they are
     /// minus that corner. Vertices with other edge counts, and vertices whose face would drop below three
@@ -1002,6 +1087,8 @@ impl EditMesh {
     /// value. Refused, with nothing changed, when no vertex qualifies. Returns the two neighbours of every
     /// removed vertex (the vertices that now end the joined edges).
     pub fn dissolve_vertices(&mut self, verts: &[bool]) -> Result<Vec<usize>, String> {
+        let backup = self.clone();
+        let fan_keep = self.dissolve_fans(verts);
         let mut nbrs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.pos.len()];
         for f in &self.faces {
             for k in 0..f.len() {
@@ -1021,18 +1108,42 @@ impl EditMesh {
                 smallest[*v] = smallest[*v].min(f.len());
             }
         }
+        let mut at: Vec<Vec<usize>> = vec![vec![]; self.pos.len()];
+        for (fi, f) in self.faces.iter().enumerate() {
+            for v in f {
+                at[*v].push(fi);
+            }
+        }
+        let mut left: Vec<usize> = self.faces.iter().map(|f| f.len()).collect();
         let mut gone: HashSet<usize> = HashSet::new();
         for v in 0..self.pos.len() {
             // A neighbour already removed would change what "two edges" means, so take them one at a time.
-            if verts.get(v).copied().unwrap_or(false) && nbrs[v].len() == 2 && smallest[v] != usize::MAX && smallest[v] > 3 && nbrs[v].iter().all(|n| !gone.contains(n)) {
+            // Every face must also keep three corners (two opposite corners of one quad must not both go).
+            if verts.get(v).copied().unwrap_or(false)
+                && nbrs[v].len() == 2
+                && smallest[v] != usize::MAX
+                && smallest[v] > 3
+                && nbrs[v].iter().all(|n| !gone.contains(n))
+                && at[v].iter().all(|fi| left[*fi] > 3)
+            {
                 gone.insert(v);
+                for fi in &at[v] {
+                    left[*fi] -= 1;
+                }
             }
         }
         if gone.is_empty() {
-            return Err("Dissolve: select vertices that have exactly two edges (and sit on faces of four or more corners)".into());
+            if fan_keep.is_empty() {
+                *self = backup;
+                return Err("Dissolve: select vertices that sit inside a closed ring of faces, or that have exactly two edges (on faces of four or more corners)".into());
+            }
+            let mut out = self.clone();
+            let sel_new = out.compact(&fan_keep);
+            *self = out;
+            return Ok(sel_new);
         }
         let mut creases = self.creases.clone();
-        let mut keep: Vec<usize> = vec![];
+        let mut keep: Vec<usize> = fan_keep;
         for v in &gone {
             let n: Vec<usize> = nbrs[*v].iter().copied().collect();
             let (c1, c2) = (creases.remove(&key(*v, n[0])), creases.remove(&key(*v, n[1])));
@@ -2358,12 +2469,51 @@ mod tests {
     fn dissolve_vertices_leaves_real_corners_and_small_faces_alone_and_refuses_cleanly() {
         let mut c = cube();
         let before = c.clone();
-        assert!(c.dissolve_vertices(&vec![true; 8]).is_err(), "cube corners have three edges");
+        assert!(c.dissolve_vertices(&vec![false; 8]).is_err(), "nothing picked");
         assert_eq!(c, before);
         let mut tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], vec![vec![0, 1, 2]]);
         let t = tri.clone();
         assert!(tri.dissolve_vertices(&[true, true, true]).is_err());
         assert_eq!(tri, t);
+    }
+
+    #[test]
+    fn dissolving_a_vertex_merges_all_faces_around_it_into_one_polygon() {
+        // A cube corner (three edges, three quads) leaves a hexagon and a still-closed mesh.
+        let mut m = cube();
+        let kept = m.dissolve_vertices(&flags(8, &[0])).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), kept.len()), (7, 4, 6));
+        assert_eq!(m.faces.iter().map(|f| f.len()).max(), Some(6));
+        assert!(m.to_mesh(None).is_ok());
+        // The middle point of a 3x3 grid has four edges: the four quads become one octagon.
+        let mut g = grid3();
+        let centre = 5;
+        g.dissolve_vertices(&flags(16, &[centre])).unwrap();
+        assert_eq!((g.pos.len(), g.faces.len()), (15, 6));
+        assert!(g.faces.iter().any(|f| f.len() == 8));
+    }
+
+    #[test]
+    fn dissolving_a_border_point_or_a_point_with_a_loose_edge_is_refused_and_changes_nothing() {
+        let mut g = grid3();
+        let before = g.clone();
+        assert!(g.dissolve_vertices(&flags(16, &[1, 4])).is_err(), "border points have an open fan");
+        assert_eq!(g, before);
+        let mut m = cube();
+        m.extrude(&flags(8, &[0])).unwrap(); // corner 0 now has a loose whisker
+        let before = m.clone();
+        assert!(m.dissolve_vertices(&flags(9, &[0])).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn dissolving_a_vertex_drops_creases_on_its_edges_and_keeps_the_rest() {
+        let mut g = grid3();
+        g.creases.insert(key(5, 6), 1.0);
+        g.creases.insert(key(0, 1), 0.5);
+        g.dissolve_vertices(&flags(16, &[5])).unwrap();
+        assert_eq!(g.creases.len(), 1);
+        assert!(g.creases.values().all(|c| (*c - 0.5).abs() < 1e-6));
     }
 
     #[test]
