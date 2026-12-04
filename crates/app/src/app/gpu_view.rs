@@ -190,6 +190,28 @@ impl Blender {
         self.say("Patch surface: on (Shift+P to switch back; perspective only, no X-ray, no import)");
     }
 
+    /// The modifier stack changed: when a Multiresolution is shown at level 1 or more, make sure the patch renderer and the GPU
+    /// solid exist, and draw the next frame fresh.
+    pub(crate) fn multires_changed(&mut self) {
+        if self.multires_level().is_some() {
+            if self.gpu.patch.is_none() && !self.gpu.patch_failed {
+                match PatchRenderer::new() {
+                    Ok(r) => self.gpu.patch = Some(r),
+                    Err(e) => {
+                        self.gpu.patch_failed = true;
+                        self.say(format!("Multiresolution needs the patch surface, unavailable: {e}"));
+                    }
+                }
+            }
+            if !self.gpu.on {
+                self.gpu.on = self.ensure_renderer();
+            }
+        } else if !self.gpu.patch_on {
+            self.gpu.patch_polys = None;
+        }
+        self.gpu.drop_frame();
+    }
+
     /// Side panel / View menu: quick preview while the cage is being edited, on or off.
     pub(crate) fn toggle_patch_fast(&mut self) {
         self.gpu.patch_fast = !self.gpu.patch_fast;
@@ -453,6 +475,9 @@ impl Blender {
         let mc = [self.gv("mr", 1.0), self.gv("mg", 0.62), self.gv("mb", 0.4)];
         let patch_px = self.gv("patch_px", 3.0).clamp(1.0, 8.0);
         let patch_heat = self.gv("patch_heat", 0.0) > 0.5;
+        // Multiresolution (Properties > Modifiers): its Preview level is the surface depth, its creases switch can mute creases.
+        let mr = self.multires_level();
+        let mr_no_creases = mr.is_some() && !self.multires_creases();
         let (base, ambient, key) = match self.view.shading {
             2 => ([0.99, 0.99, 1.0], 178.0 / 255.0, 58.0 / 255.0),
             3 => (mc, 170.0 / 255.0, 70.0 / 255.0),
@@ -476,9 +501,12 @@ impl Blender {
         for p in &world {
             gk.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
         }
-        for ((a, b), w) in &self.ed.mesh.creases {
-            gk.extend([*a as u32, *b as u32, w.to_bits()]);
+        if !mr_no_creases {
+            for ((a, b), w) in &self.ed.mesh.creases {
+                gk.extend([*a as u32, *b as u32, w.to_bits()]);
+            }
         }
+        gk.push(mr_no_creases as u32);
         // Topology changes (extrude, inset, bevel, loop cut) rebuild the cage even when no corner moved.
         let mut topo: u32 = 0x811c_9dc5;
         for f in &self.ed.mesh.faces {
@@ -488,14 +516,14 @@ impl Blender {
             topo = (topo ^ 0xffff).wrapping_mul(16_777_619);
         }
         gk.push(topo);
-        let use_patch = self.gpu.patch_on
+        let use_patch = (self.gpu.patch_on || mr.is_some())
             && self.gpu.patch.is_some()
             && cube_vis
             && !pr.ortho
             && !self.view.xray
             && !self.gpu.has_import()
             && others.is_empty(); // the patch surface draws one mesh; with more in the scene the plain solid shows them all
-        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32];
+        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32, mr.unwrap_or(0)];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
             pr.e[0], pr.e[1], pr.e[2], pr.b.r[0], pr.b.r[1], pr.b.r[2],
@@ -543,7 +571,8 @@ impl Blender {
                 // bicubic patch then covers less of the singular corner area, so the fit is closer and the
                 // normal jumps across patch edges stay under about half a degree.
                 // The quick preview skips that refinement and the exact limit-patch fit, which is what made dragging slow.
-                let cage = make_cage(&self.ed.mesh.faces, &world, &self.ed.mesh.creases, if live { 24 } else { 100 });
+                let no_creases = BTreeMap::new();
+                let cage = make_cage(&self.ed.mesh.faces, &world, if mr_no_creases { &no_creases } else { &self.ed.mesh.creases }, if live { 24 } else { 100 });
                 let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
                 let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
                 match up {
@@ -564,7 +593,7 @@ impl Blender {
             )
             .with_focus_dist(view.dist);
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            let params = PatchParams { occlusion: !rebuild && !landed, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
+            let params = PatchParams { occlusion: !rebuild && !landed, lmax: mr.unwrap_or(5), auto_lmax: mr.is_none(), target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
             let patch_count = cage_gpu.patch_count() as f64;
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             // The budget controller moves the LOD scale between frames; a still camera would

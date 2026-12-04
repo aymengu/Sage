@@ -84,6 +84,8 @@ pub(crate) enum Drag {
     Row(usize),
     /// Modifier row pressed: it moves up / down the stack with the mouse.
     ModRow(usize),
+    /// Modifier Preview slider held: row, bar start x, bar width, and the level it had (right-click puts it back).
+    ModSlide(usize, f32, f32, u8),
     /// Select Circle held down: the bool is "takes out" (Ctrl), so every stamp along the way subtracts instead of adds.
     Circle(bool),
     /// Select Lasso held down: the outline so far is `Blender.lasso`.
@@ -171,6 +173,11 @@ pub(crate) struct Blender {
     mod_sel: usize,
     /// Where the first stack row was drawn last frame (for drag-to-reorder).
     mod_list_y: f32,
+    /// What a drag in progress started from, so right-click can put it back (see `cancel_drag`): the slider's old value (`None` =
+    /// it had none), the timeline frame, the modifier stack and its selected row.
+    slide_orig: Option<f32>,
+    scrub_orig: i32,
+    mod_orig: Option<(Vec<modifiers::Modifier>, usize)>,
     rendered: bool,
     ann: Vec<Vec<[f32; 2]>>,
     meas: Vec<V3>,
@@ -246,6 +253,9 @@ impl Blender {
             mods: vec![],
             mod_sel: 0,
             mod_list_y: 0.0,
+            slide_orig: None,
+            scrub_orig: 0,
+            mod_orig: None,
             rendered: false,
             ann: vec![],
             meas: vec![],
