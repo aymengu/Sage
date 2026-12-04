@@ -13,7 +13,6 @@
 
 use forge_geometry::canvas::Canvas;
 use forge_geometry::fast::{Fp, SilhouetteTopo};
-use forge_geometry::normals::outward_face_normals;
 use forge_geometry::raster::DepthBuffer;
 use std::time::Instant;
 
@@ -167,22 +166,13 @@ fn occlude(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], w: f32, h: f32) -> Depth
 
 fn outline(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], topo: &SilhouetteTopo, buf: &DepthBuffer) -> usize {
     let tt = std::env::var("SUB").is_ok().then(Instant::now);
-    let normals = outward_face_normals(pos, faces);
-    let front: Vec<bool> = faces
-        .iter()
-        .enumerate()
-        .map(|(k, f)| {
-            let mut c = [0.0_f32; 3];
-            for v in f {
-                for i in 0..3 {
-                    c[i] += pos[*v][i];
-                }
-            }
-            let inv = 1.0 / f.len() as f32;
-            let cen = [c[0] * inv, c[1] * inv, c[2] * inv];
-            dot(normals[k], [cam.e[0] - cen[0], cam.e[1] - cen[1], cam.e[2] - cen[2]]) > 0.0
-        })
-        .collect();
+    // REF_FRONT=1 = the old per-frame normals + centroid gather (same flags); default = cached frame data.
+    let eye = forge_geometry::normals::Eye::Point(cam.e);
+    let front: Vec<bool> = if std::env::var("REF_FRONT").is_ok() {
+        forge_geometry::normals::front_flags(pos, faces, eye)
+    } else {
+        forge_geometry::normals::front_flags_cached(pos, faces, eye)
+    };
     if let Some(t) = tt { eprintln!("  normals+front {:.1}ms", t.elapsed().as_secs_f64()*1e3); }
     let t2 = Instant::now();
     let edges = topo.edges(&front);

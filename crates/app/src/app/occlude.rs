@@ -180,18 +180,9 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
 /// from the camera (a front-facing face next to a back-facing one) and open borders, as screen segments.
 /// `verts` are world points. With an occluder, only the parts not behind a face are kept.
 pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], occ: Option<&Occluder>) -> Vec<[f32; 4]> {
-    let normals = forge_geometry::normals::outward_face_normals(verts, faces);
-    let front: Vec<bool> = faces
-        .iter()
-        .enumerate()
-        .map(|(k, f)| {
-            if f.len() < 3 || f.iter().any(|v| *v >= verts.len()) {
-                return false;
-            }
-            let cen = mul(f.iter().fold([0.0_f32; 3], |a, q| add(a, verts[*q])), 1.0 / f.len() as f32);
-            if pr.ortho { dot(normals[k], pr.b.ph) > 0.0 } else { dot(normals[k], sub(pr.e, cen)) > 0.0 }
-        })
-        .collect();
+    // Normals and centres are cached per mesh (an orbit frame is one flat pass); same flags as computing them here.
+    let eye = if pr.ortho { forge_geometry::normals::Eye::Dir(pr.b.ph) } else { forge_geometry::normals::Eye::Point(pr.e) };
+    let front = forge_geometry::normals::front_flags_cached(verts, faces, eye);
     let mut out = vec![];
     for (a, b) in forge_geometry::fast::silhouette_edges_cached(faces, &front, verts.len()) {
         match occ {
