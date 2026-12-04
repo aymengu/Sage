@@ -59,3 +59,7 @@ pub(crate) const DENSE_MIN_EDGE_PX: f32 = 2.5;
 pub(crate) const MAX_DRAWN_EDGES: usize = 60_000;
 /// More visible points than this in vertex mode: only picked points get a dot.
 pub(crate) const DENSE_POINTS: usize = 30_000;
+/// More drawn edges, or more points / face dots, than this: the edit wire and points are drawn into ONE cached image
+/// (`overlay_cache.rs`, `forge_geometry::canvas`) instead of being sent to gpui as thousands of vector primitives
+/// every frame. Fewer stay crisp vector paths.
+pub(crate) const RASTER_ABOVE: usize = 4_000;

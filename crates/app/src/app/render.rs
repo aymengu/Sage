@@ -20,7 +20,7 @@ impl Render for Blender {
         if self.gpu.settling {
             window.request_animation_frame();
         }
-        for old in std::mem::take(&mut self.gpu.retired) {
+        for old in std::mem::take(&mut self.gpu.retired).into_iter().chain(self.take_retired_overlay_images()) {
             let _ = window.drop_image(old);
         }
         self.hits = std::mem::take(&mut dl.hits);
