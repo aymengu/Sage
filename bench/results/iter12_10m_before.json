@@ -1,0 +1,3 @@
+[
+{"target":"10m","polygons":10000086,"objects":1,"verts":10000088,"reps":2,"key_ms":82.779,"occlude_ms":363.533,"outline_ms":358.517,"canvas_ms":25.871,"orbit_frame_ms":650.422,"orbit_frame_min_ms":648.504,"orbit_fps":1.54,"orbit_1pct_low_fps":1.53,"hover_fps":12.1,"cpu_pct":99,"peak_rss_mib":1497,"bench_seconds":6.59,"gpu_pct":null,"vram_mib":null}
+]

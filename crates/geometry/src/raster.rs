@@ -16,6 +16,17 @@ fn ceil_fast(v: f32) -> f32 {
     }
 }
 
+/// What `DepthBuffer::probe_face` found out about one face.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FaceProbe {
+    /// Fewer than 3 corners, a bad index, or a bounding box without a cell centre: nothing to draw.
+    Skip,
+    /// A corner is behind the near plane: the caller clips this face.
+    Behind,
+    /// Fill it.
+    Draw,
+}
+
 pub struct DepthBuffer {
     x0: f32,
     y0: f32,
@@ -97,6 +108,7 @@ impl DepthBuffer {
     /// from these corners can write a cell: the same conservative test `triangle` makes per triangle, done once per
     /// face. A triangle's box lies inside the face's box and its margin is no wider, so whenever this says "skip",
     /// `triangle` would have skipped every triangle of the face too (#160).
+    #[cfg(test)]
     #[inline]
     fn misses_every_centre(&self, corners: impl Iterator<Item = [f32; 3]>) -> bool {
         let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
@@ -112,6 +124,43 @@ impl DepthBuffer {
             return false; // let `triangle` judge odd input exactly as before
         }
         ceil_fast(lo_x - 0.5 - m) + ceil_fast(0.5 - m - hi_x) > 0.0 || ceil_fast(lo_y - 0.5 - m) + ceil_fast(0.5 - m - hi_y) > 0.0
+    }
+
+    /// The checks `fill_range` made face by face, in ONE pass over the corners: too few corners / index out of
+    /// range -> `Skip`; a corner behind the near plane (NaN x) -> `Behind`; no cell centre in the box
+    /// (`misses_every_centre`, same arithmetic in the same order) -> `Skip`; otherwise `Draw`.
+    #[inline]
+    fn probe_face(&self, sv: &[[f32; 3]], f: &[usize]) -> FaceProbe {
+        if f.len() < 3 {
+            return FaceProbe::Skip;
+        }
+        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        let (mut bad, mut behind) = (false, false);
+        for &k in f {
+            let Some(p) = sv.get(k) else {
+                bad = true;
+                continue;
+            };
+            behind |= p[0].is_nan();
+            let (x, y) = ((p[0] - self.x0) / self.cell, (p[1] - self.y0) / self.cell);
+            lo_x = lo_x.min(x);
+            hi_x = hi_x.max(x);
+            lo_y = lo_y.min(y);
+            hi_y = hi_y.max(y);
+        }
+        if bad {
+            return FaceProbe::Skip;
+        }
+        if behind {
+            return FaceProbe::Behind;
+        }
+        let m = 1e-3 * ((hi_x - lo_x) + (hi_y - lo_y)) + 1e-5;
+        if m.is_finite()
+            && (ceil_fast(lo_x - 0.5 - m) + ceil_fast(0.5 - m - hi_x) > 0.0 || ceil_fast(lo_y - 0.5 - m) + ceil_fast(0.5 - m - hi_y) > 0.0)
+        {
+            return FaceProbe::Skip;
+        }
+        FaceProbe::Draw
     }
 
     /// An empty buffer with the same rectangle and cell size.
@@ -197,17 +246,15 @@ fn fill_range(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize>], firs
     let mut skipped = vec![];
     let mut pts: Vec<[f32; 2]> = Vec::with_capacity(8);
     for (j, f) in faces.iter().enumerate() {
-        if f.len() < 3 || f.iter().any(|k| *k >= sv.len()) {
-            continue;
-        }
-        if f.iter().any(|k| sv[*k][0].is_nan()) {
-            skipped.push(first + j);
-            continue;
-        }
-        // Most faces of a dense mesh are smaller than a cell and hold no cell centre: drop them before the
-        // convexity test and the per-triangle setup (identical output, #160).
-        if buf.misses_every_centre(f.iter().map(|k| sv[*k])) {
-            continue;
+        // One walk over the face's corners does the index check, the behind-the-near-plane check and the
+        // bounding-box reject (#160) that used to be three walks, each gathering the same `sv` entries (#168b).
+        match buf.probe_face(sv, f) {
+            FaceProbe::Skip => continue,
+            FaceProbe::Behind => {
+                skipped.push(first + j);
+                continue;
+            }
+            FaceProbe::Draw => {}
         }
         if f.len() == 3 {
             buf.triangle(sv[f[0]], sv[f[1]], sv[f[2]]);
@@ -574,6 +621,47 @@ mod tests {
             assert!(fast.d.iter().zip(&slow.d).all(|(x, y)| x.to_bits() == y.to_bits()), "depth differs at cell {cell}");
             assert!(fast.slope.iter().zip(&slow.slope).all(|(x, y)| x.to_bits() == y.to_bits()), "slope differs at cell {cell}");
             assert!(fast.d.iter().any(|v| v.is_finite()), "test drew nothing");
+        }
+    }
+
+    /// The one-pass probe must decide exactly like the three separate checks it replaced (#168b): too few corners /
+    /// bad index -> skip, a NaN-x corner -> clip, no cell centre in the box -> skip, else draw.
+    #[test]
+    fn probe_face_matches_the_three_old_checks() {
+        let mut seed = 0x9E3779B97F4A7C15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f32 / (1u64 << 53) as f32
+        };
+        for cell in [0.7f32, 1.0, 1.8, 4.0] {
+            let buf = DepthBuffer::new(0.0, 0.0, 200.0, 120.0, cell);
+            let mut sv: Vec<[f32; 3]> = (0..400)
+                .map(|_| {
+                    let s = if rnd() < 0.5 { 0.3 } else { 30.0 };
+                    [rnd() * 220.0 - 10.0, rnd() * 140.0 - 10.0 + s * 0.0, rnd()]
+                })
+                .collect();
+            for p in sv.iter_mut().step_by(37) {
+                p[0] = f32::NAN;
+            }
+            for _ in 0..60_000 {
+                let n = (rnd() * 7.0) as usize; // 0..=6 corners
+                let base = (rnd() * 395.0) as usize;
+                let spread = if rnd() < 0.8 { 3 } else { 400 };
+                let f: Vec<usize> = (0..n).map(|_| ((base + (rnd() * spread as f32) as usize) % 400) + if rnd() < 0.01 { 400 } else { 0 }).collect();
+                let old = if f.len() < 3 || f.iter().any(|k| *k >= sv.len()) {
+                    FaceProbe::Skip
+                } else if f.iter().any(|k| sv[*k][0].is_nan()) {
+                    FaceProbe::Behind
+                } else if buf.misses_every_centre(f.iter().map(|k| sv[*k])) {
+                    FaceProbe::Skip
+                } else {
+                    FaceProbe::Draw
+                };
+                assert_eq!(buf.probe_face(&sv, &f), old, "face {f:?} cell {cell}");
+            }
         }
     }
 }
