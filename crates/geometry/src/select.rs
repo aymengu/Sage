@@ -135,6 +135,10 @@ impl Selection {
     /// usual quad-mesh vertex): at such a vertex it continues along the one edge that shares no face
     /// with the edge it arrived on. It stops at poles (any other valence), at boundaries, and when it
     /// closes back on its start. Edges the mesh does not have are ignored.
+    ///
+    /// Loose edges (no face) form wire loops: at a vertex with exactly two edges and no face the loop
+    /// continues along the other edge, so a picked loose edge selects its whole chain (or closed ring)
+    /// up to a fork, a dead end or a face.
     pub fn edge_loops(&self, m: &EditMesh) -> Self {
         let topo = Topo::new(m);
         let mut out = BTreeSet::new();
@@ -332,7 +336,7 @@ impl Selection {
         }
     }
 
-    /// Vertex neighbours through face edges (cyclic, each pair once is enough here).
+    /// Vertex neighbours through face edges and loose edges (each pair once is enough here).
     fn neighbour_pairs(m: &EditMesh) -> Vec<(usize, usize)> {
         let n = m.pos.len();
         let mut out = Vec::new();
@@ -341,12 +345,13 @@ impl Selection {
                 out.push((f[k], f[(k + 1) % f.len()]));
             }
         }
+        out.extend(m.loose.iter().copied().filter(|(a, b)| *a < n && *b < n));
         out
     }
 
     /// Select more: every vertex that shares an edge with a selected vertex joins (Blender's
     /// Ctrl Numpad+). Worked out on vertices, so in edge / face mode the result is the complete
-    /// edges / faces that grown vertex set contains. A vertex with no edge (loose) grows nothing.
+    /// edges / faces that grown vertex set contains. Loose edges count as edges; a lone point grows nothing.
     pub fn select_more(&self, m: &EditMesh) -> Self {
         let n = m.pos.len();
         let mut verts: Vec<bool> = (0..n).map(|v| self.verts.get(v).copied().unwrap_or(false)).collect();
@@ -363,8 +368,8 @@ impl Selection {
 
     /// Select less (Ctrl Numpad-): a selected vertex stays only if every vertex it shares an edge
     /// with is selected too, so the selection loses its outer ring. The exact inverse of
-    /// `select_more` only for selections that were grown by it. A loose vertex has no edge to lose
-    /// and stays.
+    /// `select_more` only for selections that were grown by it. Loose edges count as edges; a lone
+    /// point has no edge to lose and stays.
     pub fn select_less(&self, m: &EditMesh) -> Self {
         let n = m.pos.len();
         let mut verts: Vec<bool> = (0..n).map(|v| self.verts.get(v).copied().unwrap_or(false)).collect();
@@ -452,6 +457,10 @@ impl<'a> Topo<'a> {
                 faces_at[*v] += 1;
             }
         }
+        for e in m.loose.iter().filter(|(a, b)| *a < n && *b < n && a != b) {
+            at[e.0].insert(*e);
+            at[e.1].insert(*e);
+        }
         Self { m, at, faces_at }
     }
 
@@ -461,6 +470,10 @@ impl<'a> Topo<'a> {
 
     /// The edge a loop continues along when it arrives at `v` on `e`.
     fn next(&self, e: (usize, usize), v: usize) -> Option<(usize, usize)> {
+        // Wire vertex: two edges, no face (a point in a chain of loose edges).
+        if self.faces_at[v] == 0 && self.at[v].len() == 2 {
+            return self.at[v].iter().find(|x| **x != e).copied();
+        }
         if self.at[v].len() != 4 || self.faces_at[v] != 4 {
             return None;
         }
@@ -486,7 +499,7 @@ impl<'a> Topo<'a> {
         out.insert(start);
         for first in [start.1, start.0] {
             let (mut e, mut v) = (start, first);
-            for _ in 0..=self.m.faces.len() * 4 {
+            for _ in 0..=self.m.faces.len() * 4 + self.m.loose.len() {
                 let Some(nx) = self.next(e, v) else { break };
                 if nx == start {
                     break;
@@ -882,5 +895,61 @@ mod tests {
         let tri = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], vec![vec![0, 1, 2], vec![1, 3, 2]]);
         let s = Selection::none(4).toggle_face(&tri, 0).toggle_face(&tri, 1);
         assert_eq!(s.face_loops_from_faces(&tri).faces, s.faces, "triangles are never crossed");
+    }
+
+    /// Points 0..n in a row with no faces, joined by loose edges along `chain` (pairs).
+    fn wire(n: usize, chain: &[(usize, usize)]) -> EditMesh {
+        let mut m = EditMesh::new((0..n).map(|i| [i as f32, 0., 0.]).collect(), Vec::new());
+        m.loose = chain.iter().map(|(a, b)| (*a.min(b), *a.max(b))).collect();
+        m
+    }
+
+    #[test]
+    fn a_loose_chain_loops_end_to_end_and_a_closed_ring_comes_back_round() {
+        let m = wire(5, &[(0, 1), (1, 2), (2, 3), (3, 4)]);
+        let s = Selection::none(5).toggle_edge(&m, 2, 3).edge_loops(&m);
+        assert_eq!(counts(&s), (5, 4, 0));
+        let ring = wire(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+        let s = Selection::none(4).toggle_edge(&ring, 0, 1).edge_loops(&ring);
+        assert_eq!(counts(&s), (4, 4, 0));
+    }
+
+    #[test]
+    fn a_loose_loop_stops_at_a_fork_and_at_a_face() {
+        // 0-1-2 with a third edge 1-3 at 1: the loop through 0-1 stops at the fork.
+        let m = wire(4, &[(0, 1), (1, 2), (1, 3)]);
+        let s = Selection::none(4).toggle_edge(&m, 0, 1).edge_loops(&m);
+        assert_eq!(s.edges, BTreeSet::from([(0, 1)]));
+        // A whisker 16-17-18 hanging off grid corner 15 stops at the corner, and the grid loop
+        // through 15 does not run onto the whisker.
+        let mut g = grid();
+        g.pos.extend([[4., 4., 0.], [5., 4., 0.]]);
+        g.loose = BTreeSet::from([(15, 16), (16, 17)]);
+        let s = Selection::none(18).toggle_edge(&g, 16, 17).edge_loops(&g);
+        assert_eq!(s.edges, BTreeSet::from([(15, 16), (16, 17)]));
+        let s = Selection::none(18).toggle_edge(&g, 1, 5).edge_loops(&g);
+        assert!(s.edges.iter().all(|e| !g.loose.contains(e)));
+        assert_eq!(s.edges.len(), 3);
+    }
+
+    #[test]
+    fn select_more_and_less_go_through_loose_edges() {
+        let m = wire(5, &[(0, 1), (1, 2), (2, 3), (3, 4)]);
+        let s = Selection::none(5).toggle_vert(&m, 2).select_more(&m);
+        assert_eq!(s.verts, vec![false, true, true, true, false]);
+        assert_eq!(counts(&s), (3, 2, 0));
+        let back = s.select_less(&m);
+        assert_eq!(back.verts, vec![false, false, true, false, false]);
+        // From the grid corner out along a whisker, and back.
+        let mut g = grid();
+        g.pos.push([4., 4., 0.]);
+        g.loose = BTreeSet::from([(15, 16)]);
+        let s = Selection::none(17).toggle_vert(&g, 15).select_more(&g);
+        assert!(s.verts[16] && s.edges.contains(&(15, 16)));
+        // Less drops the grid ring (11, 14); the corner keeps all its neighbours and the whisker
+        // tip's only neighbour is picked, so both stay.
+        let less = s.select_less(&g);
+        let on: Vec<usize> = (0..17).filter(|v| less.verts[*v]).collect();
+        assert_eq!(on, vec![15, 16]);
     }
 }
