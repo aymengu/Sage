@@ -669,6 +669,7 @@ impl Blender {
                 self.sv("prop_on", 1.0 - v);
                 self.say(if v > 0.5 { "Proportional Editing Off" } else { "Proportional Editing On" });
             }
+            "a" if !self.edit && !self.sculpt && !rep => self.select_all_objects(),
             "a" if self.edit => self.ed.select = Selection::from_verts(&self.edit_mesh(), vec![true; self.ed.mesh.pos.len()]),
             // Edit Mode: 1 / 2 / 3 pick the select mode (also as typed unshifted on AZERTY: & é ").
             "1" | "&" if self.edit && !rep => self.set_select_mode(SelectMode::Vertex),
