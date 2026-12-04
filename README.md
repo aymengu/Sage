@@ -100,6 +100,8 @@ This section is the project's memory. Whoever picks the work up reads it instead
 | 1M | 220 -> 95 ms | 404 -> 374 ms | mesh buffers ~144 -> 46 MiB |
 | 5M | crash -> 650 ms | crash -> 1654 ms | buffers 229 MiB; 10M still dies (out of memory on 7 GB) |
 
+**#178 moved points are rewritten in place** (`Renderer::upload_faces` / `update_points`). Bottleneck: every sculpt stamp or drag built a `Vec` per face, a `Mesh`, new triangles and new buffers. Same faces (fingerprint) now only recompute vertices (threaded) into the existing buffer. `sculpt_stroke`, `gpu_upload`, before (#177) -> after (`app_178_update_points.jsonl`): 100k 9.3 -> 3.4 ms, 500k 49 -> 13, 1M 95 -> 27, 5M 650 -> 167.
+
 **Older headless benchmark (CPU stages only):**
 Run `cargo run --release -p forge-geometry --example viewport_bench -- --sizes 100k,500k,1m,5m,10m [--reps N] --out bench/results --name <label>` (prints a table, writes JSON; `SUB=1` prints outline sub-stages, `REF_FILL=1` uses the old per-corner fill). It builds a welded cube-sphere of N polygons and times what the app does per frame: `key` (mesh fingerprint, every frame), `occlude` (depth buffer), `outline` (normals + silhouette), `canvas` (dense overlay image, 60k edges + 60k points, fixed work), `orbit` = all four (a cache-miss frame), `hover` = key only. It also prints CPU %, peak RSS, 1% low (slowest of the reps). **GPU %, VRAM, real FPS and the scene object count (always 1) are NOT measured**: there is no GPU here; `fps` is 1000 / CPU frame ms, an upper bound. 2 vCPU sandbox, 1600x900 viewport. Compare only runs from the same machine; JSON of each run is in `bench/results/`.
 
@@ -187,6 +189,7 @@ Gain: about 2-4 % of the occlude stage (~2 ms of ~135 at 1M); it removes redunda
 - Workflow: one branch per piece of work, a PR, squash-merge to `main`, headless tests green first. After squash-merging a stack of PRs, run `check-app.sh` on `main` before the next step.
 
 ### Progress log (newest first; one or two sentences each; keep 10)
+- **#178 sculpt / drag upload:** same-topology edits rewrite vertices in place; 1M upload 95 -> 27 ms. Pixel test against a fresh upload.
 - **#177 indexed GPU meshes:** fixes the crash past ~1.86M quads, 1M upload 220 -> 95 ms, buffers 3x smaller (table under Performance). Run under software Vulkan only.
 - **#176 in-app benchmark:** `SAGE_BENCH` + `scripts/bench-app.sh`; the app was run (Xvfb, software Vulkan) and timed. Found: GPU solid draw / upload and the Edit overlay cost far more than the headless bench showed, and meshes over ~1.86M quads crash.
 - **#175 viewport perf (kept, derived):** `update_gpu_solid` built the edited mesh's world points (`cube_world` + `Vec<V3>` -> `Vec<Vec3>`) on every frame before comparing the GPU key, though only an exact fit, a patch rebuild or a cube upload use them; now built on demand (`gpu_world`). Avoids at least the 6.2 ms batched transform per 1M points (`xform_bench`) plus a 12 MB copy on every unchanged frame. `check-app.sh` green; **app not run**, not measured in-app.

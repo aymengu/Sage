@@ -197,12 +197,48 @@ impl std::fmt::Display for RenderError {
 }
 impl std::error::Error for RenderError {}
 
+/// A face corner: an index into the point list.
+pub trait Index: Copy + Sync {
+    fn ix(self) -> usize;
+}
+impl Index for u32 {
+    fn ix(self) -> usize {
+        self as usize
+    }
+}
+impl Index for usize {
+    fn ix(self) -> usize {
+        self
+    }
+}
+
+/// A point of a mesh.
+pub trait Point: Copy + Sync {
+    fn xyz(self) -> [f32; 3];
+}
+impl Point for Vec3 {
+    fn xyz(self) -> [f32; 3] {
+        self.to_array()
+    }
+}
+impl Point for [f32; 3] {
+    fn xyz(self) -> [f32; 3] {
+        self
+    }
+}
+
+/// Where a vertex's data comes from, so moved points can be written again without rebuilding anything:
+/// (point, face whose normal it carries or `NONE`).
+type Source = (u32, u32);
+
+const NONE: u32 = u32::MAX;
+
 /// Newell's normal of a polygon, normalised (the same sums as `Mesh::face_normal`).
-fn face_normal(pos: &[Vec3], f: &[u32]) -> Vec3 {
+fn face_normal<P: Point, I: Index>(pos: &[P], f: &[I]) -> Vec3 {
     let mut n = Vec3::ZERO;
     for k in 0..f.len() {
-        let a = pos[f[k] as usize];
-        let b = pos[f[(k + 1) % f.len()] as usize];
+        let a = Vec3::from_array(pos[f[k].ix()].xyz());
+        let b = Vec3::from_array(pos[f[(k + 1) % f.len()].ix()].xyz());
         n.x += (a.y - b.y) * (a.z + b.z);
         n.y += (a.z - b.z) * (a.x + b.x);
         n.z += (a.x - b.x) * (a.y + b.y);
@@ -218,23 +254,23 @@ fn face_normal(pos: &[Vec3], f: &[u32]) -> Vec3 {
 /// points as its provoking vertex (a corner that is in all of its fan triangles) and its triangles are written rotated
 /// so that corner comes first; only a face whose candidates are taken gets a copy of a point. A closed quad mesh needs
 /// about one vertex per face instead of six, with the same triangles, winding and normals.
-fn build_parts<'a>(
-    pos: &[Vec3],
-    faces: impl Iterator<Item = &'a [u32]>,
+fn build_parts<'a, P: Point, I: Index + 'a>(
+    pos: &[P],
+    faces: impl Iterator<Item = &'a [I]>,
     max_verts: usize,
     max_indices: usize,
-    mut emit: impl FnMut(&[Vertex], &[u32]),
+    mut emit: impl FnMut(&[Vertex], &[u32], &[Source]),
 ) {
-    const NONE: u32 = u32::MAX;
+    let mut sources: Vec<Source> = Vec::with_capacity((pos.len() + pos.len() / 8).min(max_verts));
     let mut local = vec![NONE; pos.len()];
     let mut used: Vec<u32> = Vec::new();
     let mut verts: Vec<Vertex> = Vec::with_capacity((pos.len() + pos.len() / 8).min(max_verts));
     let mut claimed: Vec<bool> = Vec::with_capacity(verts.capacity());
     let mut idx: Vec<u32> = Vec::with_capacity((pos.len() * 6).min(max_indices));
     let mut li: Vec<u32> = Vec::with_capacity(8);
-    for face in faces {
+    for (fi, face) in faces.enumerate() {
         let m = face.len();
-        if m < 3 || face.iter().any(|&i| i as usize >= pos.len()) {
+        if m < 3 || face.iter().any(|&i| i.ix() >= pos.len()) {
             continue;
         }
         // A face too big for an empty part cannot be drawn at all.
@@ -242,8 +278,9 @@ fn build_parts<'a>(
             continue;
         }
         if verts.len() + m + 1 > max_verts || idx.len() + 3 * (m - 2) > max_indices {
-            emit(&verts, &idx);
+            emit(&verts, &idx, &sources);
             verts.clear();
+            sources.clear();
             claimed.clear();
             idx.clear();
             for p in used.drain(..) {
@@ -252,12 +289,14 @@ fn build_parts<'a>(
         }
         li.clear();
         for &p in face {
-            let mut v = local[p as usize];
+            let p = p.ix();
+            let mut v = local[p];
             if v == NONE {
                 v = verts.len() as u32;
-                local[p as usize] = v;
-                used.push(p);
-                verts.push(Vertex { pos: pos[p as usize].to_array(), normal: [0.0; 3] });
+                local[p] = v;
+                used.push(p as u32);
+                verts.push(Vertex { pos: pos[p].xyz(), normal: [0.0; 3] });
+                sources.push((p as u32, NONE));
                 claimed.push(false);
             }
             li.push(v);
@@ -269,12 +308,14 @@ fn build_parts<'a>(
             2
         } else {
             li[0] = verts.len() as u32;
-            verts.push(Vertex { pos: pos[face[0] as usize].to_array(), normal: [0.0; 3] });
+            verts.push(Vertex { pos: pos[face[0].ix()].xyz(), normal: [0.0; 3] });
+            sources.push((face[0].ix() as u32, NONE));
             claimed.push(false);
             0
         };
         let v = li[first] as usize;
         verts[v].normal = n;
+        sources[v].1 = fi as u32;
         claimed[v] = true;
         if first == 0 {
             for k in 1..m - 1 {
@@ -286,14 +327,43 @@ fn build_parts<'a>(
         }
     }
     if !idx.is_empty() {
-        emit(&verts, &idx);
+        emit(&verts, &idx, &sources);
     }
+}
+
+/// The vertices of a part again, from moved points and the same faces. Split over threads when there are many.
+fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[Source]) -> Vec<Vertex> {
+    let mut out = vec![Vertex { pos: [0.0; 3], normal: [0.0; 3] }; sources.len()];
+    let fill = |out: &mut [Vertex], src: &[Source]| {
+        for (v, &(p, f)) in out.iter_mut().zip(src) {
+            v.pos = pos[p as usize].xyz();
+            if f != NONE {
+                v.normal = face_normal(pos, &faces[f as usize]).to_array();
+            }
+        }
+    };
+    const PER_THREAD: usize = 50_000;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(sources.len() / PER_THREAD).max(1);
+    if threads == 1 {
+        fill(&mut out, sources);
+        return out;
+    }
+    let per = sources.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (o, s) in out.chunks_mut(per).zip(sources.chunks(per)) {
+            let fill = &fill;
+            scope.spawn(move || fill(o, s));
+        }
+    });
+    out
 }
 
 struct Part {
     verts: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// Kept only for meshes made by `upload_faces` (see `update_points`).
+    sources: Vec<Source>,
 }
 
 /// A mesh already uploaded to the GPU. Re-use it across frames so orbiting a large model
@@ -303,6 +373,9 @@ pub struct GpuMesh {
     parts: Vec<Part>,
     triangles: usize,
     bytes: u64,
+    /// Points and faces it was built from, for `update_points`.
+    points: usize,
+    faces: usize,
 }
 
 impl GpuMesh {
@@ -449,19 +522,47 @@ impl Renderer {
 
     /// Triangulate `mesh` and upload it once.
     pub fn upload(&self, mesh: &Mesh) -> GpuMesh {
-        let max = self.device.limits().max_buffer_size;
-        let max_verts = (max / std::mem::size_of::<Vertex>() as u64).min(u32::MAX as u64 - 1) as usize;
-        let max_indices = (max / 4).min(u32::MAX as u64 - 1) as usize;
-        self.upload_limited(mesh, max_verts, max_indices)
+        let (mv, mi) = self.part_limits();
+        self.upload_limited(mesh, mv, mi)
     }
 
-    fn upload_limited(&self, mesh: &Mesh, max_verts: usize, max_indices: usize) -> GpuMesh {
-        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0 };
-        build_parts(mesh.positions(), mesh.iter_faces(), max_verts, max_indices, |v, i| self.push_part(&mut out, v, i));
+    /// Upload a mesh given as points and faces, without building a [`Mesh`] first, remembering enough for
+    /// [`Renderer::update_points`] when only the points move.
+    pub fn upload_faces<P: Point, I: Index>(&self, pos: &[P], faces: &[Vec<I>]) -> GpuMesh {
+        let (mv, mi) = self.part_limits();
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: faces.len() };
+        build_parts(pos, faces.iter().map(|f| f.as_slice()), mv, mi, |v, i, s| self.push_part(&mut out, v, i, s.to_vec()));
         out
     }
 
-    fn push_part(&self, mesh: &mut GpuMesh, verts: &[Vertex], idx: &[u32]) {
+    /// Move the points of a mesh made by [`Renderer::upload_faces`]: positions and normals are rewritten in the
+    /// buffers it already has, indices stay. `faces` MUST be the ones it was uploaded with (the caller knows when
+    /// its topology changed). Returns false, doing nothing, if the counts do not match: upload it again then.
+    pub fn update_points<P: Point, I: Index>(&self, mesh: &mut GpuMesh, pos: &[P], faces: &[Vec<I>]) -> bool {
+        if mesh.points != pos.len() || mesh.faces != faces.len() || mesh.parts.iter().any(|p| p.sources.is_empty()) {
+            return false;
+        }
+        for part in &mesh.parts {
+            let verts = refresh_vertices(pos, faces, &part.sources);
+            self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&verts));
+        }
+        true
+    }
+
+    fn part_limits(&self) -> (usize, usize) {
+        let max = self.device.limits().max_buffer_size;
+        let max_verts = (max / std::mem::size_of::<Vertex>() as u64).min(u32::MAX as u64 - 1) as usize;
+        let max_indices = (max / 4).min(u32::MAX as u64 - 1) as usize;
+        (max_verts, max_indices)
+    }
+
+    fn upload_limited(&self, mesh: &Mesh, max_verts: usize, max_indices: usize) -> GpuMesh {
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: mesh.point_count(), faces: mesh.face_count() };
+        build_parts(mesh.positions(), mesh.iter_faces(), max_verts, max_indices, |v, i, _| self.push_part(&mut out, v, i, vec![]));
+        out
+    }
+
+    fn push_part(&self, mesh: &mut GpuMesh, verts: &[Vertex], idx: &[u32], sources: Vec<Source>) {
         let make = |label, data: &[u8], usage| {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -476,7 +577,7 @@ impl Renderer {
         let ib = make("indices", bytemuck::cast_slice(idx), wgpu::BufferUsages::INDEX);
         mesh.bytes += vb.size() + ib.size();
         mesh.triangles += idx.len() / 3;
-        mesh.parts.push(Part { verts: vb, indices: ib, count: idx.len() as u32 });
+        mesh.parts.push(Part { verts: vb, indices: ib, count: idx.len() as u32, sources });
     }
 
     /// Like [`Renderer::render_view`] but for a mesh uploaded earlier.
@@ -733,8 +834,8 @@ mod tests {
             }
         }
         let idx: Vec<u32> = (0..v.len() as u32).collect();
-        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0 };
-        r.push_part(&mut out, &v, &idx);
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: mesh.face_count() };
+        r.push_part(&mut out, &v, &idx, vec![]);
         out
     }
 
@@ -793,12 +894,47 @@ mod tests {
     fn indexed_upload_shares_vertices() {
         let (mut verts, mut tris) = (0, 0);
         let m = bumpy(64);
-        build_parts(m.positions(), m.iter_faces(), usize::MAX, usize::MAX, |v, i| {
+        build_parts(m.positions(), m.iter_faces(), usize::MAX, usize::MAX, |v, i, _| {
             verts += v.len();
             tris += i.len() / 3;
         });
         assert_eq!(tris, m.iter_faces().map(|f| f.len() - 2).sum::<usize>());
         assert!(verts < m.point_count() * 5 / 4, "{verts} vertices for {} points", m.point_count());
+    }
+
+    #[test]
+    fn moved_points_match_a_fresh_upload() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (320u32, 240u32);
+        let mesh = bumpy(24);
+        let faces: Vec<Vec<usize>> = mesh.iter_faces().map(|f| f.iter().map(|&i| i as usize).collect()).collect();
+        let mut pos: Vec<[f32; 3]> = mesh.positions().iter().map(|p| p.to_array()).collect();
+        let mut kept = r.upload_faces(&pos, &faces);
+        for (i, p) in pos.iter_mut().enumerate() {
+            p[2] += 0.2 * (i as f32 * 0.37).sin();
+            p[0] *= 0.9;
+        }
+        assert!(r.update_points(&mut kept, &pos, &faces));
+        let fresh = r.upload_faces(&pos, &faces);
+        let view = app_view(0.5, 0.7, 5.0, Vec3::ZERO, 400.0, [160.0, 120.0], false);
+        let a = r.render_view_uploaded(&[&kept], &view, &transparent(), w, h);
+        let b = r.render_view_uploaded(&[&fresh], &view, &transparent(), w, h);
+        assert!(a == b, "updated mesh differs from a fresh one");
+        assert!(a.chunks(4).any(|p| p[3] > 0), "something was drawn");
+        // A different mesh is refused.
+        assert!(!r.update_points(&mut kept, &pos[1..], &faces));
+        assert!(!r.update_points(&mut kept, &pos, &faces[1..]));
+    }
+
+    #[test]
+    fn threaded_refresh_matches_the_builder() {
+        let m = bumpy(300); // enough vertices for several threads
+        let faces: Vec<Vec<u32>> = m.iter_faces().map(|f| f.to_vec()).collect();
+        build_parts(m.positions(), m.iter_faces(), usize::MAX, usize::MAX, |v, _, s| {
+            let again = refresh_vertices(m.positions(), &faces, s);
+            // Vertices that carry no face's normal keep a zero one in both.
+            assert!(bytemuck::cast_slice::<Vertex, u8>(v) == bytemuck::cast_slice::<Vertex, u8>(&again));
+        });
     }
 
     fn renderer() -> Option<Renderer> {

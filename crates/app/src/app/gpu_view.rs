@@ -70,7 +70,8 @@ pub(crate) struct GpuView {
     imported: Option<Imported>,
     imp_gen: u32,
     imp_gpu: Option<(u32, GpuMesh)>,
-    cube_gpu: Option<(Vec<u32>, GpuMesh)>,
+    /// The edited mesh on the GPU: its geometry key, the fingerprint of its faces, the buffers.
+    cube_gpu: Option<(Vec<u32>, u64, GpuMesh)>,
     /// The other mesh objects of the scene, uploaded once per change of their world points (keyed by object).
     others_gpu: BTreeMap<ObjectId, (Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
@@ -138,7 +139,7 @@ impl GpuView {
 
     /// Bytes of mesh vertex / index buffers held on the GPU (reported by the benchmark).
     pub(crate) fn mesh_bytes(&self) -> u64 {
-        let all = self.cube_gpu.iter().map(|c| &c.1).chain(self.imp_gpu.iter().map(|c| &c.1)).chain(self.others_gpu.values().map(|c| &c.1));
+        let all = self.cube_gpu.iter().map(|c| &c.2).chain(self.imp_gpu.iter().map(|c| &c.1)).chain(self.others_gpu.values().map(|c| &c.1));
         all.map(GpuMesh::buffer_bytes).sum()
     }
 
@@ -520,8 +521,10 @@ impl Blender {
         // and the three unit points fixes the world points given the cage's own.
         let t_key = Instant::now();
         let mut gh = forge_geometry::fast::Fp::new();
+        let mut faces_key = 0;
         if cube_vis {
             let (pk, fk) = self.edit_mesh_fp();
+            faces_key = fk;
             gh.u64(pk);
             for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
                 gh.v3(self.cube_t(p));
@@ -659,12 +662,20 @@ impl Blender {
 
         // Upload only what changed: the tiny cube whenever it moves, the import once.
         let span_up = super::bench::span("gpu_upload");
-        if have_world && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
-            let world = self.gpu_world(cube_vis);
-            let polys: Vec<Vec<u32>> = self.ed.mesh.faces.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
-            let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
-            if let Ok(m) = Mesh::from_polygons(world, &refs) {
-                self.gpu.cube_gpu = Some((gk, renderer.upload(&m)));
+        if have_world && self.gpu.cube_gpu.as_ref().map(|c| c.0 != gk).unwrap_or(true) {
+            let world = self.cube_world(&self.ed.mesh.pos);
+            let faces = &self.ed.mesh.faces;
+            // Same faces, moved points (a sculpt stroke, a drag, a transform): rewrite the vertices in place.
+            // `render` borrows `self.gpu.renderer`, so the slot is borrowed on its own.
+            let mut moved = false;
+            if let Some((key, fk, mesh)) = self.gpu.cube_gpu.as_mut() {
+                if *fk == faces_key && renderer.update_points(mesh, &world, faces) {
+                    key.clone_from(&gk);
+                    moved = true;
+                }
+            }
+            if !moved {
+                self.gpu.cube_gpu = Some((gk.clone(), faces_key, renderer.upload_faces(&world, faces)));
             }
         }
         if let Some(imp) = &self.gpu.imported {
@@ -687,7 +698,7 @@ impl Blender {
         drop(span_up);
         let mut meshes: Vec<&GpuMesh> = vec![];
         if cube_vis {
-            if let Some((_, m)) = &self.gpu.cube_gpu {
+            if let Some((_, _, m)) = &self.gpu.cube_gpu {
                 meshes.push(m);
             }
         }
