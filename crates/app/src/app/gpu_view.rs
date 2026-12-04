@@ -136,6 +136,12 @@ impl GpuView {
         self.key.clear();
     }
 
+    /// Bytes of mesh vertex / index buffers held on the GPU (reported by the benchmark).
+    pub(crate) fn mesh_bytes(&self) -> u64 {
+        let all = self.cube_gpu.iter().map(|c| &c.1).chain(self.imp_gpu.iter().map(|c| &c.1)).chain(self.others_gpu.values().map(|c| &c.1));
+        all.map(GpuMesh::buffer_bytes).sum()
+    }
+
     pub(crate) fn has_import(&self) -> bool {
         self.imported.is_some()
     }

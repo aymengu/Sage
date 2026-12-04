@@ -197,35 +197,122 @@ impl std::fmt::Display for RenderError {
 }
 impl std::error::Error for RenderError {}
 
-/// Flat-shaded triangle soup from a polygon mesh (fan triangulation, per-face normals).
-fn build_vertices(mesh: &Mesh) -> Vec<Vertex> {
-    let pos = mesh.positions();
-    let mut out = Vec::new();
-    for (fi, face) in mesh.iter_faces().enumerate() {
-        if face.len() < 3 {
+/// Newell's normal of a polygon, normalised (the same sums as `Mesh::face_normal`).
+fn face_normal(pos: &[Vec3], f: &[u32]) -> Vec3 {
+    let mut n = Vec3::ZERO;
+    for k in 0..f.len() {
+        let a = pos[f[k] as usize];
+        let b = pos[f[(k + 1) % f.len()] as usize];
+        n.x += (a.y - b.y) * (a.z + b.z);
+        n.y += (a.z - b.z) * (a.x + b.x);
+        n.z += (a.x - b.x) * (a.y + b.y);
+    }
+    n.normalize_or_zero()
+}
+
+/// Flat-shaded, indexed triangles (fan triangulation, one normal per face) in parts of at most `max_verts` vertices and
+/// `max_indices` indices, each handed to `emit`.
+///
+/// The shader takes the normal from each triangle's FIRST vertex (`@interpolate(flat)`), so only that vertex has to
+/// carry the face's normal and every other corner can be shared with the neighbouring faces. A face claims one of its
+/// points as its provoking vertex (a corner that is in all of its fan triangles) and its triangles are written rotated
+/// so that corner comes first; only a face whose candidates are taken gets a copy of a point. A closed quad mesh needs
+/// about one vertex per face instead of six, with the same triangles, winding and normals.
+fn build_parts<'a>(
+    pos: &[Vec3],
+    faces: impl Iterator<Item = &'a [u32]>,
+    max_verts: usize,
+    max_indices: usize,
+    mut emit: impl FnMut(&[Vertex], &[u32]),
+) {
+    const NONE: u32 = u32::MAX;
+    let mut local = vec![NONE; pos.len()];
+    let mut used: Vec<u32> = Vec::new();
+    let mut verts: Vec<Vertex> = Vec::with_capacity((pos.len() + pos.len() / 8).min(max_verts));
+    let mut claimed: Vec<bool> = Vec::with_capacity(verts.capacity());
+    let mut idx: Vec<u32> = Vec::with_capacity((pos.len() * 6).min(max_indices));
+    let mut li: Vec<u32> = Vec::with_capacity(8);
+    for face in faces {
+        let m = face.len();
+        if m < 3 || face.iter().any(|&i| i as usize >= pos.len()) {
             continue;
         }
-        let n = mesh.face_normal(fi).to_array();
-        for k in 1..face.len() - 1 {
-            for &idx in &[face[0], face[k], face[k + 1]] {
-                out.push(Vertex { pos: pos[idx as usize].to_array(), normal: n });
+        // A face too big for an empty part cannot be drawn at all.
+        if m + 1 > max_verts || 3 * (m - 2) > max_indices {
+            continue;
+        }
+        if verts.len() + m + 1 > max_verts || idx.len() + 3 * (m - 2) > max_indices {
+            emit(&verts, &idx);
+            verts.clear();
+            claimed.clear();
+            idx.clear();
+            for p in used.drain(..) {
+                local[p as usize] = NONE;
             }
         }
+        li.clear();
+        for &p in face {
+            let mut v = local[p as usize];
+            if v == NONE {
+                v = verts.len() as u32;
+                local[p as usize] = v;
+                used.push(p);
+                verts.push(Vertex { pos: pos[p as usize].to_array(), normal: [0.0; 3] });
+                claimed.push(false);
+            }
+            li.push(v);
+        }
+        let n = face_normal(pos, face).to_array();
+        let first = if !claimed[li[0] as usize] {
+            0
+        } else if m == 4 && !claimed[li[2] as usize] {
+            2
+        } else {
+            li[0] = verts.len() as u32;
+            verts.push(Vertex { pos: pos[face[0] as usize].to_array(), normal: [0.0; 3] });
+            claimed.push(false);
+            0
+        };
+        let v = li[first] as usize;
+        verts[v].normal = n;
+        claimed[v] = true;
+        if first == 0 {
+            for k in 1..m - 1 {
+                idx.extend_from_slice(&[li[0], li[k], li[k + 1]]);
+            }
+        } else {
+            // Quad (0,1,2) + (0,2,3), both rotated so corner 2 leads.
+            idx.extend_from_slice(&[li[2], li[0], li[1], li[2], li[3], li[0]]);
+        }
     }
-    out
+    if !idx.is_empty() {
+        emit(&verts, &idx);
+    }
+}
+
+struct Part {
+    verts: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
 }
 
 /// A mesh already uploaded to the GPU. Re-use it across frames so orbiting a large model
 /// costs no vertex rebuild or upload.
 pub struct GpuMesh {
-    buf: wgpu::Buffer,
-    count: u32,
+    /// One part unless the mesh is too big for a single buffer of this device.
+    parts: Vec<Part>,
+    triangles: usize,
+    bytes: u64,
 }
 
 impl GpuMesh {
     /// Number of triangles after fan triangulation.
     pub fn triangle_count(&self) -> usize {
-        self.count as usize / 3
+        self.triangles
+    }
+    /// Bytes of vertex and index buffers this mesh holds on the GPU.
+    pub fn buffer_bytes(&self) -> u64 {
+        self.bytes
     }
 }
 
@@ -258,8 +345,11 @@ impl Renderer {
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
             .map_err(|_| RenderError::NoAdapter)?;
+        // The default limits cap a buffer at 256 MiB, which a mesh of a few million polygons passes: take what the
+        // adapter really offers (`upload` splits anything bigger still).
+        let limits = wgpu::Limits { max_buffer_size: adapter.limits().max_buffer_size, ..Default::default() };
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })
             .await
             .map_err(|e| RenderError::Device(e.to_string()))?;
 
@@ -359,17 +449,34 @@ impl Renderer {
 
     /// Triangulate `mesh` and upload it once.
     pub fn upload(&self, mesh: &Mesh) -> GpuMesh {
-        let verts = build_vertices(mesh);
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("verts"),
-            size: ((verts.len().max(1)) * std::mem::size_of::<Vertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        if !verts.is_empty() {
-            self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&verts));
-        }
-        GpuMesh { buf, count: verts.len() as u32 }
+        let max = self.device.limits().max_buffer_size;
+        let max_verts = (max / std::mem::size_of::<Vertex>() as u64).min(u32::MAX as u64 - 1) as usize;
+        let max_indices = (max / 4).min(u32::MAX as u64 - 1) as usize;
+        self.upload_limited(mesh, max_verts, max_indices)
+    }
+
+    fn upload_limited(&self, mesh: &Mesh, max_verts: usize, max_indices: usize) -> GpuMesh {
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0 };
+        build_parts(mesh.positions(), mesh.iter_faces(), max_verts, max_indices, |v, i| self.push_part(&mut out, v, i));
+        out
+    }
+
+    fn push_part(&self, mesh: &mut GpuMesh, verts: &[Vertex], idx: &[u32]) {
+        let make = |label, data: &[u8], usage| {
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: data.len() as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buf, 0, data);
+            buf
+        };
+        let vb = make("verts", bytemuck::cast_slice(verts), wgpu::BufferUsages::VERTEX);
+        let ib = make("indices", bytemuck::cast_slice(idx), wgpu::BufferUsages::INDEX);
+        mesh.bytes += vb.size() + ib.size();
+        mesh.triangles += idx.len() / 3;
+        mesh.parts.push(Part { verts: vb, indices: ib, count: idx.len() as u32 });
     }
 
     /// Like [`Renderer::render_view`] but for a mesh uploaded earlier.
@@ -481,9 +588,10 @@ impl Renderer {
             });
             pass.set_pipeline(if p.opacity < 1.0 { &self.translucent } else { &self.opaque });
             pass.set_bind_group(0, &self.bind_group, &[]);
-            for m in meshes.iter().filter(|m| m.count > 0) {
-                pass.set_vertex_buffer(0, m.buf.slice(..));
-                pass.draw(0..m.count, 0..1);
+            for part in meshes.iter().flat_map(|m| m.parts.iter()) {
+                pass.set_vertex_buffer(0, part.verts.slice(..));
+                pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..part.count, 0, 0..1);
             }
         }
         enc.copy_texture_to_buffer(
@@ -610,6 +718,87 @@ mod tests {
             }
         }
         any.then_some((x0, y0, x1, y1))
+    }
+
+    /// The old upload: six unshared vertices per quad. Kept as the reference for the indexed one.
+    fn soup(r: &Renderer, mesh: &Mesh) -> GpuMesh {
+        let pos = mesh.positions();
+        let mut v = Vec::new();
+        for (fi, face) in mesh.iter_faces().enumerate() {
+            let n = mesh.face_normal(fi).to_array();
+            for k in 1..face.len() - 1 {
+                for &i in &[face[0], face[k], face[k + 1]] {
+                    v.push(Vertex { pos: pos[i as usize].to_array(), normal: n });
+                }
+            }
+        }
+        let idx: Vec<u32> = (0..v.len() as u32).collect();
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0 };
+        r.push_part(&mut out, &v, &idx);
+        out
+    }
+
+    /// A bumpy grid (non-planar quads, so the diagonal matters) with a few triangles and pentagons.
+    fn bumpy(n: u32) -> Mesh {
+        let mut pos = vec![];
+        for j in 0..=n {
+            for i in 0..=n {
+                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                pos.push(Vec3::new(x, y, 0.25 * (x * 13.0).sin() * (y * 11.0).cos()));
+            }
+        }
+        let at = |i: u32, j: u32| j * (n + 1) + i;
+        let mut faces: Vec<Vec<u32>> = vec![];
+        for j in 0..n {
+            for i in 0..n {
+                let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                match (i + 3 * j) % 7 {
+                    0 => faces.extend([vec![q[0], q[1], q[2]], vec![q[0], q[2], q[3]]]),
+                    _ => faces.push(q.to_vec()),
+                }
+            }
+        }
+        // Pentagons stacked on shared points, so some faces find their candidates taken.
+        faces.push(vec![at(0, 0), at(2, 0), at(3, 2), at(1, 3), at(0, 2)]);
+        faces.push(vec![at(0, 0), at(3, 0), at(3, 3), at(1, 3), at(0, 1)]);
+        let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
+        Mesh::from_polygons(pos, &refs).unwrap()
+    }
+
+    #[test]
+    fn indexed_upload_draws_the_same_pixels_as_the_soup() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (320u32, 240u32);
+        for mesh in [bumpy(24), Mesh::cube(1.0)] {
+            for (yaw, pit, ortho) in [(0.5f32, 0.7f32, false), (2.4, 0.3, false), (1.0, 1.2, true)] {
+                let view = app_view(yaw, pit, 5.0, Vec3::ZERO, 400.0, [160.0, 120.0], ortho);
+                for opacity in [1.0, 0.28] {
+                    let p = RenderParams { opacity, ..transparent() };
+                    let reference = r.render_view_uploaded(&[&soup(&r, &mesh)], &view, &p, w, h);
+                    // Whole, and cut into many tiny parts (what happens past the device's buffer size).
+                    for (mv, mi) in [(usize::MAX, usize::MAX), (40, 60)] {
+                        let g = r.upload_limited(&mesh, mv, mi);
+                        let got = r.render_view_uploaded(&[&g], &view, &p, w, h);
+                        let off = got.iter().zip(&reference).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+                        // Writing a triangle rotated may move a sample lying exactly on a shared edge to the neighbour
+                        // (a cube in ortho: 2 pixels): allow a handful of edge pixels, nothing more.
+                        assert!(off <= 12, "{off} channels differ: yaw {yaw} ortho {ortho} opacity {opacity} limits {mv}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_upload_shares_vertices() {
+        let (mut verts, mut tris) = (0, 0);
+        let m = bumpy(64);
+        build_parts(m.positions(), m.iter_faces(), usize::MAX, usize::MAX, |v, i| {
+            verts += v.len();
+            tris += i.len() / 3;
+        });
+        assert_eq!(tris, m.iter_faces().map(|f| f.len() - 2).sum::<usize>());
+        assert!(verts < m.point_count() * 5 / 4, "{verts} vertices for {} points", m.point_count());
     }
 
     fn renderer() -> Option<Renderer> {

@@ -92,6 +92,14 @@ This section is the project's memory. Whoever picks the work up reads it instead
 | 1M | 485 | 861 | 808 | 858 |
 | 5M+ | **crash** (vertex buffer over wgpu's 256 MiB default) | | | |
 
+**#177 indexed GPU meshes** (`render::build_parts`; `bench/results/app_177_indexed.jsonl`). Bottleneck: six unshared 24-byte vertices per quad, and a panic past wgpu's 256 MiB buffer default. Now about one vertex per face plus `u32` indices, adapter buffer limit, split into parts beyond it. Same pixels (test compares with the old soup; a cube in ortho differs in 2 edge pixels).
+
+| polygons | gpu_upload (sculpt) before -> after | gpu_draw_readback before -> after | note |
+|---|---|---|---|
+| 500k | 117 -> 49 ms | 224 -> 205 ms | |
+| 1M | 220 -> 95 ms | 404 -> 374 ms | mesh buffers ~144 -> 46 MiB |
+| 5M | crash -> 650 ms | crash -> 1654 ms | buffers 229 MiB; 10M still dies (out of memory on 7 GB) |
+
 **Older headless benchmark (CPU stages only):**
 Run `cargo run --release -p forge-geometry --example viewport_bench -- --sizes 100k,500k,1m,5m,10m [--reps N] --out bench/results --name <label>` (prints a table, writes JSON; `SUB=1` prints outline sub-stages, `REF_FILL=1` uses the old per-corner fill). It builds a welded cube-sphere of N polygons and times what the app does per frame: `key` (mesh fingerprint, every frame), `occlude` (depth buffer), `outline` (normals + silhouette), `canvas` (dense overlay image, 60k edges + 60k points, fixed work), `orbit` = all four (a cache-miss frame), `hover` = key only. It also prints CPU %, peak RSS, 1% low (slowest of the reps). **GPU %, VRAM, real FPS and the scene object count (always 1) are NOT measured**: there is no GPU here; `fps` is 1000 / CPU frame ms, an upper bound. 2 vCPU sandbox, 1600x900 viewport. Compare only runs from the same machine; JSON of each run is in `bench/results/`.
 
@@ -179,6 +187,7 @@ Gain: about 2-4 % of the occlude stage (~2 ms of ~135 at 1M); it removes redunda
 - Workflow: one branch per piece of work, a PR, squash-merge to `main`, headless tests green first. After squash-merging a stack of PRs, run `check-app.sh` on `main` before the next step.
 
 ### Progress log (newest first; one or two sentences each; keep 10)
+- **#177 indexed GPU meshes:** fixes the crash past ~1.86M quads, 1M upload 220 -> 95 ms, buffers 3x smaller (table under Performance). Run under software Vulkan only.
 - **#176 in-app benchmark:** `SAGE_BENCH` + `scripts/bench-app.sh`; the app was run (Xvfb, software Vulkan) and timed. Found: GPU solid draw / upload and the Edit overlay cost far more than the headless bench showed, and meshes over ~1.86M quads crash.
 - **#175 viewport perf (kept, derived):** `update_gpu_solid` built the edited mesh's world points (`cube_world` + `Vec<V3>` -> `Vec<Vec3>`) on every frame before comparing the GPU key, though only an exact fit, a patch rebuild or a cube upload use them; now built on demand (`gpu_world`). Avoids at least the 6.2 ms batched transform per 1M points (`xform_bench`) plus a 12 MB copy on every unchanged frame. `check-app.sh` green; **app not run**, not measured in-app.
 - **#174 viewport perf (kept, derived numbers):** the whole edit mesh was fingerprinted again by every `overlay_key` call (2+ per frame in Edit Mode, the outline, each `occluder_scene`) and by the GPU solid key; `Blender::edit_mesh_fp` now computes (points, faces) fingerprints once per frame, kept only between `begin_frame` / `end_frame` around `build()` in `render` (nothing writes `ed.mesh` there; outside a frame, e.g. picking in input handlers, it hashes fresh, so no stale value after an edit). Saves ~17 ms per Edit Mode frame and ~9 ms per Object Mode frame at 1M faces (hash count x the bench's `key` stage, `bench/results/iter17_*`). `check-app.sh` green; **app not run**, not measured in-app. If a future change writes the edit mesh inside `build()`, call `end_frame()` before it.
