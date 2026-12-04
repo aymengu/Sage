@@ -151,6 +151,7 @@ impl Blender {
             }
             Cmd::Frame => self.frame_selected(),
             Cmd::Help => self.help = !self.help,
+            Cmd::LiveBench => self.live_toggle(),
             Cmd::ModeObject => self.set_mode(0),
             Cmd::ModeEdit => self.set_mode(1),
             Cmd::ModeSculpt => self.set_mode(2),

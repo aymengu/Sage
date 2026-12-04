@@ -135,6 +135,12 @@ impl Blender {
                 _ => self.set_frame(250),
             },
             Act::Key => self.toggle_key(),
+            Act::Nop => {}
+            Act::LiveStart => self.live_start(),
+            Act::LiveStop => self.live_stop("Benchmark stopped - your scene is back"),
+            Act::LiveClose => self.live_toggle(),
+            Act::LiveMode(i) => self.live.mode = i,
+            Act::LiveHeavy => self.live.heavy = !self.live.heavy,
             Act::ClipPick(i) => {
                 if let Some(name) = self.clipboard.pick(i) {
                     self.say(format!("{name} is the active clipboard entry: Ctrl V pastes it"));
@@ -153,6 +159,9 @@ impl Blender {
 
     /// Mouse 4 (the thumb "back" button) over the viewport: frame what is selected, like `.`.
     pub(crate) fn on_mouse4(&mut self, e: &MouseDownEvent) {
+        if self.live_running() {
+            return;
+        }
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         self.mouse = p;
         if self.modal.is_none() && self.menu.is_none() && !self.help && self.vp.is_some_and(|v| inr(v, p)) {
@@ -162,6 +171,15 @@ impl Blender {
 
     pub(crate) fn on_down(&mut self, e: &MouseDownEvent, cx: &mut App) {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
+        // While the live benchmark runs the scene is the benchmark's: only the panel's own buttons answer.
+        if self.live_running() {
+            if e.button == MouseButton::Left {
+                if let Some(a @ (Act::LiveStop | Act::LiveClose)) = self.hits.iter().rev().find(|(r, _)| inr(*r, p)).map(|h| h.1) {
+                    self.do_act(a, p, cx);
+                }
+            }
+            return;
+        }
         // While a tool runs, `mouse` is the fine-control position (see `on_move`): a click must not jump it.
         if self.modal.is_none() {
             self.mouse = p;
@@ -272,6 +290,13 @@ impl Blender {
 
     pub(crate) fn on_move(&mut self, e: &MouseMoveEvent) {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
+        // The pointer only counts over the benchmark panel (hover on the Stop button); elsewhere it is parked so the
+        // viewport does no hover work that would be measured.
+        if self.live_running() {
+            self.last = p;
+            self.mouse = if inr(self.live.panel, p) { p } else { [-1000.0; 2] };
+            return;
+        }
         let (dx, dy) = (p[0] - self.last[0], p[1] - self.last[1]);
         // Shift = fine control, like Blender: movement counts a tenth while it is held, and what was moved
         // stays (letting go does not jump). A running tool reads this slower mouse (`self.mouse`) and a
@@ -443,6 +468,9 @@ impl Blender {
     }
 
     pub(crate) fn on_scroll(&mut self, e: &ScrollWheelEvent) {
+        if self.live_running() {
+            return;
+        }
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
         let m = e.modifiers;
@@ -499,6 +527,13 @@ impl Blender {
         let m = e.keystroke.modifiers;
         let ctrl = m.control || m.platform;
         let rep = e.is_held;
+        // The live benchmark owns the keyboard while it runs: Esc / F9 end it, everything else is ignored.
+        if self.live_running() {
+            if matches!(k, "escape" | "f9") && !rep {
+                self.live_stop("Benchmark stopped - your scene is back");
+            }
+            return;
+        }
         if self.modal.is_some() && self.slide_alt != m.alt {
             self.slide_alt = m.alt;
             self.modal_update();
@@ -634,6 +669,7 @@ impl Blender {
             "f1" => self.help = !self.help,
             "/" if m.shift => self.help = !self.help,
             "f12" => self.exec(Cmd::Render, cx),
+            "f9" if !rep => self.exec(Cmd::LiveBench, cx),
             "space" if !rep => self.playing = if self.playing != 0 { 0 } else if m.shift { -1 } else { 1 },
             "[" => self.set_frame(self.frame - 1),
             "]" => self.set_frame(self.frame + 1),
