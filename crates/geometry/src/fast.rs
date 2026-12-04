@@ -114,11 +114,63 @@ impl Fp {
 /// back-facing face, and an open border edge of a front-facing face. `front[k]` says whether face `k`
 /// looks at the camera. Each edge is `(low, high)`; the order is the order edges are first met.
 pub fn silhouette_edges(faces: &[Vec<usize>], front: &[bool], vert_count: usize) -> Vec<(usize, usize)> {
-    // edge -> index into `info`: (touches a front face, touches a back face, faces on it)
+    // Open-addressing table keyed on the packed (low, high) edge: one slot array, one flag byte per slot, no
+    // per-edge allocation and no second lookup. Flags: 1 touches a front face, 2 touches a back face,
+    // 4 seen once, 8 seen more than once. `order` keeps the slots in the order edges are first met.
+    let total: usize = faces.iter().filter(|f| f.len() >= 3).map(|f| f.len()).sum();
+    if total == 0 || vert_count >= 1 << 31 {
+        return silhouette_edges_slow(faces, front, vert_count);
+    }
+    let cap = (total + total / 2).next_power_of_two().max(16);
+    let mask = cap - 1;
+    let mut keys: Vec<u64> = vec![u64::MAX; cap];
+    let mut flags: Vec<u8> = vec![0; cap];
+    let mut order: Vec<u32> = Vec::with_capacity(total / 2 + 8);
+    for (k, f) in faces.iter().enumerate() {
+        if f.len() < 3 || f.iter().any(|v| *v >= vert_count) {
+            continue;
+        }
+        let side = if front.get(k).copied().unwrap_or(false) { 1u8 } else { 2u8 };
+        for j in 0..f.len() {
+            let (a, b) = (f[j], f[if j + 1 == f.len() { 0 } else { j + 1 }]);
+            let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+            let key = (lo as u64) << 32 | hi as u64;
+            // multiplicative hash, top bits (the low bits of a vertex index pair are far from random)
+            let mut i = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 20) as usize & mask;
+            loop {
+                let slot = keys[i];
+                if slot == key {
+                    flags[i] |= side | 8;
+                    break;
+                }
+                if slot == u64::MAX {
+                    keys[i] = key;
+                    flags[i] = side | 4;
+                    order.push(i as u32);
+                    break;
+                }
+                i = (i + 1) & mask;
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter(|&i| {
+            let fl = flags[i as usize];
+            (fl & 3 == 3) || (fl & 8 == 0 && fl & 1 != 0)
+        })
+        .map(|i| {
+            let key = keys[i as usize];
+            ((key >> 32) as usize, (key & 0xffff_ffff) as usize)
+        })
+        .collect()
+}
+
+/// The plain hash-map version (used only for meshes too big for the packed key); same result.
+fn silhouette_edges_slow(faces: &[Vec<usize>], front: &[bool], vert_count: usize) -> Vec<(usize, usize)> {
     let mut ix: FastMap<(usize, usize), usize> = FastMap::default();
-    ix.reserve(faces.len() * 2);
-    let mut keys: Vec<(usize, usize)> = Vec::with_capacity(faces.len() * 2);
-    let mut info: Vec<(bool, bool, u32)> = Vec::with_capacity(faces.len() * 2);
+    let mut keys: Vec<(usize, usize)> = Vec::new();
+    let mut info: Vec<(bool, bool, u32)> = Vec::new();
     for (k, f) in faces.iter().enumerate() {
         if f.len() < 3 || f.iter().any(|v| *v >= vert_count) {
             continue;
@@ -206,6 +258,39 @@ mod tests {
         let quad = vec![vec![0, 1, 2, 3]];
         assert_eq!(silhouette_edges(&quad, &[true], 4).len(), 4);
         assert!(silhouette_edges(&quad, &[false], 4).is_empty());
+    }
+
+    #[test]
+    fn packed_table_matches_the_hash_map_version() {
+        // a grid of quads with a hole, mixed triangles / n-gons, and a pseudo-random front flag
+        let n = 40;
+        let mut faces: Vec<Vec<usize>> = vec![];
+        for y in 0..n {
+            for x in 0..n {
+                if (x, y) == (7, 9) {
+                    continue;
+                }
+                let a = y * (n + 1) + x;
+                faces.push(vec![a, a + 1, a + n + 2, a + n + 1]);
+            }
+        }
+        faces.push(vec![0, 1, 2]);
+        faces.push(vec![3, 4, 5, 6, 7]);
+        let mut s = 12345u32;
+        let front: Vec<bool> = faces
+            .iter()
+            .map(|_| {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                s >> 28 > 5
+            })
+            .collect();
+        let vc = (n + 1) * (n + 1);
+        let (f1, f2) = (silhouette_edges(&faces, &front, vc), silhouette_edges_slow(&faces, &front, vc));
+        let (mut a, mut b) = (f1.clone(), f2.clone());
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "{} vs {}", f1.len(), f2.len());
+        assert_eq!(f1, f2);
     }
 
     #[test]
