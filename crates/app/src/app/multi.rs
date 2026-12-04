@@ -32,6 +32,37 @@ impl SlotXf {
     }
 }
 
+impl SlotXf {
+    /// `apply` for a whole point list, with the sines and cosines worked out once (the same operations in the same
+    /// order as `apply` / `rotv`, so the numbers are identical) and the list split over threads when it is big.
+    pub(crate) fn apply_all(&self, pts: &[V3]) -> Vec<V3> {
+        let cs_sn = |a: f32| (a.cos(), a.sin());
+        let (c0, c1, c2) = (cs_sn(self.rot[0]), cs_sn(self.rot[1]), cs_sn(self.rot[2]));
+        let one = |a: &V3| -> V3 {
+            let (x, y, z) = (a[0] * self.scl[0], a[1] * self.scl[1], a[2] * self.scl[2]);
+            let (y, z) = (y * c0.0 - z * c0.1, y * c0.1 + z * c0.0);
+            let (x, z) = (x * c1.0 + z * c1.1, -x * c1.1 + z * c1.0);
+            let (x, y) = (x * c2.0 - y * c2.1, x * c2.1 + y * c2.0);
+            let p = add([x, y, z], self.pos);
+            match &self.par {
+                Some(m) => m.transform_point3(Vec3::from(p)).to_array(),
+                None => p,
+            }
+        };
+        const PAR_MIN: usize = 100_000;
+        if pts.len() < PAR_MIN {
+            return pts.iter().map(one).collect();
+        }
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+        let per = pts.len().div_ceil(threads);
+        let one = &one;
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = pts.chunks(per).map(|c| sc.spawn(move || c.iter().map(one).collect::<Vec<V3>>())).collect();
+            hs.into_iter().flat_map(|h| h.join().expect("transform thread")).collect()
+        })
+    }
+}
+
 /// A mesh object of the document with its points already in world space.
 pub(crate) struct WorldMesh {
     pub(crate) verts: Vec<V3>,
@@ -221,7 +252,7 @@ impl Blender {
             }
         };
         if self.visible(self.mesh_slot) {
-            let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+            let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
             if let Some(z) = mesh_hit(pr, p, &verts, &self.ed.mesh.faces) {
                 offer(self.mesh_slot, z);
             }

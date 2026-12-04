@@ -468,7 +468,7 @@ impl Blender {
             near: NR,
             far: 1000.0,
         };
-        let world: Vec<Vec3> = if cube_vis { self.ed.mesh.pos.iter().map(|q| v3(self.cube_t(*q))).collect() } else { vec![] };
+        let world: Vec<Vec3> = if cube_vis { self.cube_world(&self.ed.mesh.pos).into_iter().map(v3).collect() } else { vec![] };
 
         // Look: the same brightness ranges as the CPU shading modes, plus a mild hemisphere
         // term so faces turned away from the light stay readable.

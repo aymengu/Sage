@@ -40,7 +40,7 @@ impl Blender {
                 d.poly(&poly, c(0x3a3a3a));
             }
             if self.visible(self.mesh_slot) {
-                let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+                let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
                 let wn = self.world_normals(&verts);
                 let mut faces: Vec<(usize, f32)> = vec![];
                 for (i, f) in self.ed.mesh.faces.iter().enumerate() {

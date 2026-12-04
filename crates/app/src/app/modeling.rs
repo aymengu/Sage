@@ -585,7 +585,7 @@ impl Blender {
     /// solid view are not candidates.
     fn pick_ring_edge(&self, mesh: &EditMesh, pt: [f32; 2]) -> Option<(usize, usize)> {
         let pr = self.proj(self.vp?);
-        let verts: Vec<V3> = mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.cube_world(&mesh.pos);
         let wn = forge_geometry::normals::outward_face_normals(&verts, &mesh.faces);
         let occ = self.occluder_of(&pr, mesh);
         let see = |p: V3| occ.as_ref().is_none_or(|o| o.point_visible(&pr, p));

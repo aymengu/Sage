@@ -8,6 +8,12 @@ impl Blender {
         self.slot_xf(self.mesh_slot).apply(a)
     }
 
+    /// `cube_t` for many points. `cube_t` looks the object's pose up in the document every call (keyframes, parent
+    /// chain, quaternion to euler), which is far more work than moving a point: on a big mesh always use this.
+    pub(crate) fn cube_world(&self, pts: &[V3]) -> Vec<V3> {
+        self.slot_xf(self.mesh_slot).apply_all(pts)
+    }
+
     pub(crate) fn cam_orient(&self) -> (f32, f32, f32) {
         let p = self.cam_pos();
         let d = dot(p, p).sqrt().max(1e-3);
@@ -78,7 +84,7 @@ impl Blender {
                 continue;
             }
             if i == self.mesh_slot {
-                let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+                let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
                 test(&verts, &self.ed.mesh.faces);
             } else if let Some(wm) = self.world_mesh(i) {
                 test(&wm.verts, &wm.faces);
