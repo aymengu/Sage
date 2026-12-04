@@ -151,6 +151,14 @@ impl Blender {
                 }
             }
         }
+        for (a, b) in &self.ed.mesh.loose {
+            if *a < verts.len() && *b < verts.len() && seen.insert((*a, *b)) {
+                match &occ {
+                    Some(o) => edges.extend(o.segments(pr, verts[*a], verts[*b])),
+                    None => edges.extend(pr.line(verts[*a], verts[*b])),
+                }
+            }
+        }
         let (w, col) = if self.wire_only() {
             (if sel { 1.4 } else { 1.0 }, if sel { orange } else { c(0xc8c8c8) })
         } else if v.xray {

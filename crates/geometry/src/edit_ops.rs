@@ -129,6 +129,9 @@ pub struct EditMesh {
     pub faces: Vec<Vec<usize>>,
     /// Edge creases keyed by (low, high) vertex index, Blender's 0..=1 values.
     pub creases: BTreeMap<(usize, usize), f32>,
+    /// Edges that belong to no face, as (low, high). Made by extruding vertices; kept through every
+    /// operation that renumbers points.
+    pub loose: BTreeSet<(usize, usize)>,
 }
 
 /// Where a vertex goes at the end of a slide on one side: the sum of the edge vectors `arc` between the
@@ -186,7 +189,7 @@ fn lerp(a: V3, b: V3, t: f32) -> V3 {
 
 impl EditMesh {
     pub fn new(pos: Vec<V3>, faces: Vec<Vec<usize>>) -> Self {
-        Self { pos, faces, creases: BTreeMap::new() }
+        Self { pos, faces, creases: BTreeMap::new(), loose: BTreeSet::new() }
     }
 
     /// Whether the (unordered) edge `a`-`b` exists in some face.
@@ -266,6 +269,11 @@ impl EditMesh {
                 if a != b && on(a) && on(b) {
                     out.insert(key(a, b));
                 }
+            }
+        }
+        for (a, b) in &self.loose {
+            if on(*a) && on(*b) {
+                out.insert((*a, *b));
             }
         }
         out.into_iter().collect()
@@ -422,8 +430,7 @@ impl EditMesh {
         Ok(new)
     }
 
-    /// Extrude of lone vertices: each gets a copy to pull away. The mesh has no loose edges yet, so the
-    /// copy is a separate point (it is not joined to the original by a line). Returns the copies.
+    /// Extrude of lone vertices: each gets a copy joined to it by a loose edge, to pull away. Returns the copies.
     fn extrude_verts(&mut self, verts: Vec<usize>) -> Result<Vec<usize>, String> {
         let verts: Vec<usize> = verts.into_iter().filter(|v| *v < self.pos.len()).collect();
         if verts.is_empty() {
@@ -432,14 +439,17 @@ impl EditMesh {
         let mut new = vec![];
         for v in verts {
             self.pos.push(self.pos[v]);
-            new.push(self.pos.len() - 1);
+            let c = self.pos.len() - 1;
+            self.loose.insert((v, c));
+            new.push(c);
         }
         Ok(new)
     }
 
     /// Shift D: copies the selected faces as a separate piece (own points, same winding, creases kept) and
-    /// returns the new points and the new faces; the caller moves them. Without faces, the selected edges'
-    /// or vertices' points are copied as separate points (there are no loose edges yet).
+    /// returns the new points and the new faces; the caller moves them. Loose edges between copied points
+    /// are copied too. Without faces, the selected points are copied, and each selected edge becomes a
+    /// loose edge between the copies.
     pub fn duplicate<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<(Vec<usize>, BTreeSet<usize>), String> {
         let faces = sel.faces_in(self);
         if faces.is_empty() {
@@ -452,10 +462,19 @@ impl EditMesh {
                 return Err("Duplicate: select faces, edges or vertices".into());
             }
             let mut new = vec![];
+            let mut copy: HashMap<usize, usize> = HashMap::new();
             let n = self.pos.len();
             for v in vs.into_iter().filter(|v| *v < n) {
                 self.pos.push(self.pos[v]);
+                copy.insert(v, self.pos.len() - 1);
                 new.push(self.pos.len() - 1);
+            }
+            let mut edges: BTreeSet<(usize, usize)> = sel.edges_in(self).into_iter().collect();
+            edges.extend(self.loose.iter().copied());
+            for (a, b) in edges {
+                if let (Some(na), Some(nb)) = (copy.get(&a), copy.get(&b)) {
+                    self.loose.insert(key(*na, *nb));
+                }
             }
             return Ok((new, BTreeSet::new()));
         }
@@ -481,6 +500,11 @@ impl EditMesh {
                 out.creases.insert((*na.min(nb), *na.max(nb)), *w);
             }
         }
+        for (a, b) in &self.loose {
+            if let (Some(na), Some(nb)) = (copy.get(a), copy.get(b)) {
+                out.loose.insert(key(*na, *nb));
+            }
+        }
         let new: Vec<usize> = copy.values().copied().collect();
         *self = out;
         Ok((new, new_faces))
@@ -493,11 +517,16 @@ impl EditMesh {
         let ef = self.edge_faces();
         let mut dir: Vec<(usize, usize)> = vec![];
         for (a, b) in &edges {
-            let fs = &ef[&key(*a, *b)];
+            let fs: &[usize] = ef.get(&key(*a, *b)).map_or(&[], |v| v.as_slice());
             // An edge on the open boundary grows a quad; an edge inside the mesh grows a fin (a quad standing
             // on it, so the edge then has three faces), as in Blender. More than two faces is not a surface edge.
-            if fs.is_empty() || fs.len() > 2 {
+            if fs.len() > 2 || (fs.is_empty() && !self.loose.contains(&key(*a, *b))) {
                 return Err("Extrude: select faces, or edges that belong to one or two faces".into());
+            }
+            if fs.is_empty() {
+                // A loose edge grows a quad (and stops being loose: it is the quad's edge now).
+                dir.push((*a.min(b), *a.max(b)));
+                continue;
             }
             let f = &self.faces[fs[0]];
             let k = (0..f.len()).find(|k| key(f[*k], f[(*k + 1) % f.len()]) == (*a, *b)).unwrap_or(0);
@@ -519,6 +548,7 @@ impl EditMesh {
         }
         let mut new: Vec<usize> = copy.values().copied().collect();
         new.sort_unstable();
+        out.loose.retain(|e| !dir.iter().any(|(a, b)| key(*a, *b) == *e));
         *self = out;
         Ok(new)
     }
@@ -862,7 +892,7 @@ impl EditMesh {
             }
         }
         let created = bd.created.clone();
-        let mut out = EditMesh { pos: bd.pos, faces, creases };
+        let mut out = EditMesh { pos: bd.pos, faces, creases, loose: self.loose.clone() };
         let sel_new = out.compact(&created);
         *self = out;
         Ok(sel_new)
@@ -959,7 +989,7 @@ impl EditMesh {
             faces.push(poly);
         }
         let creases: BTreeMap<_, _> = self.creases.iter().filter(|(k, _)| !cut.contains(*k)).map(|(k, c)| (*k, *c)).collect();
-        let mut out = EditMesh { pos: self.pos.clone(), faces, creases };
+        let mut out = EditMesh { pos: self.pos.clone(), faces, creases, loose: self.loose.clone() };
         let sel_new = out.compact(&merged);
         *self = out;
         Ok(sel_new)
@@ -979,6 +1009,11 @@ impl EditMesh {
                 nbrs[a].insert(b);
                 nbrs[b].insert(a);
             }
+        }
+        // A vertex a loose edge leaves from is not a plain bend: it is never dissolved.
+        for (a, b) in &self.loose {
+            nbrs[*a].insert(*b);
+            nbrs[*b].insert(*a);
         }
         let mut smallest = vec![usize::MAX; self.pos.len()];
         for f in &self.faces {
@@ -1009,7 +1044,7 @@ impl EditMesh {
             keep.extend(n);
         }
         let faces: Vec<Vec<usize>> = self.faces.iter().map(|f| f.iter().copied().filter(|v| !gone.contains(v)).collect()).collect();
-        let mut out = EditMesh { pos: self.pos.clone(), faces, creases };
+        let mut out = EditMesh { pos: self.pos.clone(), faces, creases, loose: self.loose.clone() };
         let sel_new = out.compact(&keep);
         *self = out;
         Ok(sel_new)
@@ -1103,7 +1138,8 @@ impl EditMesh {
         }
         let mut pos = self.pos.clone();
         pos[target] = c;
-        let mut out = EditMesh { pos, faces, creases };
+        let loose = self.loose.iter().map(|(a, b)| key(map(*a), map(*b))).filter(|(a, b)| a != b).collect();
+        let mut out = EditMesh { pos, faces, creases, loose };
         let sel_new = out.compact(&[target]);
         *self = out;
         Ok(sel_new)
@@ -1476,20 +1512,25 @@ impl EditMesh {
             pos[*r] = mul(*sum, 1.0 / *c as f32);
             merged.push(*r);
         }
-        let mut out = EditMesh { pos, faces, creases };
+        let loose = self.loose.iter().map(|(a, b)| key(rep[*a], rep[*b])).filter(|(a, b)| a != b).collect();
+        let mut out = EditMesh { pos, faces, creases, loose };
         let sel_new = out.compact(&merged);
         *self = out;
         Ok((removed, sel_new))
     }
 
-    /// Drops vertices no face uses and renumbers; returns `keep` in the new numbering (dropped ones
-    /// are left out).
+    /// Drops vertices no face and no loose edge uses and renumbers; returns `keep` in the new numbering
+    /// (dropped ones are left out).
     pub(crate) fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
         let mut used = vec![false; self.pos.len()];
         for f in &self.faces {
             for v in f {
                 used[*v] = true;
             }
+        }
+        for (a, b) in &self.loose {
+            used[*a] = true;
+            used[*b] = true;
         }
         let mut map = vec![usize::MAX; self.pos.len()];
         let mut pos = vec![];
@@ -1510,6 +1551,7 @@ impl EditMesh {
             .filter(|((a, b), _)| map[*a] != usize::MAX && map[*b] != usize::MAX)
             .map(|((a, b), c)| (key(map[*a], map[*b]), *c))
             .collect();
+        self.loose = self.loose.iter().map(|(a, b)| key(map[*a], map[*b])).collect();
         self.pos = pos;
         let mut out: Vec<usize> = keep.iter().filter(|v| map[**v] != usize::MAX).map(|v| map[*v]).collect();
         out.sort_unstable();
@@ -1627,15 +1669,69 @@ mod tests {
     }
 
     #[test]
-    fn extrude_lone_vertices_copies_the_points() {
+    fn extrude_lone_vertices_makes_a_copy_joined_by_a_loose_edge() {
         let mut m = cube();
         let new = m.extrude(&flags(8, &[2])).unwrap();
         assert_eq!((m.pos.len(), m.faces.len(), new), (9, 6, vec![8]));
         assert_eq!(m.pos[8], m.pos[2]);
+        assert!(m.loose.contains(&(2, 8)));
         // Nothing picked is still an error.
         assert!(m.extrude(&flags(9, &[])).is_err());
-        // The copy survives the trip into the stored mesh form.
-        assert_eq!(m.to_mesh(None).unwrap().point_count(), 9);
+        // The copy and its edge survive the trip into the stored mesh form and back.
+        let stored = m.to_mesh(None).unwrap();
+        assert_eq!((stored.point_count(), stored.loose_edges().to_vec()), (9, vec![(2, 8)]));
+        assert_eq!(EditMesh::from_mesh(&stored), m);
+    }
+
+    #[test]
+    fn a_loose_edge_follows_the_renumbering_of_other_operations() {
+        let mut m = cube();
+        m.extrude(&flags(8, &[6])).unwrap();
+        // Bevel renumbers points (the old corners go): the edge must still join the two points at corner 6.
+        m.bevel(&flags(9, &[0, 1]), 0.1).unwrap();
+        assert_eq!(m.loose.len(), 1);
+        let (a, b) = *m.loose.iter().next().unwrap();
+        assert!(a < m.pos.len() && b < m.pos.len());
+        assert_eq!(m.pos[a], [1., 1., 1.]);
+        assert_eq!(m.pos[b], [1., 1., 1.]);
+        assert!(m.to_mesh(None).unwrap().validate().is_ok());
+        // Merging the two ends collapses the edge away.
+        let mut c = cube();
+        c.extrude(&flags(8, &[6])).unwrap();
+        c.merge_by_distance(&vec![true; 9], 0.0001).unwrap();
+        assert!(c.loose.is_empty());
+    }
+
+    #[test]
+    fn a_loose_edge_can_be_picked_extruded_and_duplicated() {
+        let mut m = cube();
+        m.extrude(&flags(8, &[2])).unwrap();
+        let sel = crate::Selection::from_edges(&m, &[(2, 8)].into_iter().collect());
+        assert_eq!(sel.edges.len(), 1);
+        assert!(sel.verts[2] && sel.verts[8]);
+        // Duplicate: the copies and a loose edge between them.
+        let mut d = m.clone();
+        let (new, faces) = d.duplicate(&sel).unwrap();
+        assert_eq!((new.len(), faces.len(), d.loose.len()), (2, 0, 2));
+        // Extrude: the loose edge grows a quad and stops being loose.
+        let new = m.extrude(&sel).unwrap();
+        assert_eq!((new.len(), m.faces.len(), m.pos.len(), m.loose.len()), (2, 7, 11, 0));
+        assert!(m.to_mesh(None).unwrap().loose_edges().is_empty());
+    }
+
+    #[test]
+    fn duplicating_a_cube_edge_makes_a_loose_edge_and_a_patch_copies_its_loose_edges() {
+        let mut m = cube();
+        let (new, _) = m.duplicate(&flags(8, &[0, 1])).unwrap();
+        assert_eq!((new.len(), m.faces.len(), m.loose.len()), (2, 6, 1));
+        // A face patch brings the loose edges between its points along.
+        let mut p = cube();
+        p.extrude(&flags(8, &[4])).unwrap(); // loose (4, 8)
+        let top = crate::Selection::none(9).toggle_face(&p, 1);
+        let before = p.loose.len();
+        let (_, faces) = p.duplicate(&top).unwrap();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(p.loose.len(), before, "the whisker's far end is not in the patch, so it stays single");
     }
 
     #[test]

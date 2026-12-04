@@ -51,7 +51,7 @@ pub(crate) struct SlideGuide {
 
 impl Blender {
     pub(crate) fn edit_mesh(&self) -> EditMesh {
-        EditMesh { pos: self.ed.mesh.pos.clone(), faces: self.ed.mesh.faces.clone(), creases: self.ed.mesh.creases.clone() }
+        EditMesh { pos: self.ed.mesh.pos.clone(), faces: self.ed.mesh.faces.clone(), creases: self.ed.mesh.creases.clone(), loose: self.ed.mesh.loose.clone() }
     }
 
     /// Takes an operation's result. `sel` are the vertices it wants selected; `faces` are faces that kept
@@ -79,6 +79,7 @@ impl Blender {
         self.ed.mesh.pos = m.pos;
         self.ed.mesh.faces = m.faces;
         self.ed.mesh.creases = m.creases;
+        self.ed.mesh.loose = m.loose;
     }
 
     /// E: pulls the selected faces (or open-boundary edges) out as new geometry and starts a move,
@@ -121,9 +122,6 @@ impl Blender {
                     }
                 }
                 self.modal_update();
-                if kept.is_empty() && self.ed.select.edges.is_empty() {
-                    self.say("Extrude: the copies are separate points (loose edges are not supported yet) - click to place, Esc cancels");
-                }
             }
         }
     }
@@ -146,11 +144,7 @@ impl Blender {
                 mo.back = Some(back);
                 mo.label = "Duplicate";
                 self.modal_update();
-                if faces.is_empty() {
-                    self.say("Duplicate: no face was picked, so the copies are separate points - click to place, Esc cancels");
-                } else {
-                    self.say("Duplicate - X / Y / Z axis, click or Enter confirm, Esc cancel");
-                }
+                self.say("Duplicate - X / Y / Z axis, click or Enter confirm, Esc cancel");
             }
         }
     }
@@ -369,6 +363,7 @@ impl Blender {
                 self.ed.mesh.pos = mesh.pos;
                 self.ed.mesh.faces = mesh.faces;
                 self.ed.mesh.creases = mesh.creases;
+                self.ed.mesh.loose = mesh.loose;
                 self.ed.select = sel;
             }
         }
@@ -588,6 +583,7 @@ impl Blender {
         self.ed.mesh.pos = pre.mesh.pos.clone();
         self.ed.mesh.faces = pre.mesh.faces.clone();
         self.ed.mesh.creases = pre.mesh.creases.clone();
+        self.ed.mesh.loose = pre.mesh.loose.clone();
         self.ed.select = pre.sel.clone();
         self.ed.mode = pre.sel_mode;
     }

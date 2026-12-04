@@ -82,7 +82,13 @@ impl Blender {
                 }
             }
         }
-        // A point that belongs to no face (a copy made by extruding / duplicating vertices) is drawn and
+        // Loose edges (a line out of an extruded vertex) are drawn and picked like face edges, unless hidden.
+        for (a, b) in &self.ed.mesh.loose {
+            if *a < verts.len() && *b < verts.len() && seen.insert((*a, *b)) && (occ.is_none() || see(verts[*a]) || see(verts[*b]) || see(mul(add(verts[*a], verts[*b]), 0.5))) {
+                edges.push((*a, *b));
+            }
+        }
+        // A point that belongs to no face (an end of a loose edge, or a lone duplicated point) is drawn and
         // picked like any other, unless a face hides it.
         let mut in_face = vec![false; vis.len()];
         for f in &self.ed.mesh.faces {

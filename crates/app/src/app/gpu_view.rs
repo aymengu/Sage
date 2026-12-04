@@ -351,6 +351,7 @@ impl Blender {
         self.ed.mesh.pos = cv;
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases = creases;
+        self.ed.mesh.loose.clear();
         if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Import model") {
             self.say(format!("Import model: {e}"));
         }

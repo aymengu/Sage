@@ -580,7 +580,7 @@ mod delete_and_add {
         let cam = p.add_default_camera().unwrap();
         p.execute("Key", SetKey { id: cam, frame: 5, value: Some(Vec3::new(1.0, 2.0, 3.0)) }).unwrap();
         p.clear_history();
-        let mut ed = EditSession::detached(forge_core::geometry::EditMesh { pos: vec![], faces: vec![], creases: Default::default() });
+        let mut ed = EditSession::detached(forge_core::geometry::EditMesh { pos: vec![], faces: vec![], creases: Default::default(), loose: Default::default() });
         let mut tl: Timeline<()> = Timeline::new(64);
 
         tl.execute(&mut p, "Delete", Box::new(RemoveObject { id: cam }), Some(())).unwrap();

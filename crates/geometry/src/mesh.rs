@@ -46,6 +46,10 @@ pub struct Mesh {
     /// values > 0. Sparse because almost every edge is smooth.
     #[serde(default)]
     creases: Vec<((u32, u32), f32)>,
+    /// Edges that belong to no face (a line out of a vertex, from extruding it), as (low, high) point
+    /// indices, sorted, no repeats. Older files have none.
+    #[serde(default)]
+    loose_edges: Vec<(u32, u32)>,
 }
 
 impl Default for Mesh {
@@ -74,7 +78,7 @@ impl Mesh {
         }
         let mut points = AttributeSet::new(n);
         points.insert(POSITION, AttrData::Vec3(positions)).expect("length matches");
-        Ok(Self { points, faces: AttributeSet::new(polys.len()), face_offsets, corner_points, creases: Vec::new() })
+        Ok(Self { points, faces: AttributeSet::new(polys.len()), face_offsets, corner_points, creases: Vec::new(), loose_edges: Vec::new() })
     }
 
     /// Axis-aligned cube spanning `-h..h` on each axis, outward CCW winding.
@@ -129,6 +133,9 @@ impl Mesh {
                 return Err(MeshError::IndexOutOfRange { face: fi, index, points });
             }
         }
+        if let Some((a, b)) = self.loose_edges.iter().find(|(a, b)| *a as usize >= points || *b as usize >= points || a >= b) {
+            return bad(format!("loose edge ({a}, {b}) is not a pair of points the mesh has"));
+        }
         if let Some(((a, b), _)) = self.creases.iter().find(|((a, b), _)| *a as usize >= points || *b as usize >= points) {
             return bad(format!("crease ({a}, {b}) names a point the mesh does not have"));
         }
@@ -153,6 +160,25 @@ impl Mesh {
     }
     pub fn faces_mut(&mut self) -> &mut AttributeSet {
         &mut self.faces
+    }
+
+    /// Edges that belong to no face, sorted as (low, high).
+    pub fn loose_edges(&self) -> &[(u32, u32)] {
+        &self.loose_edges
+    }
+
+    /// Replaces the loose edges. They are sorted, repeats and zero-length pairs are dropped. Errors, changing
+    /// nothing, when an end is not a point of the mesh.
+    pub fn set_loose_edges(&mut self, edges: &[(u32, u32)]) -> Result<(), MeshError> {
+        let n = self.point_count();
+        if let Some((a, b)) = edges.iter().find(|(a, b)| *a as usize >= n || *b as usize >= n) {
+            return Err(MeshError::Inconsistent(format!("loose edge ({a}, {b}) names a point the mesh does not have")));
+        }
+        let mut v: Vec<(u32, u32)> = edges.iter().filter(|(a, b)| a != b).map(|(a, b)| (*a.min(b), *a.max(b))).collect();
+        v.sort_unstable();
+        v.dedup();
+        self.loose_edges = v;
+        Ok(())
     }
 
     /// True when `a`-`b` is an edge of some face.
@@ -305,6 +331,20 @@ fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_edges_are_stored_validated_and_old_files_without_them_load() {
+        let mut m = Mesh::cube(1.0);
+        m.set_loose_edges(&[(3, 1), (1, 3), (2, 2)]).unwrap();
+        assert_eq!(m.loose_edges(), &[(1, 3)]);
+        assert!(m.validate().is_ok());
+        assert!(m.set_loose_edges(&[(0, 99)]).is_err());
+        assert_eq!(m.loose_edges(), &[(1, 3)], "a refused call changes nothing");
+        let mut v: serde_json::Value = serde_json::to_value(&m).unwrap();
+        assert!(v.as_object_mut().unwrap().remove("loose_edges").is_some());
+        let old: Mesh = serde_json::from_value(v).unwrap();
+        assert!(old.loose_edges().is_empty() && old.validate().is_ok());
+    }
     use crate::attribute::{AttrError, AttrKind};
     use glam::Vec3;
 

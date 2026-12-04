@@ -63,6 +63,13 @@ impl Selection {
                 s.faces.insert(i);
             }
         }
+        for e in &m.loose {
+            if picked.contains(e) && e.0 < s.verts.len() && e.1 < s.verts.len() {
+                s.edges.insert(*e);
+                s.verts[e.0] = true;
+                s.verts[e.1] = true;
+            }
+        }
         s
     }
 
@@ -301,6 +308,11 @@ impl Selection {
                         }
                     }
                 }
+                for e in &m.loose {
+                    if vin(e.0) && vin(e.1) {
+                        picked.insert(*e);
+                    }
+                }
                 Self::from_edges(m, &picked)
             }
             SelectMode::Face => {
@@ -388,6 +400,10 @@ impl Selection {
                 parent[a] = b;
             }
         }
+        for (a, b) in m.loose.iter().filter(|(a, b)| *a < n && *b < n) {
+            let (ra, rb) = (find(&mut parent, *a), find(&mut parent, *b));
+            parent[ra] = rb;
+        }
         let mut hot = vec![false; n];
         for v in 0..n {
             if self.verts.get(v).copied().unwrap_or(false) {
@@ -401,6 +417,10 @@ impl Selection {
             for v in f {
                 used[*v] = true;
             }
+        }
+        for (a, b) in m.loose.iter().filter(|(a, b)| *a < n && *b < n) {
+            used[*a] = true;
+            used[*b] = true;
         }
         let verts: Vec<bool> = (0..n)
             .map(|v| self.verts.get(v).copied().unwrap_or(false) || (used[v] && hot[find(&mut parent, v)]))
