@@ -397,9 +397,15 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     samples: u32,
+    info: String,
 }
 
 impl Renderer {
+    /// GPU name, backend, device type and driver, for benchmark reports.
+    pub fn adapter_info(&self) -> &str {
+        &self.info
+    }
+
     /// Headless renderer (no window), 4x MSAA. Works with any backend, including
     /// software Vulkan.
     pub fn new() -> Result<Self, RenderError> {
@@ -418,6 +424,8 @@ impl Renderer {
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
             .map_err(|_| RenderError::NoAdapter)?;
+        let ai = adapter.get_info();
+        let info = format!("{} | {:?} | {:?} | driver {} {}", ai.name, ai.backend, ai.device_type, ai.driver, ai.driver_info);
         // The default limits cap a buffer at 256 MiB, which a mesh of a few million polygons passes: take what the
         // adapter really offers (`upload` splits anything bigger still).
         let limits = wgpu::Limits { max_buffer_size: adapter.limits().max_buffer_size, ..Default::default() };
@@ -503,7 +511,7 @@ impl Renderer {
         let opaque = make("mesh_opaque", false);
         let translucent = make("mesh_translucent", true);
 
-        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples })
+        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples, info })
     }
 
     /// Render with the simple orbit camera and default look. Returns tightly packed

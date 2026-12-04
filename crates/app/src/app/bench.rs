@@ -29,6 +29,22 @@ impl Drop for Span {
     }
 }
 
+/// The live benchmark (F9) switches the stage timers on for its run and clears them.
+pub(crate) fn live_spans(on: bool) {
+    ON.with(|o| o.set(on));
+    SPANS.with(|s| s.borrow_mut().clear());
+}
+
+/// Takes the stage sums collected since the last call (name, ms summed over the frames).
+pub(crate) fn take_spans() -> Vec<(&'static str, f64)> {
+    SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()).into_iter().collect())
+}
+
+/// Resident memory of this process in MiB (Linux only; 0 elsewhere).
+pub(crate) fn rss_mib() -> f64 {
+    mem_mib("VmRSS")
+}
+
 const SCENARIOS: [&str; 7] = ["object_orbit", "object_still", "edit_orbit", "edit_still", "sculpt_stroke", "sculpt_orbit", "wire_edit_orbit"];
 const WARMUP: usize = 3;
 

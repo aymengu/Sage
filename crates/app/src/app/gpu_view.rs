@@ -54,7 +54,7 @@ pub(crate) enum Pick {
 
 pub(crate) struct GpuView {
     pub(crate) on: bool,
-    renderer: Option<Renderer>,
+    pub(crate) renderer: Option<Renderer>,
     failed: bool,
     key: Vec<u32>,
     pub(crate) frame: Option<Arc<RenderImage>>,

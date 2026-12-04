@@ -141,6 +141,11 @@ impl Blender {
             Act::LiveClose => self.live_toggle(),
             Act::LiveMode(i) => self.live.mode = i,
             Act::LiveHeavy => self.live.heavy = !self.live.heavy,
+            Act::LiveCopy => {
+                let text = self.live_report();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.say("Benchmark report copied - paste it into the chat");
+            }
             Act::ClipPick(i) => {
                 if let Some(name) = self.clipboard.pick(i) {
                     self.say(format!("{name} is the active clipboard entry: Ctrl V pastes it"));

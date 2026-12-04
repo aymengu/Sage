@@ -66,5 +66,7 @@ pub(crate) enum Act {
     LiveClose,
     LiveMode(usize),
     LiveHeavy,
+    /// Copy the benchmark report to the clipboard.
+    LiveCopy,
     Nop,
 }

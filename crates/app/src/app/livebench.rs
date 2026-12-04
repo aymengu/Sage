@@ -46,11 +46,18 @@ pub(crate) struct Row {
     gpu_ms: f32,
     /// Average time of the app's own `render()` call (build + GPU solid + elements); `ms` minus this is gpui's paint + present.
     cpu_ms: f32,
+    median_ms: f32,
+    p95_ms: f32,
+    max_ms: f32,
+    frames: usize,
+    rss_mib: f32,
+    /// Average ms per frame of each timed stage, slowest first (stages nest, so they do not add up).
+    stages: Vec<(&'static str, f32)>,
 }
 
 impl Row {
     fn new(want: usize) -> Self {
-        Self { want, polys: 0, step: Step::Waiting, fps: 0.0, ms: 0.0, low_fps: 0.0, gpu_ms: 0.0, cpu_ms: 0.0 }
+        Self { want, polys: 0, step: Step::Waiting, fps: 0.0, ms: 0.0, low_fps: 0.0, gpu_ms: 0.0, cpu_ms: 0.0, median_ms: 0.0, p95_ms: 0.0, max_ms: 0.0, frames: 0, rss_mib: 0.0, stages: vec![] }
     }
 }
 
@@ -177,6 +184,7 @@ impl Blender {
         let sizes = self.live.sizes();
         self.live.rows[mode] = sizes.iter().map(|n| Row::new(*n)).collect();
         self.live.rows[mode][0].step = Step::Building;
+        super::bench::live_spans(true);
         let now = Instant::now();
         let saved = Saved {
             mesh: self.ed.mesh.clone(),
@@ -204,6 +212,8 @@ impl Blender {
     }
 
     fn live_restore(&mut self, run: Run) {
+        super::bench::live_spans(false);
+        self.live_save_report();
         let s = run.saved;
         self.ed.mesh = s.mesh;
         self.ed.select = s.select;
@@ -248,6 +258,7 @@ impl Blender {
             run.recent.clear();
             run.gpu_sum = 0.0;
             run.cpu_sum = 0.0;
+            super::bench::take_spans();
             self.live.run = Some(run);
             return;
         }
@@ -255,6 +266,7 @@ impl Blender {
         if run.seen == WARMUP + 1 {
             run.started = now;
             run.last = now;
+            super::bench::take_spans();
         } else if run.seen > WARMUP + 1 {
             let ms = now.duration_since(run.last).as_secs_f64() * 1e3;
             run.last = now;
@@ -299,6 +311,17 @@ impl Blender {
         row.low_fps = (1000.0 / low.max(1e-9)) as f32;
         row.gpu_ms = (run.gpu_sum / n) as f32;
         row.cpu_ms = (run.cpu_sum / n) as f32;
+        let mut asc = run.frames.clone();
+        asc.sort_by(|a, b| a.total_cmp(b));
+        if !asc.is_empty() {
+            row.median_ms = asc[asc.len() / 2] as f32;
+            row.p95_ms = asc[(asc.len() * 95 / 100).min(asc.len() - 1)] as f32;
+            row.max_ms = asc[asc.len() - 1] as f32;
+        }
+        row.frames = run.frames.len();
+        row.rss_mib = super::bench::rss_mib() as f32;
+        row.stages = super::bench::take_spans().into_iter().map(|(k, v)| (k, (v / n) as f32)).collect();
+        row.stages.sort_by(|a, b| b.1.total_cmp(&a.1));
         run.at += 1;
         if run.at >= run.steps {
             self.live_restore(run);
@@ -310,6 +333,51 @@ impl Blender {
         self.live.run = Some(run);
     }
 
+    /// Everything measured, as text for a chat or a bug report: system + GPU info, then per mode and size the frame
+    /// statistics and the per-stage times (stages nest, so they do not add up).
+    pub(crate) fn live_report(&self) -> String {
+        let mut o = String::from("Sage live benchmark report\n");
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        o += &format!("time_unix: {unix}\n");
+        o += &format!("build: {}\n", if cfg!(debug_assertions) { "DEBUG (numbers mean little)" } else { "release" });
+        o += &format!("os: {} {}, cpu threads: {}\n", std::env::consts::OS, std::env::consts::ARCH, std::thread::available_parallelism().map_or(0, |n| n.get()));
+        o += &format!("gpu: {}\n", self.gpu.renderer.as_ref().map_or("none (no GPU renderer)".to_string(), |r| r.adapter_info().to_string()));
+        o += &format!("viewport image: {}x{} px, render scale {:.2}, ui scale {:.2}\n", self.gpu.size.0, self.gpu.size.1, self.gpu.scale, self.ui);
+        o += &format!("objects: {}, heavy 5M: {}\n", self.objs.len(), self.live.heavy);
+        o += "columns: polygons | fps | ms avg | median | p95 | max | 1% low fps | gpu ms | cpu ms (render() call) | ms - cpu (paint + present) | frames | rss MiB\n";
+        o += "frame = interval between two render() calls; gpu = solid render + read-back + swap; stage lines are avg ms per frame\n";
+        for (m, name) in MODES.iter().enumerate() {
+            if !self.live.rows[m].iter().any(|r| r.step == Step::Done) {
+                continue;
+            }
+            o += &format!("\n== {name} ==\n");
+            for r in self.live.rows[m].iter().filter(|r| r.step == Step::Done) {
+                o += &format!(
+                    "{:>8} | {:5.1} fps | {:6.1} | {:6.1} | {:6.1} | {:6.1} | {:5.1} fps | gpu {:5.1} | cpu {:6.1} | other {:6.1} | {} frames | {:.0} MiB\n",
+                    r.polys, r.fps, r.ms, r.median_ms, r.p95_ms, r.max_ms, r.low_fps, r.gpu_ms, r.cpu_ms, (r.ms - r.cpu_ms).max(0.0), r.frames, r.rss_mib
+                );
+                if !r.stages.is_empty() {
+                    let st: Vec<String> = r.stages.iter().map(|(k, v)| format!("{k}={v:.2}")).collect();
+                    o += &format!("         stages: {}\n", st.join(" "));
+                }
+            }
+        }
+        o
+    }
+
+    /// Writes the report next to `recent.json` (called when a run ends); nothing to write without a finished row.
+    fn live_save_report(&self) {
+        if !self.live.rows.iter().any(|v| v.iter().any(|r| r.step == Step::Done)) {
+            return;
+        }
+        if let Some(p) = super::files::config_file("livebench_report.txt") {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, self.live_report());
+        }
+    }
+
     /// The floating panel, drawn in the overlay layer over the top right of the viewport.
     pub(crate) fn live_panel(&mut self, d: &mut Dl, w: f32, h: f32) {
         if !self.live.open {
@@ -318,7 +386,7 @@ impl Blender {
         let running = self.live.running();
         let mode = self.live.mode;
         let rows: Vec<Row> = if self.live.rows[mode].is_empty() { self.live.sizes().into_iter().map(Row::new).collect() } else { self.live.rows[mode].clone() };
-        let ph = 96.0 + rows.len() as f32 * ROW_H + 44.0;
+        let ph = 96.0 + rows.len() as f32 * ROW_H + 72.0;
         let (ax, ay, aw) = self.vp.map_or((0.0, 30.0, w), |v| (v[0], v[1], v[2]));
         let px = (ax + aw - PANEL_W - 10.0).clamp(4.0, (w - PANEL_W - 4.0).max(4.0));
         let py = (ay + 10.0).min((h - ph - 4.0).max(4.0));
@@ -364,6 +432,13 @@ impl Blender {
         d.rect(br, 4.0, if running { if self.hov(br) { c(0xc0463a) } else { c(0xa63a30) } } else if self.hov(br) { c(0x4a7cf0) } else { c(0x3d6fe0) });
         d.text(br[0] + br[2] / 2.0, br[1] + 11.0, if running { "Stop" } else { "Start" }, 10.5, c(0xffffff), 1);
         d.hit(br, if running { Act::LiveStop } else { Act::LiveStart });
+        if !running && rows.iter().any(|r| r.step == Step::Done) {
+            let cr = [px + PANEL_W - 100.0, py + 52.0, 88.0, 22.0];
+            d.rect(cr, 4.0, if self.hov(cr) { c(0x3a3a3a) } else { c(0x2b2b2b) });
+            d.text(cr[0] + cr[2] / 2.0, cr[1] + 11.0, "Copy report", 10.0, c(0xdddddd), 1);
+            d.hit(cr, Act::LiveCopy);
+            d.tip(cr, "Copies every result, the stage timings and the GPU / system info as text");
+        }
         let status = match self.live.run.as_ref() {
             Some(r) if r.build => format!("Building {} polygons ...", compact(rows.get(r.at).map_or(0, |q| q.want))),
             Some(r) => format!("Measuring {}  |  step {}/{}  |  {} frames", compact(rows.get(r.at).map_or(0, |q| q.polys)), r.at + 1, r.steps, r.frames.len()),
@@ -411,5 +486,11 @@ impl Blender {
         let fy = py + 96.0 + rows.len() as f32 * ROW_H + 10.0;
         d.text(px + 12.0, fy, if running { "Esc or Stop ends it. The row in blue is live (last 20 frames)." } else { "Your scene is put back when it ends. Close the panel with F9." }, 9.0, c(0x8a8a8a), 0);
         d.text(px + 12.0, fy + 14.0, "ms = a whole frame; GPU = solid render + read-back; CPU = the app's render() call. ms - CPU = paint + present.", 9.0, c(0x8a8a8a), 0);
+        // The slowest stages of the last finished row (they nest, so they do not add up).
+        if let Some(r) = rows.iter().rev().find(|r| r.step == Step::Done && !r.stages.is_empty()) {
+            let top: Vec<String> = r.stages.iter().take(4).map(|(k, v)| format!("{k} {v:.1}")).collect();
+            d.text(px + 12.0, fy + 28.0, &format!("{}: {}", compact(r.polys), top.join("  |  ")), 9.0, c(0xbdbdbd), 0);
+            d.text(px + 12.0, fy + 42.0, "The report file is also saved in the Sage config folder (livebench_report.txt).", 9.0, c(0x8a8a8a), 0);
+        }
     }
 }
