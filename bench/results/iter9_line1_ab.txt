@@ -1,0 +1,3 @@
+#164 Canvas::line1 fast path (column range cut to canvas, one row index, channels converted once; bit-identical on 20000 random lines)
+Machine: 1 vCPU / 3 GB, release build, viewport_bench SUB=1 --sizes 100k --reps 15, 4 interleaved rounds. REF_LINE=1 = old line1.
+60k lines (ms)  old: 10.1 10.2 10.2 10.2   new: 10.2 10.1 10.3 10.2   -> no difference, reverted.
