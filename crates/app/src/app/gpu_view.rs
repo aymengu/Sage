@@ -94,6 +94,12 @@ pub(crate) struct GpuView {
     /// The patch LOD budget controller is still converging: render again next frame.
     pub(crate) settling: bool,
     settle_frames: u32,
+    /// Adaptive resolution while the picture is moving: a factor on the render scale (1.0 = full), lowered when
+    /// frames miss the 60 Hz beat and raised again when they do not, and back to 1.0 once the view rests.
+    pub(crate) adapt: f32,
+    adapt_sig: u64,
+    adapt_at: Instant,
+    moved_at: Instant,
 }
 
 impl GpuView {
@@ -127,6 +133,10 @@ impl GpuView {
             patch_edit_at: Instant::now(),
             settling: false,
             settle_frames: 0,
+            adapt: 1.0,
+            adapt_sig: 0,
+            adapt_at: Instant::now(),
+            moved_at: Instant::now(),
         }
     }
 
@@ -452,6 +462,49 @@ impl Blender {
 
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
+        self.adapt_resolution(area);
+        self.update_gpu_solid_at_scale(area);
+        // A lowered resolution needs frames until the view rests and the sharp one is drawn.
+        if self.gpu.adapt < 1.0 {
+            self.gpu.settling = true;
+        }
+    }
+
+    /// Dynamic resolution (the part of a frame that grows with the image: the GPU read-back, the byte swap, the upload
+    /// and the paint). While the view moves and frames come at a steady pace but too slowly for 60 Hz (a frame between
+    /// 24 and 80 ms apart), the image is rendered smaller (down to 0.5x) in small steps; when frames are fast it grows
+    /// back, and once nothing has moved for 150 ms it is full size again. Heavy meshes (frames 80 ms or more apart) are
+    /// slow for other reasons and keep full resolution. `dynres` = 0 in the view settings turns it off.
+    fn adapt_resolution(&mut self, area: R4) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.gpu.adapt_at).as_secs_f32() * 1e3;
+        self.gpu.adapt_at = now;
+        if self.gv("dynres", 1.0) < 0.5 {
+            self.gpu.adapt = 1.0;
+            return;
+        }
+        let pr = self.proj(area);
+        let mut h = forge_geometry::fast::Fp::new();
+        h.v3(pr.e).v3(pr.b.r).v3(pr.b.u).v3(pr.b.f).f32(pr.fp).f32(pr.cx).f32(pr.cy).f32(pr.dist).bool(pr.ortho);
+        let (pk, fk) = self.edit_mesh_fp();
+        h.u64(pk).u64(fk);
+        let sig = h.finish();
+        if sig != self.gpu.adapt_sig {
+            self.gpu.adapt_sig = sig;
+            self.gpu.moved_at = now;
+            if dt > 80.0 {
+                // First frame of a movement: nothing to learn from the gap.
+            } else if dt > 24.0 {
+                self.gpu.adapt = (self.gpu.adapt * 0.9).max(0.5);
+            } else if dt < 19.0 {
+                self.gpu.adapt = (self.gpu.adapt * 1.04).min(1.0);
+            }
+        } else if self.gpu.adapt < 1.0 && now.duration_since(self.gpu.moved_at).as_millis() >= 150 {
+            self.gpu.adapt = 1.0;
+        }
+    }
+
+    fn update_gpu_solid_at_scale(&mut self, area: R4) {
         let _s = super::bench::span("gpu_solid");
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
@@ -465,7 +518,7 @@ impl Blender {
         }
         let pr = self.proj(area);
 
-        let mut s = self.gpu.scale.clamp(0.5, 2.0);
+        let mut s = (self.gpu.scale.clamp(0.5, 2.0) * self.gpu.adapt).clamp(0.4, 2.0);
         let logical_px = area[2] * area[3];
         if logical_px * s * s > MAX_PIXELS {
             s = (MAX_PIXELS / logical_px).sqrt().clamp(0.4, 2.0);
