@@ -1,81 +1,53 @@
-//! Properties > Modifiers tab: the panel only (UI state, no modifier changes the mesh yet).
+//! Properties > Modifiers tab. One kind exists: Multiresolution, and it is real for display. Its Preview level shows the
+//! exact smooth surface of the active mesh through the GPU patch surface (`gpu_view.rs`, `multires_level`), live, with
+//! no Subdivide / Delete Higher step: level 0 is the plain cage. The stack itself is app state (not saved, not undoable).
 
 use crate::prelude::*;
 
 const ROW_H: f32 = 20.0;
-const UV_SMOOTH: [&str; 6] = ["None", "Keep Corners", "Keep Corners, Junctions", "Keep Corners, Junctions, Concave", "Keep Boundaries", "All"];
-const BOUNDARY: [&str; 2] = ["All", "Keep Corners"];
+/// Deepest Preview level the slider offers.
+pub(crate) const MAX_LEVEL: u8 = 6;
 
-/// One row of the modifier stack. Only Multiresolution exists for now, so its settings live here.
+/// One row of the modifier stack.
 #[derive(Clone)]
 pub(crate) struct Modifier {
     pub(crate) name: String,
     /// The screen icon: shown in the viewport.
     pub(crate) show: bool,
-    /// Preview / Sculpt / Render levels and Quality (Blender's Multires numbers).
-    pub(crate) levels: [u8; 3],
-    pub(crate) quality: u8,
-    pub(crate) optimal: bool,
-    pub(crate) uv: usize,
-    pub(crate) boundary: usize,
+    /// Preview level: 0 = the cage as it is, 1.. = the smooth surface, each level splits every patch twice as fine.
+    pub(crate) preview: u8,
+    /// Creases bend the surface (off: the surface ignores them).
     pub(crate) creases: bool,
-    pub(crate) normals: bool,
 }
 
 impl Modifier {
     fn multires(name: String) -> Self {
-        Modifier { name, show: true, levels: [0; 3], quality: 4, optimal: true, uv: 4, boundary: 0, creases: true, normals: false }
+        Modifier { name, show: true, preview: 0, creases: true }
     }
-}
-
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n - 1).collect::<String>()) }
 }
 
 impl Blender {
-    fn m_btn(&self, d: &mut Dl, r: R4, label: &str, act: Option<Act>) {
-        d.rect(r, 3.0, if act.is_some() && self.hov(r) { c(0x4a4a4a) } else { c(0x3a3a3a) });
-        d.text(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, label, 9.5, if act.is_some() { c(0xe0e0e0) } else { c(0xb0b0b0) }, 1);
-        if let Some(a) = act {
-            d.hit(r, a);
-        }
-    }
-
-    /// Checkbox with its label to the right; dim and dead when `act` is None.
-    fn m_check(&self, d: &mut Dl, x: f32, w: f32, y: f32, label: &str, on: bool, act: Option<Act>) {
+    /// Checkbox with its label to the right.
+    fn m_check(&self, d: &mut Dl, x: f32, w: f32, y: f32, label: &str, on: bool, act: Act) {
         let bx = [x, y + 3.0, 10.0, 10.0];
-        let live = act.is_some();
-        d.rect(bx, 2.0, if on { Hsla { a: if live { 1.0 } else { 0.4 }, ..c(0x3d6fe0) } } else { c(0x303030) });
+        d.rect(bx, 2.0, if on { c(0x3d6fe0) } else { c(0x303030) });
         if on {
             d.lines(&[[bx[0] + 2.0, bx[1] + 5.0, bx[0] + 4.0, bx[1] + 7.5], [bx[0] + 4.0, bx[1] + 7.5, bx[0] + 8.0, bx[1] + 2.5]], 1.4, c(0xffffff));
         }
-        d.text(x + 16.0, y + 8.0, label, 9.5, if live { c(0xcfcfcf) } else { c(0x6a6a6a) }, 0);
-        if let Some(a) = act {
-            d.hit([x, y, w, 16.0], a);
-        }
+        d.text(x + 16.0, y + 8.0, label, 9.5, c(0xcfcfcf), 0);
+        d.hit([x, y, w, 16.0], act);
     }
 
-    /// A number field: left half steps down, right half steps up.
-    fn m_num(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, name: &str, v: u8, f: u8) {
-        let r = [x, *y, w, 16.0];
-        d.rect(r, 3.0, if self.hov(r) { c(0x353535) } else { c(0x2b2b2b) });
-        d.tri([x + 7.0, *y + 8.0], 2.6, -1.0, c(0x8a8a8a));
-        d.tri([x + w - 7.0, *y + 8.0], 2.6, 1.0, c(0x8a8a8a));
-        d.text(x + 16.0, *y + 8.0, name, 9.5, c(0xd0d0d0), 0);
-        d.text(x + w - 16.0, *y + 8.0, &v.to_string(), 9.5, c(0xffffff), 2);
-        d.hit([x, *y, w / 2.0, 16.0], Act::ModStep(f, -1));
-        d.hit([x + w / 2.0, *y, w / 2.0, 16.0], Act::ModStep(f, 1));
-        *y += 20.0;
-    }
-
-    fn m_drop(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, title: &str, value: &str, f: u8) {
-        d.text(x, *y + 6.0, title, 9.5, c(0xd0d0d0), 0);
-        *y += 14.0;
-        let r = [x, *y, w, 17.0];
-        d.rect(r, 3.0, if self.hov(r) { c(0x4a4a4a) } else { c(0x3a3a3a) });
-        d.text(x + 7.0, *y + 8.5, &short(value, ((w - 24.0) / 5.0) as usize), 9.5, c(0xe0e0e0), 0);
-        d.lines(&[[x + w - 14.0, *y + 7.0, x + w - 11.0, *y + 10.0], [x + w - 11.0, *y + 10.0, x + w - 8.0, *y + 7.0]], 1.2, c(0xcfcfcf));
-        d.hit(r, Act::ModCycle(f));
+    /// A slider like the Select Circle radius: dark bar, blue fill, name left, value right. Drag it, release confirms, right-click cancels.
+    #[allow(clippy::too_many_arguments)]
+    fn m_slide(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, label: &str, v: u8, i: usize, tip: &str) {
+        let sr = [x, *y, w, 16.0];
+        d.rect(sr, 3.0, c(0x2b2b2b));
+        d.rect([sr[0], sr[1], sr[2] * (v as f32 / MAX_LEVEL as f32).clamp(0.0, 1.0), 16.0], 3.0, c(0x3d6fe0));
+        d.text(sr[0] + 6.0, *y + 8.0, label, 9.5, c(0xdddddd), 0);
+        d.text(sr[0] + sr[2] - 6.0, *y + 8.0, &v.to_string(), 9.5, c(0xdddddd), 2);
+        d.hit(sr, Act::ModSlide(i, sr[0], sr[2]));
+        d.tip(sr, tip);
         *y += 22.0;
     }
 
@@ -163,65 +135,32 @@ impl Blender {
         }
         *y += 11.0;
 
-        // Settings of the selected modifier (Multiresolution).
+        // Settings of the selected modifier: just what does something.
         let i = self.mod_sel.min(n - 1);
-        let m = self.mods[i].clone();
+        let (name, show, preview, creases) = {
+            let m = &self.mods[i];
+            (m.name.clone(), m.show, m.preview, m.creases)
+        };
         Self::m_icon(d, 0, [x + 7.0, *y + 8.0], c(0xd8d8d8));
         let nr = [x + 20.0, *y, w - 20.0 - 24.0, 17.0];
         d.rect(nr, 3.0, c(0x2b2b2b));
-        d.text(nr[0] + 6.0, *y + 8.5, &m.name, 9.5, c(0xf0f0f0), 0);
-        self.m_ibtn(d, [x + w - 21.0, *y, 21.0, 17.0], 1, Some(m.show), Act::ModVis(i), "Display modifier in viewport");
-        *y += 23.0;
-        // Apply / duplicate / remove strip.
-        let sw = (w - 6.0) / 3.0;
-        for (k, (kind, tip)) in [(4u8, "Apply modifier"), (2, "Duplicate modifier"), (3, "Remove modifier")].into_iter().enumerate() {
-            let br = [x + k as f32 * (sw + 3.0), *y, sw, 18.0];
-            d.rect(br, 3.0, if self.hov(br) { c(0x4a4a4a) } else { c(0x3a3a3a) });
-            if kind == 4 {
-                d.lines(&[[br[0] + sw / 2.0 - 4.0, br[1] + 9.0, br[0] + sw / 2.0 - 1.5, br[1] + 12.0], [br[0] + sw / 2.0 - 1.5, br[1] + 12.0, br[0] + sw / 2.0 + 4.5, br[1] + 5.0]], 1.5, c(0xe0e0e0));
-            } else {
-                Self::m_icon(d, kind, [br[0] + sw / 2.0, br[1] + 9.0], c(0xe0e0e0));
-                d.hit(br, if kind == 2 { Act::ModDup(i) } else { Act::ModDel(i) });
-            }
-            d.tip(br, tip);
-        }
+        d.text(nr[0] + 6.0, *y + 8.5, &name, 9.5, c(0xf0f0f0), 0);
+        self.m_ibtn(d, [x + w - 21.0, *y, 21.0, 17.0], 1, Some(show), Act::ModVis(i), "Display modifier in viewport");
         *y += 26.0;
-
-        let lw = (w - 6.0) / 2.0;
-        let rx = x + lw + 6.0;
-        let (mut ly, mut ry) = (*y, *y);
-        for (f, name) in ["Preview", "Sculpt", "Render"].iter().enumerate() {
-            self.m_num(d, x, lw, &mut ly, name, m.levels[f], f as u8);
-        }
-        self.m_num(d, x, lw, &mut ly, "Quality", m.quality, 3);
-        self.m_check(d, x, lw, ly, "Sculpt Base Mesh", false, None);
-        ly += 20.0;
-        self.m_check(d, x, lw, ly, "Optimal Display", m.optimal, Some(Act::ModFlag(0)));
-        ly += 22.0;
-        self.m_drop(d, x, lw, &mut ly, "UV Smooth:", UV_SMOOTH[m.uv], 0);
-        self.m_drop(d, x, lw, &mut ly, "Boundary Smooth:", BOUNDARY[m.boundary], 1);
-        self.m_check(d, x, lw, ly, "Use Creases", m.creases, Some(Act::ModFlag(1)));
-        ly += 20.0;
-        self.m_check(d, x, lw, ly, "Use Custom Normals", m.normals, Some(Act::ModFlag(2)));
-        ly += 20.0;
-
-        // Right column: the Multires buttons (they do nothing yet).
-        let bw = w - lw - 6.0;
-        for label in ["Subdivide", "Subdivide Simple", "Subdivide Linear", "Delete Higher", "Unsubdivide", "Reshape", "Apply Base", "", "Rebuild Subdivisions", "", "Save External..."].iter() {
-            if !label.is_empty() {
-                self.m_btn(d, [rx, ry, bw, 17.0], label, None);
-            }
-            ry += if label.is_empty() { 6.0 } else { 20.0 };
-        }
-        *y = ly.max(ry) + 4.0;
+        self.m_slide(d, x, w, y, "Preview", preview, i, "Detail of the smooth surface in the viewport, 0 = the cage. Drag; right-click cancels");
+        self.m_check(d, x, w, *y, "Use Creases", creases, Act::ModCrease(i));
+        *y += 22.0;
+        d.text(x, *y + 6.0, "Exact surface, live: no Subdivide step.", 9.0, c(0x777777), 0);
+        *y += 16.0;
     }
 
-    /// Add a Multiresolution modifier on top of the stack's end, selected.
+    /// Add a Multiresolution modifier at the end of the stack, selected.
     pub(crate) fn mod_add(&mut self) {
         let name = self.mod_name("Multiresolution");
         self.mods.push(Modifier::multires(name));
         self.mod_sel = self.mods.len() - 1;
         self.sv("mod_add", 0.0);
+        self.multires_changed();
     }
 
     /// `base`, or `base.001`, `base.002`... the first not used yet.
@@ -241,6 +180,7 @@ impl Blender {
             let name = self.mod_name(&m.name);
             self.mods.insert(i + 1, Modifier { name, ..m });
             self.mod_sel = i + 1;
+            self.multires_changed();
         }
     }
 
@@ -248,32 +188,39 @@ impl Blender {
         if i < self.mods.len() {
             self.mods.remove(i);
             self.mod_sel = self.mod_sel.min(self.mods.len().saturating_sub(1));
+            self.multires_changed();
         }
     }
 
-    pub(crate) fn mod_step(&mut self, f: u8, dir: i8) {
-        if let Some(m) = self.mods.get_mut(self.mod_sel) {
-            let (lo, hi) = if f == 3 { (1i16, 10i16) } else { (0, 6) };
-            let slot = if f == 3 { &mut m.quality } else { &mut m.levels[f as usize] };
-            *slot = (*slot as i16 + dir as i16).clamp(lo, hi) as u8;
+    pub(crate) fn mod_vis(&mut self, i: usize) {
+        if let Some(m) = self.mods.get_mut(i) {
+            m.show = !m.show;
+            self.multires_changed();
         }
     }
 
-    pub(crate) fn mod_flag(&mut self, f: u8) {
-        if let Some(m) = self.mods.get_mut(self.mod_sel) {
-            let b = match f { 0 => &mut m.optimal, 1 => &mut m.creases, _ => &mut m.normals };
-            *b = !*b;
+    pub(crate) fn mod_crease(&mut self, i: usize) {
+        if let Some(m) = self.mods.get_mut(i) {
+            m.creases = !m.creases;
+            self.multires_changed();
         }
     }
 
-    pub(crate) fn mod_cycle(&mut self, f: u8) {
-        if let Some(m) = self.mods.get_mut(self.mod_sel) {
-            if f == 0 {
-                m.uv = (m.uv + 1) % UV_SMOOTH.len();
-            } else {
-                m.boundary = (m.boundary + 1) % BOUNDARY.len();
+    /// Set Preview of row `i` (also the cancel path of a slider drag).
+    pub(crate) fn mod_set_level(&mut self, i: usize, v: u8) {
+        if let Some(m) = self.mods.get_mut(i) {
+            let v = v.min(MAX_LEVEL);
+            if m.preview != v {
+                m.preview = v;
+                self.multires_changed();
             }
         }
+    }
+
+    /// The slider's bar runs from `x` over `w`; the level is where the mouse is along it.
+    pub(crate) fn mod_slide_to(&mut self, i: usize, x: f32, w: f32, px: f32) {
+        let f = ((px - x) / w.max(1.0)).clamp(0.0, 1.0);
+        self.mod_set_level(i, (f * MAX_LEVEL as f32).round() as u8);
     }
 
     /// Dragging a row: it follows the mouse up and down the list, the others move out of the way.
@@ -288,6 +235,18 @@ impl Blender {
             self.mods.insert(t, m);
             self.mod_sel = t;
             self.drag = Some(Drag::ModRow(t));
+            self.multires_changed();
         }
+    }
+
+    /// The Preview level the viewport shows: the deepest of the modifiers that are shown (levels do not stack), `None` when
+    /// every Multiresolution is hidden or at 0.
+    pub(crate) fn multires_level(&self) -> Option<u32> {
+        self.mods.iter().filter(|m| m.show && m.preview > 0).map(|m| m.preview as u32).max()
+    }
+
+    /// Whether the surface bends at creases: off only when the deepest shown modifier says so.
+    pub(crate) fn multires_creases(&self) -> bool {
+        self.mods.iter().filter(|m| m.show && m.preview > 0).max_by_key(|m| m.preview).is_none_or(|m| m.creases)
     }
 }

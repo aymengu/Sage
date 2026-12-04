@@ -82,18 +82,19 @@ impl Blender {
             Act::ModAdd => self.mod_add(),
             Act::ModSel(i) => {
                 self.mod_sel = i;
+                self.mod_orig = Some((self.mods.clone(), i));
                 self.drag = Some(Drag::ModRow(i));
             }
-            Act::ModVis(i) => {
-                if let Some(m) = self.mods.get_mut(i) {
-                    m.show = !m.show;
-                }
-            }
+            Act::ModVis(i) => self.mod_vis(i),
             Act::ModDup(i) => self.mod_dup(i),
             Act::ModDel(i) => self.mod_del(i),
-            Act::ModStep(f, dir) => self.mod_step(f, dir),
-            Act::ModFlag(f) => self.mod_flag(f),
-            Act::ModCycle(f) => self.mod_cycle(f),
+            Act::ModCrease(i) => self.mod_crease(i),
+            Act::ModSlide(i, x, w) => {
+                self.mod_sel = i;
+                let old = self.mods.get(i).map_or(0, |m| m.preview);
+                self.mod_slide_to(i, x, w, p[0]);
+                self.drag = Some(Drag::ModSlide(i, x, w, old));
+            }
             Act::Sec(k) => {
                 let cur = self.sec.get(k).copied();
                 let def = matches!(k, "Sampling" | "Format" | "Output" | "Passes" | "Surface" | "Transform" | "Patches");
@@ -105,6 +106,7 @@ impl Blender {
             }
             Act::Set(k, i) => self.sv(k, i as f32),
             Act::Slide(k, lo, hi, dec, x, w) => {
+                self.slide_orig = self.pv.get(k).copied();
                 self.slide_set(k, lo, hi, dec, x, w, p[0]);
                 self.drag = Some(Drag::Slide(k, lo, hi, dec, x, w));
             }
@@ -114,6 +116,7 @@ impl Blender {
                 self.drag = Some(Drag::Num(kind, ax, v, p[0]));
             }
             Act::Scrub(tr, ppf) => {
+                self.scrub_orig = self.frame;
                 self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32);
                 self.drag = Some(Drag::Scrub(tr, ppf));
             }
@@ -163,6 +166,10 @@ impl Blender {
         self.vx = p[0];
         self.mv = 0.0;
         let m = e.modifiers;
+        // Blender's rule for every drag: right-click while holding cancels it (the value goes back), letting go confirms it.
+        if e.button == MouseButton::Right && self.cancel_drag() {
+            return;
+        }
         let fly_was = self.fly;
         if e.button != MouseButton::Left {
             self.fly = false;
@@ -337,8 +344,39 @@ impl Blender {
                 }
             }
             Some(Drag::ModRow(i)) => self.mod_drag(i, p[1]),
+            Some(Drag::ModSlide(i, x, w, _)) => self.mod_slide_to(i, x, w, self.vx),
             Some(Drag::Box(..)) | Some(Drag::Row(_)) | None => {}
         }
+    }
+
+    /// Right-click during a held drag: put back what it changed and drop it. Drags that apply only on release (box select, an
+    /// outliner row) are just dropped. Orbit / pan / zoom and the tool strokes are not cancelled. Returns whether a drag was cancelled.
+    pub(crate) fn cancel_drag(&mut self) -> bool {
+        match self.drag {
+            Some(Drag::Slide(k, ..)) => match self.slide_orig.take() {
+                Some(v) => self.sv(k, v),
+                None => drop(self.pv.remove(k)),
+            },
+            Some(Drag::Num(..)) => {
+                if let Some(before) = self.tl.cancel_open(&mut self.proj) {
+                    self.apply_snap(before);
+                }
+            }
+            Some(Drag::Scrub(..)) => self.set_frame(self.scrub_orig),
+            Some(Drag::ModSlide(i, _, _, old)) => self.mod_set_level(i, old),
+            Some(Drag::ModRow(_)) => {
+                if let Some((mods, sel)) = self.mod_orig.take() {
+                    self.mods = mods;
+                    self.mod_sel = sel;
+                    self.multires_changed();
+                }
+            }
+            Some(Drag::Box(..)) | Some(Drag::Row(_)) => {}
+            _ => return false,
+        }
+        self.drag = None;
+        self.say("Cancelled");
+        true
     }
 
     pub(crate) fn orbit(&mut self, dx: f32, dy: f32) {
