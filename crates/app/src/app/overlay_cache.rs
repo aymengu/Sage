@@ -55,6 +55,9 @@ pub(crate) struct EditOverlay {
 pub(crate) struct OverlayCache {
     edit: RefCell<Option<Rc<EditOverlay>>>,
     outline: RefCell<Option<(u64, Segs, Rc<PathCache>)>>,
+    /// The depth buffer of the whole scene (`occluder_scene`) under a key of the view, the edit mesh and every other
+    /// visible mesh, so the several callers of one frame (and idle / hover frames) share one fill.
+    pub(crate) scene_occ: RefCell<Option<(u64, Rc<super::occlude::Occluder>)>>,
     /// The dense overlay drawn into one image, with the key it was drawn for, and the images to hand back to the window.
     image: RefCell<Option<(u64, std::sync::Arc<gpui::RenderImage>)>>,
     retired: RefCell<Vec<std::sync::Arc<gpui::RenderImage>>>,
@@ -357,7 +360,7 @@ impl Blender {
     }
 
     /// A fingerprint of everything the edit overlay's CPU work depends on.
-    fn overlay_key(&self, pr: &Proj) -> u64 {
+    pub(crate) fn overlay_key(&self, pr: &Proj) -> u64 {
         let mut h = Fp::new();
         h.v3(pr.e).v3(pr.b.r).v3(pr.b.u).v3(pr.b.f).f32(pr.fp).f32(pr.cx).f32(pr.cy).bool(pr.ortho).f32(pr.dist);
         match self.vp {
@@ -423,7 +426,7 @@ impl Blender {
         let build = || {
             let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
             let occ = self.occluder_scene(pr);
-            clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_ref()), self.vp)
+            clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_deref()), self.vp)
         };
         if !self.others().is_empty() {
             return (build(), Rc::new(PathCache::default()));
