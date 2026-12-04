@@ -75,6 +75,8 @@ impl Blender {
                 let b = self.mouse;
                 let (x0, y0, x1, y1) = (a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]));
                 let col = c(0xe8e8e8);
+                // A faint fill so the picked area reads as an area, not only as four lines.
+                d.rect([x0, y0, x1 - x0, y1 - y0], 0.0, Hsla { a: 0.09, ..col });
                 d.line([x0, y0], [x1, y0], 1.0, col);
                 d.line([x1, y0], [x1, y1], 1.0, col);
                 d.line([x1, y1], [x0, y1], 1.0, col);
