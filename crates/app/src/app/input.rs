@@ -395,6 +395,16 @@ impl Blender {
             }
             return;
         }
+        // The Merge popup (M): its letter runs an item, Enter the one under the mouse (At Center when none is).
+        if matches!(self.menu, Some((MERGE_MENU, _, _))) && !ctrl && !m.alt && !rep {
+            let hovered = self.hits.iter().rev().find(|(r, _)| inr(*r, self.mouse)).and_then(|(_, a)| if let Act::Cmd(c) = a { Some(*c) } else { None });
+            let pick = if k == "enter" { Some(hovered.unwrap_or(MERGE_ITEMS[0].2)) } else { MERGE_ITEMS.iter().find(|i| i.1.to_string() == k).map(|i| i.2) };
+            if let Some(cmd) = pick {
+                self.menu = None;
+                self.exec(cmd, cx);
+                return;
+            }
+        }
         if k == "escape" {
             self.wld.keys_clear();
             if self.menu.is_some() || self.help {
@@ -465,7 +475,7 @@ impl Blender {
             "i" if !rep && self.edit && over_vp => self.edit_op_start('i'),
             "f" if !rep && self.edit && over_vp && !m.shift && !m.alt && self.modal.is_none() => self.fill_selected(),
             "t" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.start_slide(),
-            "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.merge_selected(),
+            "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.open_merge_menu(),
             "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
             "i" if !rep && !self.edit => self.toggle_key(),
             "q" if !rep => {

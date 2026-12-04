@@ -31,7 +31,7 @@ pub use attribute::{AttrData, AttrError, AttrKind, AttributeSet};
 pub use crease_json::{parse_crease_json, CreaseJsonError};
 pub use curves::Curves;
 pub use detail::{CLIP_MAX, DetailCopy, ClipHistory, ClipItem, Detail, DetailInfo, DetailPreview, PreviewFace, clips_from_json, clips_to_json};
-pub use edit_ops::{EditMesh, SlideVert};
+pub use edit_ops::{EditMesh, MergeAt, SlideVert};
 pub use endless::{
     lattice_offset, surface_height, window_faces, window_points, world_height, world_height_filtered, world_horizon, world_window, WalkInput, Walker, WORLD_CELL, WORLD_FLOOR, WORLD_N, WORLD_UNI,
 };
