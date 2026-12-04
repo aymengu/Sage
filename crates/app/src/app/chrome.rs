@@ -4,6 +4,8 @@ use crate::prelude::*;
 
 /// Menu id of the Merge popup (M). The menu bar and header menus use the ids 0-14.
 pub(crate) const MERGE_MENU: usize = 20;
+/// Longest file name shown in File > Open Recent (the menu is 196 units wide).
+const RECENT_NAME_MAX: usize = 24;
 /// The Merge popup's items (Blender's): name, the letter that runs it, the command. By Distance comes last, after a line.
 pub(crate) const MERGE_ITEMS: [(&str, char, Cmd); 6] = [
     ("At Center", 'c', Cmd::MergeCenter),
@@ -300,6 +302,22 @@ impl Blender {
         }
     }
 
+    /// The rows of a drop-down menu. The File menu gets the Open Recent entries (newest first, the file name only, long names
+    /// cut) right under "Open...".
+    fn menu_rows(&self, id: usize) -> Vec<(String, &'static str, Cmd)> {
+        let mut rows: Vec<(String, &'static str, Cmd)> = menu_items(id).into_iter().map(|(n, k, c)| (n.to_string(), k, c)).collect();
+        if id == 0 {
+            let at = rows.iter().position(|r| matches!(r.2, Cmd::Open)).map_or(rows.len(), |i| i + 1);
+            let recent = self.recent.paths().iter().enumerate().map(|(i, p)| {
+                let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+                let name = if name.chars().count() > RECENT_NAME_MAX { format!("{}...", name.chars().take(RECENT_NAME_MAX - 3).collect::<String>()) } else { name };
+                (format!("   {name}"), "", Cmd::OpenRecent(i))
+            });
+            rows.splice(at..at, recent);
+        }
+        rows
+    }
+
     pub(crate) fn overlays(&mut self, d: &mut Dl, w: f32, h: f32) {
         if self.menu.is_some() || self.help {
             d.hit([0.0, 0.0, w, h], Act::CloseMenu);
@@ -307,7 +325,7 @@ impl Blender {
         if let Some((MERGE_MENU, mx, my)) = self.menu {
             self.merge_popup(d, w, h, mx, my);
         } else if let Some((id, mx, my)) = self.menu {
-            let items = menu_items(id);
+            let items = self.menu_rows(id);
             let r = [mx.min(w - 200.0), my, 196.0, items.len() as f32 * 20.0 + 8.0];
             d.rect(r, 5.0, c(0x1b1b1b));
             d.frame(r, 5.0, 1.0, c(0x3d3d3d));

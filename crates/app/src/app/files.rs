@@ -8,6 +8,17 @@ use crate::prelude::*;
 use super::gpu_view::Pick;
 use std::path::{Path, PathBuf};
 
+/// `%APPDATA%\Sage\<name>` on Windows, `~/.config/Sage/<name>` elsewhere (None when no such folder is known).
+pub(crate) fn config_file(name: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("Sage").join(name))
+}
+
+/// The Open Recent list the last run kept (empty when there is no file or it is unreadable).
+pub(crate) fn load_recent() -> RecentFiles {
+    config_file("recent.json").and_then(|p| std::fs::read_to_string(p).ok()).map(|t| RecentFiles::from_json(&t)).unwrap_or_default()
+}
+
 /// What the open file dialog was asked for.
 #[derive(Clone, Copy)]
 pub(crate) enum FileJob {
@@ -66,11 +77,43 @@ impl Blender {
         }
     }
 
+    /// Best effort, like the clipboard history: a list that cannot be written is only lost at the next start.
+    fn save_recent(&self) {
+        let Some(p) = config_file("recent.json") else { return };
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, self.recent.to_json()).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
+        }
+    }
+
+    /// A file that was just saved or opened goes to the top of File > Open Recent.
+    fn remember_file(&mut self, path: &Path) {
+        self.recent.push(path);
+        self.save_recent();
+    }
+
+    /// File > Open Recent, row `i` (0 = newest): like Open, it warns about unsaved changes first. A file that cannot be read
+    /// (moved, deleted) is taken off the list.
+    pub(crate) fn open_recent(&mut self, i: usize) {
+        let Some(path) = self.recent.get(i).cloned() else { return };
+        if self.file_job.is_some() || !self.discard_confirmed("Open Recent") {
+            return;
+        }
+        if !self.open_path(&path) {
+            self.recent.remove(&path);
+            self.save_recent();
+        }
+    }
+
     fn write_file(&mut self, path: &Path) {
         match self.proj.save_as(path) {
             Ok(()) => {
                 self.discard_ok = false;
                 self.file = Some(path.to_path_buf());
+                self.remember_file(path);
                 self.say(format!("Saved {}", path.display()));
             }
             Err(e) => self.say(format!("Save failed: {e}")),
@@ -107,7 +150,9 @@ impl Blender {
                 if let Some(p) = path {
                     match job {
                         FileJob::Save => self.write_file(&p),
-                        FileJob::Open => self.open_path(&p),
+                        FileJob::Open => {
+                            self.open_path(&p);
+                        }
                     }
                 }
                 false
@@ -115,13 +160,19 @@ impl Blender {
         }
     }
 
-    fn open_path(&mut self, path: &Path) {
+    /// Returns whether the file was opened (on a failure nothing was changed).
+    fn open_path(&mut self, path: &Path) -> bool {
         match Project::open_file(path) {
             Ok(proj) => {
                 self.adopt_project(proj, Some(path.to_path_buf()));
+                self.remember_file(path);
                 self.say(format!("Opened {}", path.display()));
+                true
             }
-            Err(e) => self.say(format!("Open failed: {e}")), // nothing was changed
+            Err(e) => {
+                self.say(format!("Open failed: {e}"));
+                false
+            }
         }
     }
 
