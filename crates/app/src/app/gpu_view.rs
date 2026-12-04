@@ -434,6 +434,15 @@ impl Blender {
         self.view.shading == 0 && self.view.xray
     }
 
+    /// The edited mesh's points in world space for the GPU (empty when the mesh is hidden).
+    fn gpu_world(&self, cube_vis: bool) -> Vec<Vec3> {
+        if cube_vis {
+            self.cube_world(&self.ed.mesh.pos).into_iter().map(|a| Vec3::new(a[0], a[1], a[2])).collect()
+        } else {
+            vec![]
+        }
+    }
+
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
         self.gpu.settling = false;
@@ -468,7 +477,9 @@ impl Blender {
             near: NR,
             far: 1000.0,
         };
-        let world: Vec<Vec3> = if cube_vis { self.cube_world(&self.ed.mesh.pos).into_iter().map(v3).collect() } else { vec![] };
+        // The world points of the edited mesh are built only where they are used (an exact fit, a patch rebuild, an
+        // upload): a frame whose key did not change used to build all of them (a 1M point Vec<Vec3>) just to throw them away.
+        let have_world = cube_vis && !self.ed.mesh.pos.is_empty();
 
         // Look: the same brightness ranges as the CPU shading modes, plus a mild hemisphere
         // term so faces turned away from the light stay readable.
@@ -551,6 +562,7 @@ impl Blender {
         if use_patch {
             landed = self.poll_exact_fit(&gk);
             if rested && !landed && self.gpu.exact_job.as_ref().is_none_or(|j| j.key != gk) {
+                let world = self.gpu_world(cube_vis);
                 self.start_exact_fit(&gk, &world);
             }
         }
@@ -569,6 +581,7 @@ impl Blender {
             // A cage that is changing while one is already shown (dragging in Edit Mode) gets the quick preview.
             let live = geometry_changed && self.gpu.patch_fast && (self.gpu.patch_gpu.is_some() || self.ed.mesh.faces.len() > PREVIEW_FIRST_FACES);
             let rebuild = geometry_changed;
+            let world = if rebuild { self.gpu_world(cube_vis) } else { vec![] };
             let Some(patch) = self.gpu.patch.as_mut() else { return };
             if rebuild {
                 // A tiny cage (a cube is 6 quads) is refined first: the limit surface is the same, but each
@@ -638,7 +651,8 @@ impl Blender {
         let t0 = Instant::now();
 
         // Upload only what changed: the tiny cube whenever it moves, the import once.
-        if !world.is_empty() && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
+        if have_world && self.gpu.cube_gpu.as_ref().map(|(key, _)| key != &gk).unwrap_or(true) {
+            let world = self.gpu_world(cube_vis);
             let polys: Vec<Vec<u32>> = self.ed.mesh.faces.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
             let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
             if let Ok(m) = Mesh::from_polygons(world, &refs) {
