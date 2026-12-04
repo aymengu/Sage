@@ -178,6 +178,8 @@ pub(crate) struct Blender {
     /// A horizontal position that moves 10x slower while Shift is held (Blender's precision drag): what
     /// sliders and number fields read while one is being dragged.
     vx: f32,
+    /// The element picked last in Edit Mode (the start of a Ctrl+click path); only used while it is still selected.
+    pub(crate) pick_last: Option<Pick>,
     /// Shift+D started a move with Shift still held: Shift gives no fine control until it has been let go once.
     fine_wait: bool,
     mv: f32,
@@ -246,6 +248,7 @@ impl Blender {
             last: [0.0; 2],
             vx: 0.0,
             fine_wait: false,
+            pick_last: None,
             mv: 0.0,
             vp: None,
             drag: None,

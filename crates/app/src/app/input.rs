@@ -161,6 +161,15 @@ impl Blender {
             return;
         }
         let vp = self.vp.filter(|v| inr(*v, p));
+        // Alt+click in Edit Mode: select the loop through the edge under the mouse (Alt+LMB no longer orbits).
+        if e.button == MouseButton::Left && m.alt && !m.control && !m.platform {
+            if let Some(area) = vp {
+                if self.editing() && !self.sculpt {
+                    self.edit_loop_click(area, p, m.shift);
+                }
+            }
+            return;
+        }
         if e.button == MouseButton::Left && !m.alt {
             let found = self.hits.iter().rev().find(|(r, _)| inr(*r, p)).map(|h| h.1);
             if let Some(a) = found {
@@ -223,7 +232,7 @@ impl Blender {
             }
             return;
         }
-        if vp.is_some() && (e.button == MouseButton::Middle || (e.button == MouseButton::Left && m.alt)) {
+        if vp.is_some() && e.button == MouseButton::Middle {
             self.drag = Some(if m.shift { Drag::Pan } else if m.control || m.platform { Drag::Zoom } else { Drag::Orbit });
             if matches!(self.drag, Some(Drag::Orbit)) && self.view.cam {
                 let (y, pi, _) = self.cam_orient();
