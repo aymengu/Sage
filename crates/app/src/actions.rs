@@ -30,6 +30,10 @@ pub(crate) enum Act {
     Vtog(u8),
     VB(u8),
     PTab(usize),
+    /// Modifiers tab: add a modifier of that kind / select row i / remove row i.
+    ModAdd(&'static str),
+    ModSel(usize),
+    ModDel(usize),
     Sec(&'static str),
     Toggle(&'static str),
     Set(&'static str, usize),
