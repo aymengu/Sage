@@ -58,6 +58,11 @@ pub(crate) struct OverlayCache {
     /// The depth buffer of the whole scene (`occluder_scene`) under a key of the view, the edit mesh and every other
     /// visible mesh, so the several callers of one frame (and idle / hover frames) share one fill.
     pub(crate) scene_occ: RefCell<Option<(u64, Rc<super::occlude::Occluder>)>>,
+    /// Fingerprints of the edit mesh's points and of its faces, kept ONLY while a frame is being built (between
+    /// `begin_frame` and `end_frame` in `render`, where nothing writes the edit mesh): the overlay key, the outline,
+    /// the scene occluder and the GPU solid key each hashed the whole mesh again in the same frame.
+    frame_open: std::cell::Cell<bool>,
+    mesh_fp: std::cell::Cell<Option<(u64, u64)>>,
     /// The dense overlay drawn into one image, with the key it was drawn for, and the images to hand back to the window.
     image: RefCell<Option<(u64, std::sync::Arc<gpui::RenderImage>)>>,
     retired: RefCell<Vec<std::sync::Arc<gpui::RenderImage>>>,
@@ -359,6 +364,33 @@ impl Blender {
         h.finish()
     }
 
+    /// Start of a frame build: from here to `end_frame` the edit mesh does not change, so its fingerprint is kept.
+    pub(crate) fn begin_frame(&self) {
+        self.ovc.mesh_fp.set(None);
+        self.ovc.frame_open.set(true);
+    }
+
+    pub(crate) fn end_frame(&self) {
+        self.ovc.frame_open.set(false);
+        self.ovc.mesh_fp.set(None);
+    }
+
+    /// (points, faces) fingerprints of the edit mesh. Computed once per frame while a frame is being built; any
+    /// other time (input handlers, picking) it is computed fresh, so a stale value can never be used after an edit.
+    pub(crate) fn edit_mesh_fp(&self) -> (u64, u64) {
+        if self.ovc.frame_open.get() {
+            if let Some(fp) = self.ovc.mesh_fp.get() {
+                return fp;
+            }
+        }
+        let m = &self.ed.mesh;
+        let fp = (forge_geometry::fast::points_key(&m.pos), forge_geometry::fast::faces_key(&m.faces));
+        if self.ovc.frame_open.get() {
+            self.ovc.mesh_fp.set(Some(fp));
+        }
+        fp
+    }
+
     /// A fingerprint of everything the edit overlay's CPU work depends on.
     pub(crate) fn overlay_key(&self, pr: &Proj) -> u64 {
         let mut h = Fp::new();
@@ -379,7 +411,8 @@ impl Blender {
             h.v3(self.cube_t(p));
         }
         let m = &self.ed.mesh;
-        h.points(&m.pos).faces(&m.faces);
+        let (pk, fk) = self.edit_mesh_fp();
+        h.u64(pk).u64(fk);
         h.usize(m.loose.len());
         for (a, c) in &m.loose {
             h.usize(*a).usize(*c);

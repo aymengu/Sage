@@ -1,0 +1,4 @@
+iter17 (#174): per-frame memo of the edit mesh fingerprint. One whole-mesh hash = bench `key` stage (iter16: 100k 0.37 ms, 500k 2.40 ms, 1M 8.74 ms, 1 vCPU).
+Hashes per frame before -> after (call sites in render): Edit Mode + GPU solid: overlay_key x2 (draw.rs edit_overlay x2) + GPU solid key = 3 -> 1;
+Object Mode single mesh: outline_segments overlay_key + GPU solid key = 2 -> 1; each occluder_scene / extra overlay_key call in multi-mesh frames adds one more before, none after.
+Derived saving per frame (1M): Edit Mode ~2 x 8.7 = ~17 ms, Object Mode ~9 ms; 500k: ~5 / ~2.4 ms; 100k: ~0.7 / ~0.4 ms. NOT measured inside the app.

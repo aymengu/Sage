@@ -503,7 +503,8 @@ impl Blender {
         let t_key = Instant::now();
         let mut gh = forge_geometry::fast::Fp::new();
         if cube_vis {
-            gh.points(&self.ed.mesh.pos);
+            let (pk, fk) = self.edit_mesh_fp();
+            gh.u64(pk);
             for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
                 gh.v3(self.cube_t(p));
             }
@@ -514,7 +515,7 @@ impl Blender {
             }
             gh.bool(mr_no_creases);
             // Topology changes (extrude, inset, bevel, loop cut) rebuild the cage even when no corner moved.
-            gh.faces(&self.ed.mesh.faces);
+            gh.u64(fk);
         }
         let gkh = gh.finish();
         let gk: Vec<u32> = vec![gkh as u32, (gkh >> 32) as u32, cube_vis as u32];

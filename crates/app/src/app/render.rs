@@ -16,7 +16,9 @@ impl Render for Blender {
             self.title = title;
         }
         self.gpu_prepare();
+        self.begin_frame();
         let mut dl = self.build(w, h);
+        self.end_frame();
         if self.gpu.settling {
             window.request_animation_frame();
         }
