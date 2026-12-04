@@ -7,6 +7,7 @@ impl Render for Blender {
         let (w, h) = (f32::from(sz.width) / s, f32::from(sz.height) / s);
         self.tick(window);
         self.bench_step(window, cx);
+        self.live_step(window);
         self.gpu.scale = window.scale_factor() * s;
         if self.poll_import() | self.poll_file() {
             window.request_animation_frame();

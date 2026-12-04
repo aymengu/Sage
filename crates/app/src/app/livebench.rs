@@ -1,0 +1,406 @@
+//! Live benchmark inside the app: Window > Live Benchmark (F9).
+//!
+//! A floating panel in the viewport. Start spins a sphere of 10k, 100k, 500k, 1M, 2M (and 5M with "Heavy") polygons one
+//! after the other, in Object, Edit or Sculpt Mode, and shows the speed of the real viewport while it runs: the row being
+//! measured updates every frame (fps and frame ms over the last 20 frames), a finished row keeps its average fps, frame
+//! ms, 1 % low and GPU ms. Results are kept per mode so Object and Edit can be compared. Esc or Stop ends it; the
+//! user's own mesh, selection, mode and view are put back when it ends (`Saved`).
+//!
+//! A frame time is the interval between two `render` calls, the same definition as the automated `SAGE_BENCH` run
+//! (`bench.rs`), so it holds building the frame, the GPU solid, painting and presenting.
+
+use crate::prelude::*;
+use std::collections::VecDeque;
+
+/// Polygon counts a run goes through; `HEAVY` is added by the Heavy button (needs about 1 GB of memory).
+const LIGHT: [usize; 5] = [10_000, 100_000, 500_000, 1_000_000, 2_000_000];
+const HEAVY: [usize; 1] = [5_000_000];
+pub(crate) const MODES: [&str; 3] = ["Object", "Edit", "Sculpt"];
+/// Frames not counted after a new mesh went in (its upload happens in the first one).
+const WARMUP: usize = 3;
+/// A step ends after this many measured frames, or after `MAX_SECS` seconds once it has `MIN_FRAMES`.
+const MAX_FRAMES: usize = 120;
+const MIN_FRAMES: usize = 5;
+const MAX_SECS: f32 = 3.0;
+/// The running row shows the speed over this many latest frames.
+const LIVE_WINDOW: usize = 20;
+const PANEL_W: f32 = 404.0;
+const ROW_H: f32 = 20.0;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Step {
+    Waiting,
+    Building,
+    Running,
+    Done,
+}
+
+#[derive(Clone)]
+pub(crate) struct Row {
+    want: usize,
+    polys: usize,
+    step: Step,
+    fps: f32,
+    ms: f32,
+    low_fps: f32,
+    gpu_ms: f32,
+}
+
+impl Row {
+    fn new(want: usize) -> Self {
+        Self { want, polys: 0, step: Step::Waiting, fps: 0.0, ms: 0.0, low_fps: 0.0, gpu_ms: 0.0 }
+    }
+}
+
+/// What the user had before the run; `live_restore` puts it back.
+struct Saved {
+    mesh: EditMesh,
+    select: Selection,
+    mode: SelectMode,
+    edit: bool,
+    sculpt: bool,
+    view: View,
+    sel: Option<usize>,
+    mouse: [f32; 2],
+}
+
+struct Run {
+    saved: Saved,
+    mode: usize,
+    at: usize,
+    steps: usize,
+    seen: usize,
+    /// The next frame builds the mesh of row `at` (the frame before showed "building").
+    build: bool,
+    started: Instant,
+    last: Instant,
+    frames: Vec<f64>,
+    recent: VecDeque<f64>,
+    gpu_sum: f64,
+}
+
+pub(crate) struct LiveBench {
+    pub(crate) open: bool,
+    pub(crate) mode: usize,
+    pub(crate) heavy: bool,
+    /// Results per mode (empty = never run in that mode).
+    rows: [Vec<Row>; 3],
+    run: Option<Run>,
+    /// Where the panel was drawn last frame (the pointer only counts over it while a run locks the viewport).
+    pub(crate) panel: R4,
+}
+
+impl Default for LiveBench {
+    fn default() -> Self {
+        Self { open: false, mode: 0, heavy: false, rows: [vec![], vec![], vec![]], run: None, panel: [0.0; 4] }
+    }
+}
+
+impl LiveBench {
+    pub(crate) fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    fn sizes(&self) -> Vec<usize> {
+        let mut s = LIGHT.to_vec();
+        if self.heavy {
+            s.extend(HEAVY);
+        }
+        s
+    }
+}
+
+/// 10k, 100k, 1.0M ... for the table.
+fn compact(n: usize) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{}k", (n as f64 / 1e3).round() as usize)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Bar length 0..1 on a log scale (0.1 fps empty, 250 fps full) and its colour: green from 30 fps, yellow from 10, orange from 3.
+fn bar(fps: f32) -> (f32, u32) {
+    let f = ((fps.max(0.1).log10() + 1.0) / 3.4).clamp(0.0, 1.0);
+    (f, if fps >= 30.0 { 0x4caf50 } else if fps >= 10.0 { 0xd8b640 } else if fps >= 3.0 { 0xe8802c } else { 0xd04a3c })
+}
+
+impl Blender {
+    pub(crate) fn live_running(&self) -> bool {
+        self.live.running()
+    }
+
+    /// Window > Live Benchmark / F9: show or hide the panel (hiding it during a run stops the run).
+    pub(crate) fn live_toggle(&mut self) {
+        if self.live.open {
+            self.live_stop("Benchmark stopped");
+            self.live.open = false;
+        } else {
+            self.live.open = true;
+        }
+    }
+
+    pub(crate) fn live_start(&mut self) {
+        if self.live.running() {
+            return;
+        }
+        if self.bench.is_some() {
+            self.say("The automated SAGE_BENCH run is active");
+            return;
+        }
+        if self.vp.is_none() {
+            self.say("Open a tab with a 3D viewport first");
+            return;
+        }
+        if !self.visible(self.mesh_slot) {
+            self.say("Show the mesh first (it is hidden or deleted)");
+            return;
+        }
+        if self.gpu.patch_on || !self.mods.is_empty() {
+            self.say("Switch off the patch surface (Shift+P) and the modifiers first");
+            return;
+        }
+        // A running tool keeps what it did (like leaving Edit Mode does), and nothing may be half done under the run.
+        self.modal_end(true);
+        self.rename = None;
+        self.menu = None;
+        self.drag = None;
+        self.help = false;
+        let mode = self.live.mode;
+        let sizes = self.live.sizes();
+        self.live.rows[mode] = sizes.iter().map(|n| Row::new(*n)).collect();
+        self.live.rows[mode][0].step = Step::Building;
+        let now = Instant::now();
+        let saved = Saved {
+            mesh: self.ed.mesh.clone(),
+            select: self.ed.select.clone(),
+            mode: self.ed.mode,
+            edit: self.edit,
+            sculpt: self.sculpt,
+            view: self.view.clone(),
+            sel: self.sel,
+            mouse: self.mouse,
+        };
+        self.live.run = Some(Run { saved, mode, at: 0, steps: sizes.len(), seen: 0, build: true, started: now, last: now, frames: vec![], recent: VecDeque::new(), gpu_sum: 0.0 });
+        self.view = View { shading: 1, dist: 6.0, yaw: 66.0 * D2R, ..View::new() };
+    }
+
+    /// Ends a run (button, Esc, F9, closing the panel) and puts the user's scene back. The row being measured is dropped.
+    pub(crate) fn live_stop(&mut self, why: &str) {
+        let Some(run) = self.live.run.take() else { return };
+        let rows = &mut self.live.rows[run.mode];
+        for r in rows.iter_mut().filter(|r| matches!(r.step, Step::Building | Step::Running)) {
+            *r = Row::new(r.want);
+        }
+        self.live_restore(run);
+        self.say(why);
+    }
+
+    fn live_restore(&mut self, run: Run) {
+        let s = run.saved;
+        self.ed.mesh = s.mesh;
+        self.ed.select = s.select;
+        self.ed.mode = s.mode;
+        self.edit = s.edit;
+        self.sculpt = s.sculpt;
+        self.view = s.view;
+        self.sel = s.sel;
+        self.mouse = s.mouse;
+    }
+
+    /// Called at the start of every frame (next to `bench_step`): measures the last frame and moves the scene on.
+    pub(crate) fn live_step(&mut self, window: &mut Window) {
+        let Some(mut run) = self.live.run.take() else { return };
+        window.request_animation_frame();
+        if self.vp.is_none() {
+            self.live.run = Some(run);
+            return;
+        }
+        let now = Instant::now();
+        let (mode, at) = (run.mode, run.at);
+        if run.build {
+            // The frame before drew "building"; now the mesh is made (a big one takes a second or two).
+            run.build = false;
+            let want = self.live.rows[mode][at].want;
+            let n = ((want as f64 / 6.0).sqrt().round() as usize).max(1);
+            let (pos, faces) = forge_geometry::bench_scene::cube_sphere(n);
+            let row = &mut self.live.rows[mode][at];
+            row.polys = faces.len();
+            row.step = Step::Running;
+            self.ed.mesh = EditMesh { pos, faces, ..Default::default() };
+            self.ed.select = Selection::none(self.ed.mesh.pos.len());
+            self.ed.mode = SelectMode::Vertex;
+            self.edit = mode == 1;
+            self.sculpt = mode == 2;
+            self.sel = Some(self.mesh_slot);
+            // No hover work in the viewport while measuring.
+            self.mouse = [-1000.0; 2];
+            self.view.yaw = 66.0 * D2R;
+            run.seen = 0;
+            run.frames.clear();
+            run.recent.clear();
+            run.gpu_sum = 0.0;
+            self.live.run = Some(run);
+            return;
+        }
+        run.seen += 1;
+        if run.seen == WARMUP + 1 {
+            run.started = now;
+            run.last = now;
+        } else if run.seen > WARMUP + 1 {
+            let ms = now.duration_since(run.last).as_secs_f64() * 1e3;
+            run.last = now;
+            run.frames.push(ms);
+            run.gpu_sum += f64::from(self.gpu.ms);
+            run.recent.push_back(ms);
+            if run.recent.len() > LIVE_WINDOW {
+                run.recent.pop_front();
+            }
+            let avg = run.recent.iter().sum::<f64>() / run.recent.len() as f64;
+            let row = &mut self.live.rows[mode][at];
+            row.ms = avg as f32;
+            row.fps = (1000.0 / avg.max(1e-6)) as f32;
+        }
+        let done = run.frames.len() >= MAX_FRAMES || (run.frames.len() >= MIN_FRAMES && run.started.elapsed().as_secs_f32() > MAX_SECS);
+        if !done {
+            if mode == 2 {
+                // A short back-and-forth stroke over the middle of the object, like the automated run.
+                if let Some(a) = self.vp {
+                    let t = (run.seen % 20) as f32 - 10.0;
+                    self.mouse = [a[0] + a[2] / 2.0 + t * 4.0, a[1] + a[3] / 2.0];
+                    self.sculpt_at(a, self.mouse, [4.0, 0.0]);
+                }
+            } else {
+                self.view.yaw += 0.02;
+            }
+            self.live.run = Some(run);
+            return;
+        }
+        // The row is finished: its average, 1 % low (mean of the worst 1 % of frames) and GPU ms replace the live numbers.
+        let n = run.frames.len().max(1) as f64;
+        let total: f64 = run.frames.iter().sum();
+        let mut worst = run.frames.clone();
+        worst.sort_by(|a, b| b.total_cmp(a));
+        let worst = &worst[..(worst.len() / 100).max(1).min(worst.len())];
+        let low = worst.iter().sum::<f64>() / worst.len().max(1) as f64;
+        let row = &mut self.live.rows[mode][at];
+        row.step = Step::Done;
+        row.ms = (total / n) as f32;
+        row.fps = (1000.0 * n / total.max(1e-9)) as f32;
+        row.low_fps = (1000.0 / low.max(1e-9)) as f32;
+        row.gpu_ms = (run.gpu_sum / n) as f32;
+        run.at += 1;
+        if run.at >= run.steps {
+            self.live_restore(run);
+            self.say("Benchmark done - your scene is back");
+            return;
+        }
+        self.live.rows[mode][run.at].step = Step::Building;
+        run.build = true;
+        self.live.run = Some(run);
+    }
+
+    /// The floating panel, drawn in the overlay layer over the top right of the viewport.
+    pub(crate) fn live_panel(&mut self, d: &mut Dl, w: f32, h: f32) {
+        if !self.live.open {
+            return;
+        }
+        let running = self.live.running();
+        let mode = self.live.mode;
+        let rows: Vec<Row> = if self.live.rows[mode].is_empty() { self.live.sizes().into_iter().map(Row::new).collect() } else { self.live.rows[mode].clone() };
+        let ph = 96.0 + rows.len() as f32 * ROW_H + 44.0;
+        let (ax, ay, aw) = self.vp.map_or((0.0, 30.0, w), |v| (v[0], v[1], v[2]));
+        let px = (ax + aw - PANEL_W - 10.0).clamp(4.0, (w - PANEL_W - 4.0).max(4.0));
+        let py = (ay + 10.0).min((h - ph - 4.0).max(4.0));
+        let panel = [px, py, PANEL_W, ph];
+        self.live.panel = panel;
+        d.rect([px + 2.0, py + 3.0, PANEL_W, ph], 6.0, ca(0x000000, 0.35));
+        d.rect(panel, 6.0, c(0x1b1b1b));
+        d.frame(panel, 6.0, 1.0, c(0x3d3d3d));
+        d.hit(panel, Act::Nop);
+
+        d.text(px + 12.0, py + 15.0, "Live Benchmark", 11.0, c(0xffffff), 0);
+        let xr = [px + PANEL_W - 26.0, py + 7.0, 18.0, 16.0];
+        d.rect(xr, 3.0, if self.hov(xr) { c(0x3a3a3a) } else { c(0x2b2b2b) });
+        d.text(xr[0] + 9.0, xr[1] + 8.0, "x", 10.0, c(0xdddddd), 1);
+        d.hit(xr, Act::LiveClose);
+        d.tip(xr, "Close (stops a running benchmark)");
+
+        // Mode and size choice (locked while it runs).
+        d.text(px + 12.0, py + 38.0, "Mode", 9.5, c(0x9a9a9a), 0);
+        let mut x = px + 48.0;
+        for (i, n) in MODES.iter().enumerate() {
+            let bw = n.len() as f32 * 6.2 + 16.0;
+            let r = [x, py + 30.0, bw, 16.0];
+            d.rect(r, 3.0, if mode == i { c(0x3d6fe0) } else if self.hov(r) && !running { c(0x3a3a3a) } else { c(0x2b2b2b) });
+            d.text(x + bw / 2.0, py + 38.0, n, 10.0, if running && mode != i { c(0x6a6a6a) } else { c(0xdddddd) }, 1);
+            if !running {
+                d.hit(r, Act::LiveMode(i));
+            }
+            x += bw + 3.0;
+        }
+        let hl = "Heavy +5M";
+        let hw = hl.len() as f32 * 6.2 + 16.0;
+        let hr = [px + PANEL_W - hw - 12.0, py + 30.0, hw, 16.0];
+        d.rect(hr, 3.0, if self.live.heavy { c(0x3d6fe0) } else if self.hov(hr) && !running { c(0x3a3a3a) } else { c(0x2b2b2b) });
+        d.text(hr[0] + hw / 2.0, py + 38.0, hl, 10.0, if running { c(0x6a6a6a) } else { c(0xdddddd) }, 1);
+        if !running {
+            d.hit(hr, Act::LiveHeavy);
+            d.tip(hr, "Also measure 5 million polygons (about 1 GB of memory)");
+        }
+
+        // Start / Stop and what is going on.
+        let br = [px + 12.0, py + 52.0, 74.0, 22.0];
+        d.rect(br, 4.0, if running { if self.hov(br) { c(0xc0463a) } else { c(0xa63a30) } } else if self.hov(br) { c(0x4a7cf0) } else { c(0x3d6fe0) });
+        d.text(br[0] + br[2] / 2.0, br[1] + 11.0, if running { "Stop" } else { "Start" }, 10.5, c(0xffffff), 1);
+        d.hit(br, if running { Act::LiveStop } else { Act::LiveStart });
+        let status = match self.live.run.as_ref() {
+            Some(r) if r.build => format!("Building {} polygons ...", compact(rows.get(r.at).map_or(0, |q| q.want))),
+            Some(r) => format!("Measuring {}  |  step {}/{}  |  {} frames", compact(rows.get(r.at).map_or(0, |q| q.polys)), r.at + 1, r.steps, r.frames.len()),
+            None if rows.iter().any(|r| r.step == Step::Done) => format!("{} results (kept per mode)", MODES[mode]),
+            None => "Spins a sphere at each size and times the real viewport".to_string(),
+        };
+        d.text(px + 96.0, py + 63.0, &status, 9.5, c(0xbdbdbd), 0);
+
+        // Table.
+        let hy = py + 86.0;
+        for (tx, t) in [(12.0, "Polygons"), (168.0, "FPS"), (212.0, "ms"), (262.0, "1% low"), (312.0, "GPU ms")] {
+            d.text(px + tx, hy, t, 9.0, c(0x8a8a8a), 0);
+        }
+        d.line([px + 8.0, hy + 8.0], [px + PANEL_W - 8.0, hy + 8.0], 1.0, c(0x333333));
+        for (i, r) in rows.iter().enumerate() {
+            let ry = py + 96.0 + i as f32 * ROW_H;
+            let cy = ry + ROW_H / 2.0;
+            if matches!(r.step, Step::Running | Step::Building) {
+                d.rect([px + 6.0, ry, PANEL_W - 12.0, ROW_H - 1.0], 3.0, ca(0x3d6fe0, 0.22));
+            }
+            d.text(px + 12.0, cy, &compact(if r.polys > 0 { r.polys } else { r.want }), 10.0, c(0xe4e4e4), 0);
+            match r.step {
+                Step::Waiting => d.text(px + 168.0, cy, "-", 10.0, c(0x5a5a5a), 0),
+                Step::Building => d.text(px + 168.0, cy, "building the mesh ...", 10.0, c(0xbdbdbd), 0),
+                Step::Running | Step::Done => {
+                    let (f, col) = bar(r.fps);
+                    d.rect([px + 60.0, cy - 4.5, 100.0, 9.0], 2.0, c(0x2a2a2a));
+                    if r.fps > 0.0 {
+                        d.rect([px + 60.0, cy - 4.5, 100.0 * f, 9.0], 2.0, c(col));
+                    }
+                    let live = r.step == Step::Running;
+                    let txt = if r.fps > 0.0 { format!("{:.1}", r.fps) } else { "...".to_string() };
+                    d.text(px + 168.0, cy, &txt, 10.0, if live { c(0xffffff) } else { c(col) }, 0);
+                    if r.fps > 0.0 {
+                        d.text(px + 212.0, cy, &format!("{:.1}", r.ms), 10.0, c(0xe4e4e4), 0);
+                    }
+                    if !live {
+                        d.text(px + 262.0, cy, &format!("{:.1}", r.low_fps), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 312.0, cy, &format!("{:.1}", r.gpu_ms), 10.0, c(0xe4e4e4), 0);
+                    }
+                }
+            }
+        }
+        let fy = py + 96.0 + rows.len() as f32 * ROW_H + 10.0;
+        d.text(px + 12.0, fy, if running { "Esc or Stop ends it. The row in blue is live (last 20 frames)." } else { "Your scene is put back when it ends. Close the panel with F9." }, 9.0, c(0x8a8a8a), 0);
+        d.text(px + 12.0, fy + 14.0, "ms = a whole app frame; GPU ms = render + read-back of the solid view.", 9.0, c(0x8a8a8a), 0);
+    }
+}
