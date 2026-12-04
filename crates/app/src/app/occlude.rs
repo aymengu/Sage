@@ -118,7 +118,86 @@ impl Occluder {
     }
 }
 
+/// Draw `faces` (indices into the world-space `verts`) into the depth buffer.
+fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize>]) {
+    for f in faces {
+        if f.len() < 3 || f.iter().any(|k| *k >= verts.len()) {
+            continue;
+        }
+        let qs = clip_near(pr, &f.iter().map(|k| pr.q(verts[*k])).collect::<Vec<_>>());
+        if qs.len() < 3 {
+            continue;
+        }
+        let pts: Vec<[f32; 2]> = qs.iter().map(|q| pr.s(*q)).collect();
+        let ns: Vec<f32> = qs.iter().map(|q| nearness(pr, q[2])).collect();
+        let corner = |i: usize| [pts[i][0], pts[i][1], ns[i]];
+        if pts.len() == 3 || polygon2d::is_convex(&pts) {
+            for i in 1..pts.len() - 1 {
+                buf.triangle(corner(0), corner(i), corner(i + 1));
+            }
+        } else {
+            for t in polygon2d::triangulate(&pts) {
+                buf.triangle(corner(t[0]), corner(t[1]), corner(t[2]));
+            }
+        }
+    }
+}
+
+/// The outline of a shaded object, like Blender's selection outline: the edges where the surface turns away
+/// from the camera (a front-facing face next to a back-facing one) and open borders, as screen segments.
+/// `verts` are world points. With an occluder, only the parts not behind a face are kept.
+pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], occ: Option<&Occluder>) -> Vec<[f32; 4]> {
+    let normals = forge_geometry::normals::outward_face_normals(verts, faces);
+    // edge -> (touches a front face, touches a back face, faces on it)
+    let mut edges: BTreeMap<(usize, usize), (bool, bool, u32)> = BTreeMap::new();
+    for (k, f) in faces.iter().enumerate() {
+        if f.len() < 3 || f.iter().any(|v| *v >= verts.len()) {
+            continue;
+        }
+        let cen = mul(f.iter().fold([0.0_f32; 3], |a, q| add(a, verts[*q])), 1.0 / f.len() as f32);
+        let front = if pr.ortho { dot(normals[k], pr.b.ph) > 0.0 } else { dot(normals[k], sub(pr.e, cen)) > 0.0 };
+        for j in 0..f.len() {
+            let (a, b) = (f[j], f[(j + 1) % f.len()]);
+            let e = edges.entry((a.min(b), a.max(b))).or_insert((false, false, 0));
+            e.0 |= front;
+            e.1 |= !front;
+            e.2 += 1;
+        }
+    }
+    let mut out = vec![];
+    for ((a, b), (front, back, n)) in edges {
+        if (front && back) || (n == 1 && front) {
+            match occ {
+                Some(o) => out.extend(o.segments(pr, verts[a], verts[b])),
+                None => out.extend(pr.line(verts[a], verts[b])),
+            }
+        }
+    }
+    out
+}
+
 impl Blender {
+    /// The depth buffer of EVERY visible mesh (the edited one from its working copy, the others from the
+    /// document), so one object hides the outline of another behind it. `None` in X-ray.
+    pub(crate) fn occluder_scene(&self, pr: &Proj) -> Option<Occluder> {
+        if self.view.xray {
+            return None;
+        }
+        let r = self.vp?;
+        let cell = (r[2].max(r[3]) / 900.0).max(1.0);
+        let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
+        if self.visible(self.mesh_slot) {
+            let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+            fill_faces(&mut buf, pr, &verts, &self.ed.mesh.faces);
+        }
+        for i in self.others() {
+            if let Some(wm) = self.world_mesh(i) {
+                fill_faces(&mut buf, pr, &wm.verts, &wm.faces);
+            }
+        }
+        Some(Occluder { buf })
+    }
+
     /// The depth buffer for `mesh` in the current view, or `None` when everything should show (X-ray,
     /// no viewport yet).
     pub(crate) fn occluder_of(&self, pr: &Proj, mesh: &EditMesh) -> Option<Occluder> {
@@ -129,27 +208,7 @@ impl Blender {
         let verts: Vec<V3> = mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
-        for f in &mesh.faces {
-            if f.len() < 3 || f.iter().any(|k| *k >= verts.len()) {
-                continue;
-            }
-            let qs = clip_near(pr, &f.iter().map(|k| pr.q(verts[*k])).collect::<Vec<_>>());
-            if qs.len() < 3 {
-                continue;
-            }
-            let pts: Vec<[f32; 2]> = qs.iter().map(|q| pr.s(*q)).collect();
-            let ns: Vec<f32> = qs.iter().map(|q| nearness(pr, q[2])).collect();
-            let corner = |i: usize| [pts[i][0], pts[i][1], ns[i]];
-            if pts.len() == 3 || polygon2d::is_convex(&pts) {
-                for i in 1..pts.len() - 1 {
-                    buf.triangle(corner(0), corner(i), corner(i + 1));
-                }
-            } else {
-                for t in polygon2d::triangulate(&pts) {
-                    buf.triangle(corner(t[0]), corner(t[1]), corner(t[2]));
-                }
-            }
-        }
+        fill_faces(&mut buf, pr, &verts, &mesh.faces);
         Some(Occluder { buf })
     }
 

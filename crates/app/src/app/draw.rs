@@ -135,6 +135,15 @@ impl Blender {
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let sel = self.sel == Some(self.mesh_slot);
+        // Solid / material view in Object Mode is like Blender's: no wireframe, only an orange outline round the
+        // selected object's silhouette (hidden where another object is in front of it).
+        if v.shading != 0 && !v.xray && !self.wire_only() {
+            if sel {
+                let occ = self.occluder_scene(pr);
+                d.lines(&super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_ref()), 2.0, c(0xffa028));
+            }
+            return;
+        }
         let wn = self.world_normals(&verts);
         let mut faces: Vec<(usize, f32)> = vec![];
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {
