@@ -1,6 +1,7 @@
 //! CPU display-list drawing of the 3D scene (replaced by the wgpu viewport later).
 
 use crate::prelude::*;
+use super::multi::OTHER_MESH;
 
 impl Blender {
     // ───────────────────────── scene drawing ─────────────────────────
@@ -44,9 +45,15 @@ impl Blender {
                 d.image(self.gpu.area, img.clone());
             }
         }
-        let mut obs: Vec<(f32, u8)> = vec![];
+        let mut obs: Vec<(f32, usize)> = vec![];
         if self.visible(self.mesh_slot) {
-            obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_pos(self.mesh_slot))[2] }, 1));
+            obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_wpos(self.mesh_slot))[2] }, 1));
+        }
+        // Every other mesh of the scene (read from the document); kinds 0 / 1 / 2 are camera / active mesh / light.
+        if !self.world() {
+            for i in self.others() {
+                obs.push((pr.q(self.obj_wpos(i))[2], OTHER_MESH + i));
+            }
         }
         // The Test world hides the camera and light: they are not part of it.
         if v.overlays && !v.cam && !self.world() && self.visible(0) {
@@ -63,7 +70,8 @@ impl Blender {
                     self.draw_edit(d, &pr);
                 }
                 0 => self.draw_camera(d, &pr),
-                _ => self.draw_light(d, &pr),
+                2 => self.draw_light(d, &pr),
+                k => self.draw_other_mesh(d, &pr, k - OTHER_MESH),
             }
         }
         if let Some(x) = &self.modal {
@@ -91,7 +99,7 @@ impl Blender {
                 d.circle(s, 1.2, w);
             }
             if self.sel == Some(self.mesh_slot) && self.visible(self.mesh_slot) {
-                if let Some(s) = pr.pt(self.obj_pos(self.mesh_slot)) {
+                if let Some(s) = pr.pt(self.obj_wpos(self.mesh_slot)) {
                     d.ring(s, 5.0, 1.2, c(0xff9a8a));
                     d.circle(s, 1.5, c(0xffffff));
                 }

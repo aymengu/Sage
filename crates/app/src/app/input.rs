@@ -31,7 +31,7 @@ impl Blender {
             Act::Tab(i) => self.switch_tab(i),
             Act::Sel(i) => {
                 self.set_visible("Show", |k| (k == i).then_some(true));
-                self.sel = Some(i);
+                self.select_slot(Some(i));
             }
             Act::Eye(i) => {
                 let hide = !self.is_hidden(i);
@@ -177,19 +177,15 @@ impl Blender {
                 }
             } else if self.tool == 8 {
                 if let Some(q) = self.unproject(area, p) {
-                    if self.exists(self.mesh_slot) {
-                        self.say("The Cube is already in the scene");
-                    } else if !self.add_slots("Add Cube", |k| k == 1, Some([q[0], q[1], 0.0])).is_empty() {
-                        self.sel = Some(1);
-                        self.say("Cube added");
-                    }
+                    self.add_mesh([q[0], q[1], 0.0]);
                 }
             } else if self.tool == 1 {
                 if let Some(q) = self.unproject(area, p) {
                     self.cursor = q;
                 }
             } else {
-                self.sel = self.pick(area, p);
+                let hit = self.pick(area, p);
+                self.select_slot(hit);
             }
             return;
         }
@@ -520,7 +516,7 @@ impl Blender {
         if m.alt && !m.shift {
             match k {
                 "g" => self.clear_xf(0),
-                "r" => self.clear_xf(self.mesh_slot),
+                "r" => self.clear_xf(1),
                 "s" => self.clear_xf(2),
                 "z" => self.view.xray = !self.view.xray,
                 "a" if self.edit => self.ed.select = Selection::none(self.ed.mesh.pos.len()),

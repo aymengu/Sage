@@ -12,16 +12,8 @@ impl Blender {
                 best = Some((i, z));
             }
         };
-        if self.visible(self.mesh_slot) {
-            let qs: Vec<V3> = self.ed.mesh.pos.iter().map(|v| pr.q(self.cube_t(*v))).collect();
-            if qs.iter().all(|q| pr.ok(*q)) {
-                let sp: Vec<[f32; 2]> = qs.iter().map(|q| pr.s(*q)).collect();
-                let (x0, x1) = (sp.iter().map(|a| a[0]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[0]).fold(f32::MIN, f32::max));
-                let (y0, y1) = (sp.iter().map(|a| a[1]).fold(f32::MAX, f32::min), sp.iter().map(|a| a[1]).fold(f32::MIN, f32::max));
-                if p[0] >= x0 - 2.0 && p[0] <= x1 + 2.0 && p[1] >= y0 - 2.0 && p[1] <= y1 + 2.0 {
-                    offer(1, pr.q(self.obj_pos(self.mesh_slot))[2]);
-                }
-            }
+        if let Some((i, z)) = self.pick_mesh(&pr, p) {
+            offer(i, z);
         }
         if self.visible(2) && !self.view.cam && !self.world() {
             let q = pr.q(self.obj_pos(2));

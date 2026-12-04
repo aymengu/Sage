@@ -28,7 +28,7 @@ impl Blender {
 
     pub(crate) fn set_mode(&mut self, m: u8) {
         if m != 0 && (self.sel != Some(self.mesh_slot) || !self.exists(self.mesh_slot)) {
-            self.say("Select the Cube first");
+            self.say("Select a mesh first");
             return;
         }
         // Leaving a running move / tool keeps what it did, so it is committed like a confirm.
@@ -46,10 +46,13 @@ impl Blender {
 
     /// Add a new object for slot `i` (a camera or light at its default, the cube at the 3D cursor).
     pub(crate) fn add_obj(&mut self, i: usize) {
-        if self.exists(i) {
+        if i == SLOT_CUBE {
+            // Meshes are a list: every Add makes a new one.
+            self.add_mesh(self.cursor);
+        } else if self.exists(i) {
             self.say(format!("{} is already in the scene", NAMES[i]));
         } else if !self.add_slots(&format!("Add {}", NAMES[i]), |k| k == i, Some(self.cursor)).is_empty() {
-            self.sel = Some(i);
+            self.select_slot(Some(i));
             self.say(format!("{} added", NAMES[i]));
         }
     }
@@ -61,18 +64,18 @@ impl Blender {
         };
         match which {
             0 => {
-                self.exec_step("Clear Location", self.xf_op(s, Some([CAMP, [0.0; 3], LITP][s]), None, None));
+                self.exec_step("Clear Location", self.xf_op(s, Some(match s { SLOT_CAMERA => CAMP, SLOT_LIGHT => LITP, _ => [0.0; 3] }), None, None));
                 self.say("Location cleared");
             }
-            1 if s == 1 => {
-                self.exec_step("Clear Rotation", self.xf_op(self.mesh_slot, None, Some([0.0; 3]), None));
+            1 if self.is_mesh(s) => {
+                self.exec_step("Clear Rotation", self.xf_op(s, None, Some([0.0; 3]), None));
                 self.say("Rotation cleared");
             }
-            2 if s == 1 => {
-                self.exec_step("Clear Scale", self.xf_op(self.mesh_slot, None, None, Some([1.0; 3])));
+            2 if self.is_mesh(s) => {
+                self.exec_step("Clear Scale", self.xf_op(s, None, None, Some([1.0; 3])));
                 self.say("Scale cleared");
             }
-            _ => self.say("Only the Cube has rotation and scale"),
+            _ => self.say("Only meshes have rotation and scale"),
         }
     }
 
@@ -80,7 +83,7 @@ impl Blender {
         let vis: Vec<usize> = (0..self.nslots()).filter(|i| self.visible(*i)).collect();
         if !vis.is_empty() {
             let n = vis.iter().position(|i| Some(*i) == self.sel).map(|k| (k + 1) % vis.len()).unwrap_or(0);
-            self.sel = Some(vis[n]);
+            self.select_slot(Some(vis[n]));
         }
     }
 
@@ -115,7 +118,7 @@ impl Blender {
             Cmd::Deselect => self.sel = None,
             Cmd::UnhideAll => self.set_visible("Unhide All", |_| Some(true)),
             Cmd::Restore => {
-                if self.add_slots("Restore Deleted", |_| true, Some(self.cursor)).is_empty() {
+                if self.add_slots("Restore Deleted", |k| k < NAMES.len(), Some(self.cursor)).is_empty() {
                     self.say("Nothing to restore");
                 } else {
                     self.say("Restored the deleted objects (new ones: camera and light at their defaults, the cube at the 3D cursor)");
@@ -144,7 +147,7 @@ impl Blender {
             Cmd::ModeSculpt => self.set_mode(2),
             Cmd::Del => self.delete_sel(),
             Cmd::ClearLoc => self.clear_xf(0),
-            Cmd::ClearRot => self.clear_xf(self.mesh_slot),
+            Cmd::ClearRot => self.clear_xf(1),
             Cmd::ClearScl => self.clear_xf(2),
             Cmd::Snap => {
                 self.snap = !self.snap;
@@ -153,7 +156,7 @@ impl Blender {
             Cmd::SelObj(i) => {
                 if self.exists(i) {
                     self.set_visible("Show", |k| (k == i).then_some(true));
-                    self.sel = Some(i);
+                    self.select_slot(Some(i));
                 }
             }
             Cmd::AddObj(i) => self.add_obj(i),
