@@ -351,7 +351,7 @@ impl Project {
     /// Duplicate an object as one undo step (Shift+D). The copy gets a unique name (`Cube.001`), the
     /// same transform, visibility and parent, its own keyframes, and a mesh of its own (a new
     /// `MeshId` holding the same `Arc`, so it costs nothing until one of them is edited, and an edit
-    /// of one never touches the other). It is not an `EndlessWorld`: the role is not copied. Children
+    /// of one never touches the other). Children
     /// are not duplicated. The copy becomes the selection. Refused with nothing changed for a
     /// missing object.
     pub fn duplicate_object(&mut self, id: ObjectId) -> Result<ObjectId, OpError> {
@@ -369,7 +369,6 @@ impl Project {
         let animation = self.doc.animation(id).cloned();
         let mut object = source;
         object.name = self.doc.unique_name(&object.name);
-        object.role = crate::document::ObjectRole::Normal;
         let new_id = self.new_object_id();
         let mut ops: Vec<Box<dyn Op>> = Vec::new();
         if let ObjectKind::Mesh(m) = &object.kind {
@@ -414,7 +413,6 @@ impl Project {
             let animation = self.doc.animation(id).cloned();
             object.name = self.doc.unique_name_avoiding(&object.name, &names);
             names.push(object.name.clone());
-            object.role = crate::document::ObjectRole::Normal;
             if let Some(p) = object.parent {
                 if let Some(pc) = copy_of.get(&p) {
                     object.parent = Some(*pc);
@@ -756,7 +754,6 @@ impl Project {
             let mut object = source.clone();
             object.name = self.doc.unique_name_avoiding(&source.name, &names);
             names.push(object.name.clone());
-            object.role = crate::document::ObjectRole::Normal;
             object.kind = ObjectKind::Mesh(new_mesh);
             ops.push(Box::new(AddMesh { id: new_mesh, mesh: Arc::new(mesh) }));
             ops.push(Box::new(AddObject { id: new_id, object }));

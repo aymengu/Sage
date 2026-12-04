@@ -9,7 +9,7 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use sage_patch::{exact_fit, fill_sky, limit_positions, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer, SkyColors, SkyView, SKY_HORIZON};
+use sage_patch::{exact_fit, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -21,10 +21,6 @@ use std::time::Duration;
 /// Upper bound on rendered pixels per frame (about 1080p). Larger or high-DPI viewports
 /// are rendered at reduced scale and stretched, to stay near 60 fps.
 const MAX_PIXELS: f32 = 2_100_000.0;
-/// The world's fog is practically opaque at this share of the distance to the window's rim.
-const WORLD_FOG_AT: f32 = 0.85;
-/// Subdivision level the world's "full detail" polygon count is quoted at (patches x 4^level).
-const WORLD_FULL_LEVEL: u32 = 15;
 /// Largest import accepted (triangles after fan triangulation).
 const MAX_IMPORT_TRIS: usize = 3_000_000;
 /// Largest model that can become the editable object (edit mode and sculpting work per vertex on the CPU).
@@ -33,10 +29,8 @@ const MAX_EDIT_FACES: usize = 5_000;
 const IMPORT_EXTENT: f32 = 2.0;
 /// How long the patch cage must stay still before the exact (slow) surface replaces the quick preview.
 const PATCH_REST: Duration = Duration::from_millis(200);
-/// The Test world's cage only changes in discrete jumps (the window re-centres), not while dragging: start the exact fit at once.
-const PATCH_REST_WORLD: Duration = Duration::ZERO;
-/// Cages with more faces than this show the quick preview even the first time they appear (the exact fit of the
-/// Test world is about 0.6 s of CPU). Smaller ones are fitted at once on first show.
+/// Cages with more faces than this show the quick preview even the first time they appear (the exact fit of
+/// 1500 patches is about 0.6 s of CPU). Smaller ones are fitted at once on first show.
 const PREVIEW_FIRST_FACES: usize = 500;
 /// Where an imported model is placed (next to the cube, on the ground).
 const IMPORT_CENTER: [f32; 2] = [4.0, 0.0];
@@ -140,17 +134,6 @@ impl GpuView {
             self.retired.push(old);
         }
         self.key.clear();
-    }
-
-    /// The test world replaces whatever was shown: drop the imported model and any cached geometry.
-    pub(crate) fn clear_for_world(&mut self) {
-        self.imported = None;
-        self.imp_gpu = None;
-        self.cube_gpu = None;
-        self.patch_gpu = None;
-        self.exact_job = None;
-        self.patch_exact_done = true;
-        self.drop_frame();
     }
 
     pub(crate) fn has_import(&self) -> bool {
@@ -345,8 +328,6 @@ impl Blender {
         self.live_add(self.mesh_slot);
         self.live_xf(self.mesh_slot, Some([ctr.x, ctr.y, ctr.z]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
-        // Importing into the Test world makes it an ordinary mesh again.
-        self.live_role(self.mesh_slot, ObjectRole::Normal);
         self.sel = Some(self.mesh_slot);
         self.edit = false;
         self.modal = None;
@@ -406,7 +387,7 @@ impl Blender {
 
     /// Starts the exact limit-patch fit of the current cage on a worker thread.
     fn start_exact_fit(&mut self, gk: &[u32], world: &[Vec3]) {
-        let Some(cage) = make_cage(&self.ed.mesh.faces, world, &self.ed.mesh.creases, 100, false) else {
+        let Some(cage) = make_cage(&self.ed.mesh.faces, world, &self.ed.mesh.creases, 100) else {
             self.gpu.patch_exact_done = true;
             return;
         };
@@ -435,8 +416,8 @@ impl Blender {
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
-        // The other mesh objects of the scene, read from the document (the Test world is alone in its scene).
-        let others: Vec<(ObjectId, Vec<Vec3>, Vec<Vec<u32>>, Vec<u32>)> = if self.world() { vec![] } else { self.others().into_iter().filter_map(|i| self.gpu_geometry(i)).collect() };
+        // The other mesh objects of the scene, read from the document .
+        let others: Vec<(ObjectId, Vec<Vec3>, Vec<Vec<u32>>, Vec<u32>)> = self.others().into_iter().filter_map(|i| self.gpu_geometry(i)).collect();
         if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import() && others.is_empty()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
@@ -531,10 +512,7 @@ impl Blender {
         // A quick preview is on screen and the cage has been still long enough: build the exact surface now.
         let same_cage = self.gpu.patch_gpu.as_ref().is_some_and(|(key, _)| key == &gk);
         let preview_pending = use_patch && self.gpu.patch_fast && !self.gpu.patch_exact_done && same_cage;
-        // Read once: `patch` below borrows `self.gpu` mutably, and `world()` borrows all of `self`.
-        let in_world = self.world();
-        let rest = if in_world { PATCH_REST_WORLD } else { PATCH_REST };
-        let rested = preview_pending && self.gpu.patch_edit_at.elapsed() >= rest;
+        let rested = preview_pending && self.gpu.patch_edit_at.elapsed() >= PATCH_REST;
         // The exact surface that replaces a preview is fitted on a worker thread (the UI never stalls): start the
         // fit once the cage rests, and swap the result in when it is done.
         let mut landed = false;
@@ -565,8 +543,7 @@ impl Blender {
                 // bicubic patch then covers less of the singular corner area, so the fit is closer and the
                 // normal jumps across patch edges stay under about half a degree.
                 // The quick preview skips that refinement and the exact limit-patch fit, which is what made dragging slow.
-                // In the Test world the preview cage sits on the limit points, so it already lies on the exact surface.
-                let cage = make_cage(&self.ed.mesh.faces, &world, &self.ed.mesh.creases, if live { 24 } else { 100 }, live && in_world);
+                let cage = make_cage(&self.ed.mesh.faces, &world, &self.ed.mesh.creases, if live { 24 } else { 100 });
                 let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
                 let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
                 match up {
@@ -587,15 +564,7 @@ impl Blender {
             )
             .with_focus_dist(view.dist);
             // Hi-Z compares against the previous frame's depth, which is stale once the cage changed.
-            // The endless world fades into its sky: fog (the same colour as the sky's horizon) that is 98% thick at
-            // 85% of the way to the window's rim, so the rim and the far cells never show.
-            let fog = if in_world {
-                let d = forge_geometry::world_horizon() * WORLD_FOG_AT;
-                [SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2], d]
-            } else {
-                [0.0; 4]
-            };
-            let params = PatchParams { occlusion: !rebuild && !landed, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], fog, ..Default::default() };
+            let params = PatchParams { occlusion: !rebuild && !landed, auto_lmax: true, target_px: patch_px, shading: patch_heat as u32, base_color: params.base_color, background: [0.0; 4], ..Default::default() };
             let patch_count = cage_gpu.patch_count() as f64;
             let f = patch.render_with(cage_gpu, &camera, &params, w, h);
             // The budget controller moves the LOD scale between frames; a still camera would
@@ -603,15 +572,8 @@ impl Blender {
             let converging = patch.lod_scale() != f.stats.lod_scale;
             self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}{}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale, if self.gpu.patch_exact_done { "" } else { "  (preview)" });
             // Polygons (quads): what was drawn this frame, and what the surface holds at its deepest level.
-            // In the world the surface is analytic (bicubic patches), so its "full detail" count is taken at the
-            // world's own deep level even when nothing is zoomed in: patches x 4^level, a theoretical count.
-            let level = if in_world { f.stats.lmax.max(WORLD_FULL_LEVEL) } else { f.stats.lmax };
-            self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(level as i32)));
+            self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(f.stats.lmax as i32)));
             let mut pixels = f.rgba;
-            if in_world {
-                let sky = SkyView { right: view.right, up: view.up, forward: view.forward, focal_px: view.focal_px, center_px: view.center_px, world_up: Vec3::Z };
-                fill_sky(&mut pixels, w, h, &sky, &SkyColors::default());
-            }
             for px in pixels.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }
@@ -697,7 +659,7 @@ impl Blender {
     pub(crate) fn polygon_stats(&self) -> String {
         let cage = if self.visible(self.mesh_slot) { self.ed.mesh.faces.len() } else { 0 };
         let imported = self.gpu.imported.as_ref().map(|i| i.mesh.face_count()).unwrap_or(0);
-        let rest: usize = if self.world() { 0 } else { self.others().into_iter().filter_map(|i| self.world_mesh(i)).map(|m| m.faces.len()).sum() };
+        let rest: usize = self.others().into_iter().filter_map(|i| self.world_mesh(i)).map(|m| m.faces.len()).sum();
         let mut t = format!("Polygons  {}", short_count((cage + imported + rest) as f64));
         if self.gpu.patch_on {
             if let Some((drawn, full)) = self.gpu.patch_polys {
@@ -755,18 +717,12 @@ impl Blender {
     }
 }
 
-/// The patch cage of the editable object. `refine` makes tiny cages finer (see the call site); `on_limit`
-/// moves the cage points onto the surface's limit points, which makes the quick preview (that passes through
-/// the cage points) land close to the exact surface. It is skipped for creased cages.
-fn make_cage(cf: &[Vec<usize>], world: &[Vec3], cc: &BTreeMap<(usize, usize), f32>, refine: usize, on_limit: bool) -> Option<Cage> {
+/// The patch cage of the editable object. `refine` makes tiny cages finer (see the call site).
+fn make_cage(cf: &[Vec<usize>], world: &[Vec3], cc: &BTreeMap<(usize, usize), f32>, refine: usize) -> Option<Cage> {
     let polys: Vec<Vec<u32>> = cf.iter().map(|f| f.iter().map(|i| *i as u32).collect()).collect();
     let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
     let mesh = with_creases(Mesh::from_polygons(world.to_vec(), &refs).ok()?, cc);
     let cage = Cage::from_mesh(&mesh).ok()?.refine_to(refine).ok()?;
-    if on_limit && cage.creases.is_empty() {
-        let points = limit_positions(&cage.pos, &cage.quads);
-        return Cage::from_quads(points, cage.quads).ok();
-    }
     Some(cage)
 }
 

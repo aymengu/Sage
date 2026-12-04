@@ -1,5 +1,5 @@
 use crate::animation::Animation;
-use crate::document::{Document, Object, ObjectKind, ObjectRole, Transform};
+use crate::document::{Document, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
 use forge_geometry::glam::Vec3;
 use forge_geometry::{Mesh, MeshError};
@@ -165,21 +165,6 @@ impl Op for SetVisible {
         let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
         let old = std::mem::replace(&mut o.visible, self.visible);
         Ok(Box::new(SetVisible { id: self.id, visible: old }))
-    }
-}
-
-/// Change what an object stands for (see `ObjectRole`). The inverse restores the old role.
-#[derive(Debug)]
-pub struct SetRole {
-    pub id: ObjectId,
-    pub role: ObjectRole,
-}
-
-impl Op for SetRole {
-    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
-        let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
-        let old = std::mem::replace(&mut o.role, self.role);
-        Ok(Box::new(SetRole { id: self.id, role: old }))
     }
 }
 

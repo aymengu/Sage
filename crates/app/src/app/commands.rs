@@ -181,7 +181,6 @@ impl Blender {
             Cmd::VertexSlide => self.edit_op_start('v'),
             Cmd::PatchSurface => self.toggle_patch_surface(),
             Cmd::PatchFast => self.toggle_patch_fast(),
-            Cmd::TestWorld => self.load_test_world(),
             Cmd::SelLoop => self.select_loops(),
             Cmd::SelLinked => self.select_linked(),
             Cmd::CreaseUp => self.adjust_crease(0.1),
@@ -230,7 +229,6 @@ impl Blender {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
-        self.walk_tick(dt, window);
         if self.playing != 0 {
             self.acc += dt;
             while self.acc >= 1.0 / 24.0 {

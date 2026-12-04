@@ -7,7 +7,7 @@ pub(crate) const NR: f32 = 0.05;
 pub(crate) const D2R: f32 = PI / 180.0;
 pub(crate) const TABS: [&str; 5] = ["Layout", "Modeling", "Sculpting", "Shading", "Rendering"];
 /// Which slot is which (README step 6: these three names are the only place that says so; the code
-/// asks `SLOT_CUBE` for "the editable / Test world object" instead of writing 1).
+/// asks `SLOT_CUBE` for "the editable object" instead of writing 1).
 pub(crate) const SLOT_CAMERA: usize = 0;
 pub(crate) const SLOT_CUBE: usize = 1;
 pub(crate) const SLOT_LIGHT: usize = 2;
@@ -45,3 +45,6 @@ pub(crate) const PICK_EDGE_RADIUS: f32 = 16.0;
 
 /// Most steps the undo timeline keeps.
 pub(crate) const UNDO_LIMIT: usize = 64;
+
+/// Deepest zoom of the viewport.
+pub(crate) const ZOOM_MAX: f32 = 80.0;

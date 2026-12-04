@@ -288,7 +288,7 @@ impl Blender {
             }
             Some(Drag::Zoom) => {
                 self.view.cam = false;
-                self.view.zoom = (self.view.zoom * (-dy * 0.008).exp()).clamp(0.05, self.zoom_max());
+                self.view.zoom = (self.view.zoom * (-dy * 0.008).exp()).clamp(0.05, ZOOM_MAX);
             }
             Some(Drag::Sculpt) => {
                 if let Some(a) = self.vp {
@@ -420,7 +420,7 @@ impl Blender {
             return;
         }
         if self.vp.is_some_and(|v| inr(v, p)) && dy != 0.0 {
-            let zmax = self.zoom_max();
+            let zmax = ZOOM_MAX;
             let v = &mut self.view;
             v.cam = false;
             if m.control || m.shift {
@@ -518,7 +518,6 @@ impl Blender {
             }
         }
         if k == "escape" {
-            self.wld.keys_clear();
             if matches!(self.drag, Some(Drag::Lasso | Drag::Circle(_))) {
                 self.drag = None;
                 self.lasso.clear();
@@ -541,9 +540,6 @@ impl Blender {
                 "0" => return self.ui_step(0),
                 _ => {}
             }
-        }
-        if self.world() && !self.edit && !self.sculpt && !ctrl && !m.alt && self.world_key(k, m.shift, rep) {
-            return;
         }
         if ctrl && !m.alt {
             match k {
@@ -724,5 +720,15 @@ impl Blender {
             _ => {}
         }
         let _ = area;
+    }
+}
+
+impl Blender {
+    pub(crate) fn on_key_up(&mut self, e: &KeyUpEvent) {
+        // Letting go of Alt in a slide flips the constraint back (Alt is the hold-to-switch key).
+        if self.modal.is_some() && self.slide_alt != e.keystroke.modifiers.alt {
+            self.slide_alt = e.keystroke.modifiers.alt;
+            self.modal_update();
+        }
     }
 }

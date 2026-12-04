@@ -105,7 +105,7 @@ fn moves_and_edits_undo_and_redo_in_the_order_they_happened() {
 fn an_action_that_changes_both_is_one_step() {
     let mut s = Sim::new(64);
     let before = s.app.clone();
-    // Like loading the test world: app flag and mesh change together.
+    // An action that changes an app flag and the mesh together.
     s.ed.checkpoint();
     s.ed.mesh.pos[0][2] = 9.0;
     s.app.world = true;

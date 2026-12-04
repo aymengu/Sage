@@ -5,8 +5,8 @@
 use forge_core::document::Transform;
 use forge_core::geometry::Mesh;
 use forge_core::geometry::glam::Vec3;
-use forge_core::ops::{RemoveObject, SetKey, SetName, SetRole, SetTransform, SetVisible};
-use forge_core::{Document, ObjectKind, ObjectRole, Project, evaluate_scene};
+use forge_core::ops::{RemoveObject, SetKey, SetName, SetTransform, SetVisible};
+use forge_core::{Document, ObjectKind, Project, evaluate_scene};
 use std::sync::Arc;
 
 fn mesh_of(p: &Project, id: forge_core::ObjectId) -> Arc<Mesh> {
@@ -83,14 +83,12 @@ fn keyframes_are_copied_and_stay_independent() {
 }
 
 #[test]
-fn the_endless_world_role_is_not_copied_and_the_parent_is() {
+fn a_copy_keeps_the_parent() {
     let mut p = Project::new();
     let a = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
     let child = p.add_mesh_object("Child", Mesh::cube(1.0)).unwrap();
     p.reparent_keeping_world(child, Some(a)).unwrap();
-    p.execute("World", SetRole { id: child, role: ObjectRole::EndlessWorld }).unwrap();
     let copy = p.duplicate_object(child).unwrap();
-    assert_eq!(p.doc().object(copy).unwrap().role, ObjectRole::Normal);
     assert_eq!(p.doc().object(copy).unwrap().parent, Some(a));
 }
 

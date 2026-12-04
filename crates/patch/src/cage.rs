@@ -450,49 +450,18 @@ mod tests {
     }
 
     #[test]
-    fn the_test_world_becomes_exact_patches() {
-        // The app's "Test" scene: 6 * 16 * 16 quads, small enough for the exact limit fit.
-        let world = forge_geometry::test_world(16, 60.0, 6.0);
-        let cage = Cage::from_mesh(&world).unwrap();
+    fn a_large_cage_becomes_exact_patches() {
+        // 6 * 16 * 16 quads (a quad sphere, level 4): big enough to show the exact limit fit stays within its refinement budget.
+        let sphere = forge_geometry::quad_sphere(1.0, 4).to_mesh(None).unwrap();
+        let cage = Cage::from_mesh(&sphere).unwrap();
         assert_eq!(cage.patch_count(), 1536);
         let t = std::time::Instant::now();
         let ctrl = crate::limit::build(&cage).expect("1536 patches fit the refinement budget");
-        eprintln!("exact limit fit of the test world: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        eprintln!("exact limit fit of 1536 patches: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
         assert_eq!(ctrl.len(), 1536);
         assert!(ctrl.iter().flatten().all(|p| p.is_finite()));
-    }
-
-    #[test]
-    fn the_endless_world_window_becomes_exact_patches() {
-        // The Test world's sliding window (far from the origin, to prove the coordinates stay small).
-        let (world, heights) = forge_geometry::world_window([40_000_000, -12_345_678]);
-        let t = std::time::Instant::now();
-        let cage = Cage::from_mesh(&world).unwrap();
-        let n = forge_geometry::WORLD_N;
-        assert_eq!(cage.patch_count(), 2 * n * n + 4 * n);
-        let built = t.elapsed();
-        let t = std::time::Instant::now();
-        let ctrl = crate::limit::build(&cage).expect("the window fits the refinement budget");
-        eprintln!("endless window: cage {:.0} ms, exact limit fit {:.0} ms ({} patches)", built.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3, ctrl.len());
-        assert_eq!(ctrl.len(), cage.patch_count());
-        assert!(ctrl.iter().flatten().all(|p| p.is_finite()));
-        // The fitted surface really is the surface the player walks on: at the middle of the window the
-        // patch that covers it evaluates to `surface_height`. Patch `q` of the top grid is quad
-        // (i, j) = (q % n, q / n) in `window_faces` order only for the top faces, so find it by corner.
-        let half = n / 2;
-        let (i, j) = (half, half);
-        let quad_index = cage.quads.iter().position(|q| q[0] == (j * (n + 1) + i) as u32 && q[1] == (j * (n + 1) + i + 1) as u32).expect("the middle quad");
-        let c = &ctrl[quad_index];
-        // Bicubic Bezier at (u, v) = (0.5, 0.5): weights 1/8, 3/8, 3/8, 1/8 per direction.
-        let w = [0.125f32, 0.375, 0.375, 0.125];
-        let mut p = Vec3::ZERO;
-        for a in 0..4 {
-            for b in 0..4 {
-                p += c[a * 4 + b] * w[a] * w[b];
-            }
-        }
-        let want = forge_geometry::surface_height(&heights, p.x, p.y).unwrap();
-        assert!((p.z - want).abs() < 0.02 * want.abs().max(1.0), "patch gives {} at ({}, {}), the walking surface {want}", p.z, p.x, p.y);
+        // The fitted surface stays on the sphere it was made from (Catmull-Clark shrinks it a little).
+        assert!(ctrl.iter().flatten().all(|p| (0.9..1.02).contains(&p.length())), "control points leave the sphere");
     }
 
     #[test]

@@ -207,7 +207,7 @@ impl Blender {
                 if hit {
                     out.insert(i);
                 }
-            } else if !self.view.cam && !self.world() && pr.pt(self.obj_wpos(i)).is_some_and(|s| region.contains(s)) {
+            } else if !self.view.cam && pr.pt(self.obj_wpos(i)).is_some_and(|s| region.contains(s)) {
                 out.insert(i);
             }
         }
