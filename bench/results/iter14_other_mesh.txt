@@ -1,0 +1,5 @@
+iter14 (#171): per-frame CPU work for ONE non-active mesh (3 world_mesh + 1 gpu_geometry), old vs new topology cache; min of 7, 1 vCPU. `cargo run --release -p forge-geometry --example other_mesh_bench`. Results asserted identical before timing.
+     faces |   old frame ms |   new frame ms |       x
+     99856 |           10.4 |            0.6 |   18.2x
+    499849 |           64.6 |            5.3 |   12.3x
+   1000000 |          130.0 |           11.1 |   11.7x

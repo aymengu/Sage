@@ -439,7 +439,7 @@ impl Blender {
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
         // The other mesh objects of the scene, read from the document .
-        let others: Vec<(ObjectId, Vec<Vec3>, Vec<Vec<u32>>, Vec<u32>)> = self.others().into_iter().filter_map(|i| self.gpu_geometry(i)).collect();
+        let others: Vec<(ObjectId, Vec<Vec3>, std::rc::Rc<Vec<Vec<u32>>>, Vec<u32>)> = self.others().into_iter().filter_map(|i| self.gpu_geometry(i)).collect();
         if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import() && others.is_empty()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
