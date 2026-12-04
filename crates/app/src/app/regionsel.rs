@@ -200,9 +200,9 @@ impl Blender {
             if self.is_mesh(i) {
                 let hit = if i == self.mesh_slot {
                     let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
-                    mesh_in_region(&pr, occ.as_ref(), region, &verts, &self.ed.mesh.faces)
+                    mesh_in_region(&pr, occ.as_deref(), region, &verts, &self.ed.mesh.faces)
                 } else {
-                    self.world_mesh(i).is_some_and(|wm| mesh_in_region(&pr, occ.as_ref(), region, &wm.verts, &wm.faces))
+                    self.world_mesh(i).is_some_and(|wm| mesh_in_region(&pr, occ.as_deref(), region, &wm.verts, &wm.faces))
                 };
                 if hit {
                     out.insert(i);

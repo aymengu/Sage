@@ -1,0 +1,8 @@
+iter16 (#173): scene occluder cache. A cache HIT costs the key (view + edit mesh hash + other meshes' short keys) ~ bench `key` stage;
+a MISS (old behaviour on every call) costs the depth fill ~ bench `occlude` stage. 1 vCPU, min of 9 reps, viewport_bench.
+ target  polygons | key ms (hit)   occlude ms (every call before)
+   100k     99846 |     0.37        23.94
+   500k    501126 |     2.40        65.73
+     1m    998784 |     8.74        73.33
+Callers per frame: outline_segments (multi-mesh scene, uncached), draw_other_mesh once per SELECTED non-active mesh, objects_in_region.
+Derived saving per redundant call at 1M: ~65 ms; an idle / hover frame in a multi-mesh scene: ~73 -> ~9 ms. NOT measured inside the app.

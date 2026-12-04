@@ -4,6 +4,7 @@
 //! The faces of the edit mesh are drawn into a small CPU depth buffer (`forge_geometry::raster`) and every
 //! overlay element is tested against it. Cost is one pass over the faces per frame, fine for a cage.
 
+use std::rc::Rc;
 use crate::prelude::*;
 use forge_geometry::raster::{for_visible_runs, DepthBuffer};
 use forge_geometry::{polygon2d, EditMesh};
@@ -195,10 +196,40 @@ pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>],
 impl Blender {
     /// The depth buffer of EVERY visible mesh (the edited one from its working copy, the others from the
     /// document), so one object hides the outline of another behind it. `None` in X-ray.
-    pub(crate) fn occluder_scene(&self, pr: &Proj) -> Option<Occluder> {
+    pub(crate) fn occluder_scene(&self, pr: &Proj) -> Option<Rc<Occluder>> {
         if self.view.xray {
             return None;
         }
+        self.vp?;
+        // Kept under a key of everything the fill reads: the view, the edit mesh (`overlay_key`) and each other
+        // visible mesh (its cache serial + transform probe, `gpu_geometry`; a mesh changed in the document gets a new one).
+        let mut h = forge_geometry::fast::Fp::new();
+        h.u64(self.overlay_key(pr)).bool(self.visible(self.mesh_slot));
+        for i in self.others() {
+            match self.gpu_geometry(i) {
+                Some((id, key)) => {
+                    h.u64(id.0 as u64);
+                    for w in key {
+                        h.u64(w as u64);
+                    }
+                }
+                None => {
+                    h.u64(u64::MAX);
+                }
+            }
+        }
+        let key = h.finish();
+        if let Some((k, o)) = self.ovc.scene_occ.borrow().as_ref() {
+            if *k == key {
+                return Some(o.clone());
+            }
+        }
+        let occ = Rc::new(self.build_occluder_scene(pr)?);
+        *self.ovc.scene_occ.borrow_mut() = Some((key, occ.clone()));
+        Some(occ)
+    }
+
+    fn build_occluder_scene(&self, pr: &Proj) -> Option<Occluder> {
         let r = self.vp?;
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
