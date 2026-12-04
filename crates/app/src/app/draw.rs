@@ -250,7 +250,8 @@ impl Blender {
     fn draw_edit_image(&self, d: &mut Dl, ov: &super::overlay_cache::EditOverlay, pr: &Proj, segs: &[[f32; 4]], chosen: Option<&std::rc::Rc<Vec<[f32; 4]>>>, wire_col: Hsla) -> bool {
         let Some(area) = self.vp else { return false };
         // Physical pixels per UI unit, as the GPU image uses; capped so a huge window cannot make a huge canvas.
-        let mut s = self.gpu.scale.clamp(0.5, 2.0);
+        // Same adaptive factor as the GPU image (`GpuView::adapt`): while the view moves slowly the overlay canvas shrinks too.
+        let mut s = (self.gpu.scale.clamp(0.5, 2.0) * self.gpu.adapt).clamp(0.4, 2.0);
         if area[2] * area[3] * s * s > 12_000_000.0 {
             s = (12_000_000.0 / (area[2] * area[3])).sqrt().clamp(0.4, 2.0);
         }
