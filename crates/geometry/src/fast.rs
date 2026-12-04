@@ -65,6 +65,46 @@ impl Fp {
     pub fn v3(&mut self, p: [f32; 3]) -> &mut Self {
         self.f32(p[0]).f32(p[1]).f32(p[2])
     }
+    /// Every point of a slice. Four independent hash chains run side by side, so the processor is not stuck waiting
+    /// on one multiply after another (several times faster than `v3` in a loop on a big mesh).
+    pub fn points(&mut self, ps: &[[f32; 3]]) -> &mut Self {
+        let mut l = [self.0, self.0 ^ 0x9e37_79b9_7f4a_7c15, self.0.rotate_left(17), self.0.rotate_left(41)];
+        let mut chunks = ps.chunks_exact(4);
+        for c in &mut chunks {
+            for i in 0..4 {
+                let p = c[i];
+                let xy = p[0].to_bits() as u64 | (p[1].to_bits() as u64) << 32;
+                l[i] = (l[i].rotate_left(5) ^ xy).wrapping_mul(K);
+                l[i] = (l[i].rotate_left(5) ^ p[2].to_bits() as u64).wrapping_mul(K);
+            }
+        }
+        for p in chunks.remainder() {
+            let xy = p[0].to_bits() as u64 | (p[1].to_bits() as u64) << 32;
+            l[0] = (l[0].rotate_left(5) ^ xy).wrapping_mul(K);
+            l[0] = (l[0].rotate_left(5) ^ p[2].to_bits() as u64).wrapping_mul(K);
+        }
+        self.usize(ps.len());
+        for x in l {
+            self.u64(x);
+        }
+        self
+    }
+
+    /// Every face (its length and corner indices). Each face is hashed on its own and then folded in, so the
+    /// processor can work on neighbouring faces at the same time.
+    pub fn faces(&mut self, faces: &[Vec<usize>]) -> &mut Self {
+        let mut acc = self.0 ^ faces.len() as u64;
+        for f in faces {
+            let mut h = f.len() as u64;
+            for v in f {
+                h = (h.rotate_left(5) ^ *v as u64).wrapping_mul(K);
+            }
+            acc = (acc.rotate_left(5) ^ h).wrapping_mul(K);
+        }
+        self.0 = acc;
+        self
+    }
+
     pub fn finish(&self) -> u64 {
         self.0
     }
@@ -112,6 +152,29 @@ mod tests {
         assert_ne!(base.finish(), Fp::new().f32(1.0).f32(2.0).usize(4).finish());
         assert_ne!(base.finish(), Fp::new().f32(2.0).f32(1.0).usize(3).finish());
         assert_ne!(Fp::new().f32(0.0).finish(), Fp::new().f32(-0.0).finish(), "a sign flip is a change");
+    }
+
+    #[test]
+    fn points_and_faces_fingerprints_see_every_change() {
+        let pts: Vec<[f32; 3]> = (0..11).map(|i| [i as f32, 2.0 * i as f32, -(i as f32)]).collect();
+        let key = |p: &[[f32; 3]]| Fp::new().points(p).finish();
+        assert_eq!(key(&pts), key(&pts.clone()));
+        for i in 0..pts.len() {
+            let mut q = pts.clone();
+            q[i][2] += 0.5;
+            assert_ne!(key(&pts), key(&q), "point {i}");
+        }
+        assert_ne!(key(&pts), key(&pts[..10]));
+        let faces = vec![vec![0, 1, 2, 3], vec![4, 5, 6], vec![7, 8, 9, 10]];
+        let fk = |f: &[Vec<usize>]| Fp::new().faces(f).finish();
+        assert_eq!(fk(&faces), fk(&faces.clone()));
+        let mut g = faces.clone();
+        g[1][2] = 7;
+        assert_ne!(fk(&faces), fk(&g));
+        let mut h = faces.clone();
+        h.swap(0, 2);
+        assert_ne!(fk(&faces), fk(&h), "face order is a change");
+        assert_ne!(fk(&[vec![0, 1], vec![2, 3]]), fk(&[vec![0, 1, 2, 3]]), "where a face ends matters");
     }
 
     #[test]

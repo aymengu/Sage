@@ -72,8 +72,10 @@ impl Blender {
         for (_, k) in obs {
             match k {
                 1 => {
+                    let t = Instant::now();
                     self.draw_cube(d, &pr);
                     self.draw_edit(d, &pr);
+                    self.ovc.prof.draw_ms.ema(t.elapsed().as_secs_f32() * 1e3);
                 }
                 0 => self.draw_camera(d, &pr),
                 2 => self.draw_light(d, &pr),

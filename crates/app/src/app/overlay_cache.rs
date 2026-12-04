@@ -58,6 +58,31 @@ pub(crate) struct OverlayCache {
     /// The dense overlay drawn into one image, with the key it was drawn for, and the images to hand back to the window.
     image: RefCell<Option<(u64, std::sync::Arc<gpui::RenderImage>)>>,
     retired: RefCell<Vec<std::sync::Arc<gpui::RenderImage>>>,
+    /// Timings shown in the viewport stats while editing (measured, not guessed).
+    pub(crate) prof: Prof,
+}
+
+/// A number that keeps a running average of the values it is given.
+#[derive(Default)]
+pub(crate) struct Avg(std::cell::Cell<f32>);
+
+impl Avg {
+    pub(crate) fn ema(&self, v: f32) {
+        let old = self.0.get();
+        self.0.set(if old == 0.0 { v } else { old * 0.8 + v * 0.2 });
+    }
+    pub(crate) fn get(&self) -> f32 {
+        self.0.get()
+    }
+}
+
+/// Milliseconds: the overlay key hash, the GPU solid's key hash, the last occluder build, drawing the edit overlay.
+#[derive(Default)]
+pub(crate) struct Prof {
+    pub(crate) key_ms: Avg,
+    pub(crate) gpu_key_ms: Avg,
+    pub(crate) occluder_ms: std::cell::Cell<f32>,
+    pub(crate) draw_ms: Avg,
 }
 
 /// Clip segments to the viewport and drop broken or tiny ones, once, so the display list can take them as they are.
@@ -351,17 +376,7 @@ impl Blender {
             h.v3(self.cube_t(p));
         }
         let m = &self.ed.mesh;
-        h.usize(m.pos.len());
-        for p in &m.pos {
-            h.v3(*p);
-        }
-        h.usize(m.faces.len());
-        for f in &m.faces {
-            h.usize(f.len());
-            for k in f {
-                h.usize(*k);
-            }
-        }
+        h.points(&m.pos).faces(&m.faces);
         h.usize(m.loose.len());
         for (a, c) in &m.loose {
             h.usize(*a).usize(*c);
@@ -371,15 +386,20 @@ impl Blender {
 
     /// The cached overlay data of the edit mesh in this view; built on the first call after anything changed.
     pub(crate) fn edit_overlay(&self, pr: &Proj) -> Rc<EditOverlay> {
+        let t = Instant::now();
         let key = self.overlay_key(pr);
+        self.ovc.prof.key_ms.ema(t.elapsed().as_secs_f32() * 1e3);
         if let Some(ov) = self.ovc.edit.borrow().as_ref() {
             if ov.key == key {
                 return ov.clone();
             }
         }
+        let t = Instant::now();
+        let occ = self.occluder_of(pr, &self.ed.mesh);
+        self.ovc.prof.occluder_ms.set(t.elapsed().as_secs_f32() * 1e3);
         let ov = Rc::new(EditOverlay {
             key,
-            occ: self.occluder_of(pr, &self.ed.mesh),
+            occ,
             verts: OnceCell::new(),
             topo: OnceCell::new(),
             segs: OnceCell::new(),

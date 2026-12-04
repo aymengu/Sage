@@ -53,6 +53,10 @@ impl Blender {
             d.text_outlined(ox, y + hh + 54.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}{patch}", self.gpu.ms), 10.0, c(0xffffff), 0);
         }
         d.text_outlined(ox, y + hh + if self.gpu.on { 68.0 } else { 54.0 }, &self.polygon_stats(), 10.0, c(0xffffff), 0);
+        if self.edit || self.ovc.prof.gpu_key_ms.get() > 0.0 {
+            let pf = &self.ovc.prof;
+            d.text_outlined(ox, y + hh + if self.gpu.on { 82.0 } else { 68.0 }, &format!("Timing  overlay draw {:.1} ms  overlay key {:.1} ms  GPU key {:.1} ms  last occluder {:.0} ms", pf.draw_ms.get(), pf.key_ms.get(), pf.gpu_key_ms.get(), pf.occluder_ms.get()), 10.0, c(0xffffff), 0);
+        }
         let sn = self.sel.map(|i| self.obj_name(i)).unwrap_or_default();
         d.text_outlined(ox, y + hh + 26.0, &format!("(1) Collection | {sn}"), 10.0, c(0xffffff), 0);
         if self.edit {
