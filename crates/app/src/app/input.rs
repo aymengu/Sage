@@ -377,6 +377,13 @@ impl Blender {
                     self.slide_surface = !self.slide_surface;
                     self.modal_update();
                 }
+                // E / F in a loop cut: Even (same distance from one side on every quad) and Flipped (the other side).
+                "e" | "f" if !rep && !ctrl && self.modal.as_ref().and_then(|m| m.pre.as_ref()).is_some_and(|p| p.kind == 'l') => {
+                    if let Some(p) = self.modal.as_mut().and_then(|m| m.pre.as_mut()) {
+                        if k == "e" { p.even = !p.even } else { p.flip = !p.flip }
+                    }
+                    self.edit_op_update();
+                }
                 "x" | "y" | "z" if !rep && self.modal.as_ref().is_some_and(|m| m.pre.is_none()) => {
                     let a = ["x", "y", "z"].iter().position(|q| *q == k).unwrap_or(0) as i32;
                     if let Some(mo) = self.modal.as_mut() {
