@@ -44,11 +44,13 @@ pub(crate) struct Row {
     ms: f32,
     low_fps: f32,
     gpu_ms: f32,
+    /// Average time of the app's own `render()` call (build + GPU solid + elements); `ms` minus this is gpui's paint + present.
+    cpu_ms: f32,
 }
 
 impl Row {
     fn new(want: usize) -> Self {
-        Self { want, polys: 0, step: Step::Waiting, fps: 0.0, ms: 0.0, low_fps: 0.0, gpu_ms: 0.0 }
+        Self { want, polys: 0, step: Step::Waiting, fps: 0.0, ms: 0.0, low_fps: 0.0, gpu_ms: 0.0, cpu_ms: 0.0 }
     }
 }
 
@@ -77,6 +79,7 @@ struct Run {
     frames: Vec<f64>,
     recent: VecDeque<f64>,
     gpu_sum: f64,
+    cpu_sum: f64,
 }
 
 pub(crate) struct LiveBench {
@@ -88,11 +91,13 @@ pub(crate) struct LiveBench {
     run: Option<Run>,
     /// Where the panel was drawn last frame (the pointer only counts over it while a run locks the viewport).
     pub(crate) panel: R4,
+    /// How long the previous `render()` took, in ms (set at its end by `render`, read by `live_step`).
+    pub(crate) last_cpu: f64,
 }
 
 impl Default for LiveBench {
     fn default() -> Self {
-        Self { open: false, mode: 0, heavy: false, rows: [vec![], vec![], vec![]], run: None, panel: [0.0; 4] }
+        Self { open: false, mode: 0, heavy: false, rows: [vec![], vec![], vec![]], run: None, panel: [0.0; 4], last_cpu: 0.0 }
     }
 }
 
@@ -183,7 +188,7 @@ impl Blender {
             sel: self.sel,
             mouse: self.mouse,
         };
-        self.live.run = Some(Run { saved, mode, at: 0, steps: sizes.len(), seen: 0, build: true, started: now, last: now, frames: vec![], recent: VecDeque::new(), gpu_sum: 0.0 });
+        self.live.run = Some(Run { saved, mode, at: 0, steps: sizes.len(), seen: 0, build: true, started: now, last: now, frames: vec![], recent: VecDeque::new(), gpu_sum: 0.0, cpu_sum: 0.0 });
         self.view = View { shading: 1, dist: 6.0, yaw: 66.0 * D2R, ..View::new() };
     }
 
@@ -242,6 +247,7 @@ impl Blender {
             run.frames.clear();
             run.recent.clear();
             run.gpu_sum = 0.0;
+            run.cpu_sum = 0.0;
             self.live.run = Some(run);
             return;
         }
@@ -254,6 +260,7 @@ impl Blender {
             run.last = now;
             run.frames.push(ms);
             run.gpu_sum += f64::from(self.gpu.ms);
+            run.cpu_sum += self.live.last_cpu;
             run.recent.push_back(ms);
             if run.recent.len() > LIVE_WINDOW {
                 run.recent.pop_front();
@@ -291,6 +298,7 @@ impl Blender {
         row.fps = (1000.0 * n / total.max(1e-9)) as f32;
         row.low_fps = (1000.0 / low.max(1e-9)) as f32;
         row.gpu_ms = (run.gpu_sum / n) as f32;
+        row.cpu_ms = (run.cpu_sum / n) as f32;
         run.at += 1;
         if run.at >= run.steps {
             self.live_restore(run);
@@ -366,7 +374,7 @@ impl Blender {
 
         // Table.
         let hy = py + 86.0;
-        for (tx, t) in [(12.0, "Polygons"), (168.0, "FPS"), (212.0, "ms"), (262.0, "1% low"), (312.0, "GPU ms")] {
+        for (tx, t) in [(12.0, "Polygons"), (168.0, "FPS"), (206.0, "ms"), (244.0, "1% low"), (292.0, "GPU ms"), (344.0, "CPU ms")] {
             d.text(px + tx, hy, t, 9.0, c(0x8a8a8a), 0);
         }
         d.line([px + 8.0, hy + 8.0], [px + PANEL_W - 8.0, hy + 8.0], 1.0, c(0x333333));
@@ -390,17 +398,18 @@ impl Blender {
                     let txt = if r.fps > 0.0 { format!("{:.1}", r.fps) } else { "...".to_string() };
                     d.text(px + 168.0, cy, &txt, 10.0, if live { c(0xffffff) } else { c(col) }, 0);
                     if r.fps > 0.0 {
-                        d.text(px + 212.0, cy, &format!("{:.1}", r.ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 206.0, cy, &format!("{:.1}", r.ms), 10.0, c(0xe4e4e4), 0);
                     }
                     if !live {
-                        d.text(px + 262.0, cy, &format!("{:.1}", r.low_fps), 10.0, c(0xe4e4e4), 0);
-                        d.text(px + 312.0, cy, &format!("{:.1}", r.gpu_ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 244.0, cy, &format!("{:.1}", r.low_fps), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 292.0, cy, &format!("{:.1}", r.gpu_ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 344.0, cy, &format!("{:.1}", r.cpu_ms), 10.0, c(0xe4e4e4), 0);
                     }
                 }
             }
         }
         let fy = py + 96.0 + rows.len() as f32 * ROW_H + 10.0;
         d.text(px + 12.0, fy, if running { "Esc or Stop ends it. The row in blue is live (last 20 frames)." } else { "Your scene is put back when it ends. Close the panel with F9." }, 9.0, c(0x8a8a8a), 0);
-        d.text(px + 12.0, fy + 14.0, "ms = a whole app frame; GPU ms = render + read-back of the solid view.", 9.0, c(0x8a8a8a), 0);
+        d.text(px + 12.0, fy + 14.0, "ms = a whole frame; GPU = solid render + read-back; CPU = the app's render() call. ms - CPU = paint + present.", 9.0, c(0x8a8a8a), 0);
     }
 }

@@ -1,0 +1,10 @@
+F9 Live Benchmark, Object mode, real machine (user screenshot, 2026-12-04). GPU/CPU model and window size not stated.
+polygons  fps   ms     1%low_fps  gpu_ms
+10k       31.8  31.4   27.3       6.2
+100k      27.8  35.9   19.1       5.4
+501k      13.9  71.8   11.7       9.1
+999k      8.5   117.9  6.7        17.0
+2.0M      5.3   188.2  5.0        23.5
+Reading: GPU ms (render + read-back + channel swap) is 5-23 ms, so 1M frame = ~118 ms is mostly CPU / present.
+Fixed floor: ~31 ms at 10k with 6 ms GPU => ~25 ms per frame is outside the GPU work and independent of polygon count.
+Polygon-scaling part: ~90 ns per polygon (1M: +86 ms over 10k), same order as the headless occlude + outline + key (~105 ms at 1M).

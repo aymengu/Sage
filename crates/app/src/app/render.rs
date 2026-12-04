@@ -2,6 +2,7 @@ use crate::prelude::*;
 
 impl Render for Blender {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t_render = Instant::now();
         let sz = window.viewport_size();
         let s = self.ui;
         let (w, h) = (f32::from(sz.width) / s, f32::from(sz.height) / s);
@@ -94,6 +95,7 @@ impl Render for Blender {
                 root = root.child(lbl_div(l, s));
             }
         }
+        self.live.last_cpu = t_render.elapsed().as_secs_f64() * 1e3;
         root
     }
 }
