@@ -21,6 +21,7 @@ mod outliner;
 mod regionsel;
 mod files;
 pub(crate) mod bench;
+mod livebench;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
 pub(crate) use regionsel::SelOp;
@@ -207,6 +208,8 @@ pub(crate) struct Blender {
     /// Cached CPU work of the edit overlay and the outline (`overlay_cache.rs`).
     /// The automated benchmark run (`SAGE_BENCH`), if any.
     pub(crate) bench: Option<bench::Bench>,
+    /// The live benchmark panel (Window > Live Benchmark, F9; `livebench.rs`).
+    pub(crate) live: livebench::LiveBench,
     ovc: overlay_cache::OverlayCache,
 }
 
@@ -283,6 +286,7 @@ impl Blender {
             gpu: gpu_view::GpuView::new(),
             ovc: Default::default(),
             bench: bench::Bench::from_env(),
+            live: Default::default(),
         }
     }
 
