@@ -50,6 +50,29 @@ impl Transform {
         Vec3::new(x, y, z)
     }
 
+    /// Where a point in WORLD space lies in the space this object's translation is measured in: the
+    /// parent's local space (`parent` = the parent's world matrix), or the world itself for a top-level object.
+    pub fn world_point_to_parent(parent: Option<Mat4>, p: Vec3) -> Vec3 {
+        parent.map_or(p, |m| m.inverse().transform_point3(p))
+    }
+
+    /// The same for a direction (a drag step): the parent's turn and scale are undone, its position is not used.
+    pub fn world_dir_to_parent(parent: Option<Mat4>, d: Vec3) -> Vec3 {
+        parent.map_or(d, |m| m.inverse().transform_vector3(d))
+    }
+
+    /// This transform after turning the object by `angle` radians about the WORLD direction `axis`, around
+    /// its own origin (what R with an axis key does). `parent` is the parent's world matrix. The result is
+    /// still relative to the parent, so a child of a turned parent rotates about the axis you see, and a
+    /// top-level object gets exactly `axis` turned into its rotation. Scale and translation are kept.
+    pub fn rotated_in_world(&self, parent: Option<Mat4>, axis: Vec3, angle: f32) -> Self {
+        let q_par = parent.map_or(Quat::IDENTITY, |m| m.to_scale_rotation_translation().1);
+        let q_par = if q_par.is_finite() { q_par.normalize() } else { Quat::IDENTITY };
+        let turn = Quat::from_axis_angle(axis.normalize_or_zero(), angle);
+        let rotation = (q_par.inverse() * turn * q_par * self.rotation).normalize();
+        Self { rotation, ..*self }
+    }
+
     /// A transform from the three parts the prototype keeps apart (position, Euler rotation, scale).
     pub fn from_trs_euler(translation: Vec3, euler: Vec3, scale: Vec3) -> Self {
         Self { translation, rotation: Self::rotation_from_euler_xyz(euler), scale }

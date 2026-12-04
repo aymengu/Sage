@@ -75,6 +75,18 @@ impl Blender {
         SlotXf { scl: t.scale.to_array(), rot: t.euler_xyz().to_array(), pos: t.translation.to_array(), par }
     }
 
+    /// The world matrix of slot `i`'s parent at the current frame (`None` for a top-level object).
+    pub(crate) fn parent_world(&self, i: usize) -> Option<Mat4> {
+        let doc = self.proj.doc();
+        doc.object(self.objs[i]).and_then(|o| o.parent).and_then(|p| doc.world_matrix_at(p, self.frame))
+    }
+
+    /// A step (direction) in world space as the same step in the space slot `i`'s own position is
+    /// measured in, i.e. through its parent (G / R on a child of a moved or turned parent).
+    pub(crate) fn dir_to_parent(&self, i: usize, w: V3) -> V3 {
+        Transform::world_dir_to_parent(self.parent_world(i), Vec3::from(w)).to_array()
+    }
+
     /// Where slot `i`'s origin is in the world (differs from `obj_pos` only for a child).
     pub(crate) fn obj_wpos(&self, i: usize) -> V3 {
         self.slot_xf(i).apply([0.0; 3])
