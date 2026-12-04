@@ -66,14 +66,15 @@ impl SlotXf {
 
 /// A mesh object of the document with its points already in world space.
 pub(crate) struct WorldMesh {
-    pub(crate) verts: Vec<V3>,
+    /// Shared with the topology cache too, per object transform (`MeshTopo.world`).
+    pub(crate) verts: Rc<Vec<V3>>,
     /// Shared with the topology cache (`mesh_topo`): the faces do not depend on the object's transform.
     pub(crate) faces: Rc<Vec<Vec<usize>>>,
     pub(crate) loose: Rc<Vec<(usize, usize)>>,
 }
 
 /// What a document mesh gives that does not depend on where the object is: its faces as index lists, its loose
-/// edges and (built when the GPU first needs them) its polygons as `u32` with a hash of them. Building these
+/// edges and (built when the GPU first needs them) its polygons as `u32`. Building these
 /// costs one heap allocation per face, so they are kept per mesh instead of being rebuilt on every frame
 /// (`world_mesh` / `gpu_geometry` run several times per frame for every non-active mesh).
 struct MeshTopo {
@@ -82,7 +83,24 @@ struct MeshTopo {
     mesh: std::sync::Arc<forge_geometry::Mesh>,
     faces: Rc<Vec<Vec<usize>>>,
     loose: Rc<Vec<(usize, usize)>>,
-    polys: std::cell::OnceCell<(Rc<Vec<Vec<u32>>>, u32)>,
+    polys: std::cell::OnceCell<Rc<Vec<Vec<u32>>>>,
+    /// Never reused (unlike an address): part of the GPU key, so a rebuilt entry just means one more upload.
+    serial: u64,
+    /// The points in world space for the transform whose probe (`xf_probe`) is stored beside them.
+    world: std::cell::RefCell<Option<([u32; 12], Rc<Vec<V3>>)>>,
+}
+
+/// Where an object transform sends the origin and the three unit points: the transform is affine, so two
+/// transforms with the same probe place every point the same way (the same trick as the overlay keys).
+fn xf_probe(xf: &SlotXf) -> [u32; 12] {
+    let mut out = [0u32; 12];
+    for (k, p) in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
+        let w = xf.apply(p);
+        for j in 0..3 {
+            out[k * 3 + j] = w[j].to_bits();
+        }
+    }
+    out
 }
 
 /// Topologies kept (most recent first). Each costs about 100 bytes per face once the polygons are built.
@@ -91,6 +109,9 @@ const MESH_TOPO_KEPT: usize = 8;
 fn mesh_topo(mesh: &std::sync::Arc<forge_geometry::Mesh>) -> Rc<MeshTopo> {
     thread_local! {
         static CACHE: std::cell::RefCell<Vec<Rc<MeshTopo>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    thread_local! {
+        static SERIAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
@@ -104,6 +125,11 @@ fn mesh_topo(mesh: &std::sync::Arc<forge_geometry::Mesh>) -> Rc<MeshTopo> {
             faces: Rc::new(mesh.iter_faces().map(|f| f.iter().map(|k| *k as usize).collect()).collect()),
             loose: Rc::new(mesh.loose_edges().iter().map(|(a, b)| (*a as usize, *b as usize)).collect()),
             polys: std::cell::OnceCell::new(),
+            serial: SERIAL.with(|g| {
+                g.set(g.get() + 1);
+                g.get()
+            }),
+            world: std::cell::RefCell::new(None),
         });
         c.insert(0, t.clone());
         c.truncate(MESH_TOPO_KEPT);
@@ -197,8 +223,15 @@ impl Blender {
         let mesh = doc.mesh(*mid)?;
         let xf = self.slot_xf(i);
         let topo = mesh_topo(mesh);
+        let probe = xf_probe(&xf);
+        let cached = topo.world.borrow().as_ref().filter(|(k, _)| *k == probe).map(|(_, v)| v.clone());
+        let verts = cached.unwrap_or_else(|| {
+            let v: Rc<Vec<V3>> = Rc::new(mesh.positions().iter().map(|p| xf.apply(p.to_array())).collect());
+            *topo.world.borrow_mut() = Some((probe, v.clone()));
+            v
+        });
         Some(WorldMesh {
-            verts: mesh.positions().iter().map(|p| xf.apply(p.to_array())).collect(),
+            verts,
             faces: topo.faces.clone(),
             loose: topo.loose.clone(),
         })
@@ -264,32 +297,30 @@ impl Blender {
         }
     }
 
-    /// Mesh slot `i` for the GPU: world points, polygons and a key that changes whenever either does.
-    pub(crate) fn gpu_geometry(&self, i: usize) -> Option<(ObjectId, Vec<Vec3>, Rc<Vec<Vec<u32>>>, Vec<u32>)> {
+    /// Mesh slot `i` for the GPU: a key that changes whenever its world points or polygons do. It is short on
+    /// purpose (the mesh cache's generation + where the transform sends four probe points), so a frame compares a
+    /// few numbers instead of three words per point; the points and polygons themselves come from
+    /// `gpu_geometry_data`, only when the key changed.
+    pub(crate) fn gpu_geometry(&self, i: usize) -> Option<(ObjectId, Vec<u32>)> {
         let doc = self.proj.doc();
         let ObjectKind::Mesh(mid) = &doc.object(self.objs[i])?.kind else { return None };
         let mesh = doc.mesh(*mid)?;
-        let xf = self.slot_xf(i);
-        let verts: Vec<Vec3> = mesh.positions().iter().map(|p| Vec3::from(xf.apply(p.to_array()))).collect();
-        // Polygons and their hash depend on the mesh alone: built once per mesh, not every frame.
         let topo = mesh_topo(mesh);
-        let (polys, topo_hash) = topo.polys.get_or_init(|| {
-            let polys: Vec<Vec<u32>> = topo.faces.iter().map(|f| f.iter().map(|k| *k as u32).collect()).collect();
-            let mut h: u32 = 0x811c_9dc5;
-            for f in &polys {
-                for v in f {
-                    h = (h ^ *v).wrapping_mul(16_777_619);
-                }
-                h = (h ^ 0xffff).wrapping_mul(16_777_619);
-            }
-            (Rc::new(polys), h)
-        });
-        let mut key: Vec<u32> = Vec::with_capacity(verts.len() * 3 + 1);
-        for p in &verts {
-            key.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
-        }
-        key.push(*topo_hash);
-        Some((self.objs[i], verts, polys.clone(), key))
+        let mut key: Vec<u32> = vec![topo.serial as u32, (topo.serial >> 32) as u32];
+        key.extend(xf_probe(&self.slot_xf(i)));
+        Some((self.objs[i], key))
+    }
+
+    /// The world points and the polygons (`u32`) of mesh slot `i` for a GPU upload.
+    pub(crate) fn gpu_geometry_data(&self, i: usize) -> Option<(Vec<Vec3>, Rc<Vec<Vec<u32>>>)> {
+        let doc = self.proj.doc();
+        let ObjectKind::Mesh(mid) = &doc.object(self.objs[i])?.kind else { return None };
+        let mesh = doc.mesh(*mid)?;
+        let topo = mesh_topo(mesh);
+        let wm = self.world_mesh(i)?;
+        let verts: Vec<Vec3> = wm.verts.iter().map(|p| Vec3::from(*p)).collect();
+        let polys = topo.polys.get_or_init(|| Rc::new(topo.faces.iter().map(|f| f.iter().map(|k| *k as u32).collect()).collect()));
+        Some((verts, polys.clone()))
     }
 
     /// Object-mode pick: the nearest mesh under `p` (the active one from its working copy, the others

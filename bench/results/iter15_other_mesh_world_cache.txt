@@ -1,0 +1,5 @@
+iter15 (#172): per-frame CPU work for ONE non-active mesh, steady state (object not moving): old / #171 / #172, min of 7, 1 vCPU. other_mesh_bench; equivalence asserted (cached points == fresh, key follows the transform).
+     faces |  old (<=#170) |    #171 cache |    #172 cache | old/#172
+     99856 |         11.55 |          0.71 |         0.001 |    9662x
+    499849 |         71.34 |          5.77 |         0.002 |   32352x
+   1000000 |        138.10 |         11.27 |         0.002 |   70458x

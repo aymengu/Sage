@@ -27,8 +27,13 @@ fn grid(n: usize) -> Mesh {
     Mesh::from_polygons(pos, &refs).unwrap()
 }
 
+thread_local! {
+    static SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.5) };
+}
+
 fn xf(p: [f32; 3]) -> [f32; 3] {
-    [p[0] * 1.5 + 2.0, p[1] * 1.5 - 1.0, p[2] * 1.5]
+    let k = SCALE.with(|s| s.get());
+    [p[0] * k + 2.0, p[1] * k - 1.0, p[2] * k]
 }
 
 struct Wm {
@@ -69,6 +74,39 @@ struct Topo {
     faces: Rc<Vec<Vec<usize>>>,
     loose: Rc<Vec<(usize, usize)>>,
     polys: std::cell::OnceCell<(Rc<Vec<Vec<u32>>>, u32)>,
+    serial: u64,
+    world: std::cell::RefCell<Option<([u32; 12], Rc<Vec<[f32; 3]>>)>>,
+}
+
+fn probe() -> [u32; 12] {
+    let mut o = [0u32; 12];
+    for (k, p) in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
+        let w = xf(p);
+        for j in 0..3 {
+            o[k * 3 + j] = w[j].to_bits();
+        }
+    }
+    o
+}
+
+/// #172: world points cached per transform probe, short GPU key (serial + probe), data only on demand.
+fn v2_world_mesh(cache: &mut Vec<Rc<Topo>>, m: &Arc<Mesh>) -> (Rc<Vec<[f32; 3]>>, Rc<Vec<Vec<usize>>>) {
+    let t = topo_of(cache, m);
+    let pr = probe();
+    let hit = t.world.borrow().as_ref().filter(|(k, _)| *k == pr).map(|(_, v)| v.clone());
+    let v = hit.unwrap_or_else(|| {
+        let v: Rc<Vec<[f32; 3]>> = Rc::new(m.positions().iter().map(|p| xf(p.to_array())).collect());
+        *t.world.borrow_mut() = Some((pr, v.clone()));
+        v
+    });
+    (v, t.faces.clone())
+}
+
+fn v2_key(cache: &mut Vec<Rc<Topo>>, m: &Arc<Mesh>) -> Vec<u32> {
+    let t = topo_of(cache, m);
+    let mut k = vec![t.serial as u32, (t.serial >> 32) as u32];
+    k.extend(probe());
+    k
 }
 
 fn topo_of(cache: &mut Vec<Rc<Topo>>, mesh: &Arc<Mesh>) -> Rc<Topo> {
@@ -82,6 +120,8 @@ fn topo_of(cache: &mut Vec<Rc<Topo>>, mesh: &Arc<Mesh>) -> Rc<Topo> {
         faces: Rc::new(mesh.iter_faces().map(|f| f.iter().map(|k| *k as usize).collect()).collect()),
         loose: Rc::new(mesh.loose_edges().iter().map(|(a, b)| (*a as usize, *b as usize)).collect()),
         polys: std::cell::OnceCell::new(),
+        serial: 1,
+        world: std::cell::RefCell::new(None),
     });
     cache.insert(0, t.clone());
     t
@@ -124,7 +164,7 @@ fn main() {
     let sizes: Vec<usize> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let sizes = if sizes.is_empty() { vec![100_000, 500_000, 1_000_000] } else { sizes };
     let reps = 7;
-    println!("{:>10} | {:>14} | {:>14} | {:>7}", "faces", "old frame ms", "new frame ms", "x");
+    println!("{:>10} | {:>13} | {:>13} | {:>13} | {:>8}", "faces", "old (<=#170)", "#171 cache", "#172 cache", "old/#172");
     for want in sizes {
         let n = (want as f64).sqrt().round() as usize;
         let mesh = Arc::new(grid(n));
@@ -137,7 +177,17 @@ fn main() {
         assert_eq!(&op, &*np);
         assert_eq!(ok, nk);
         assert_eq!(old_world_mesh(&mesh).faces, *new_world_mesh(&mut cache, &mesh).faces);
-        let (mut old_min, mut new_min) = (f64::MAX, f64::MAX);
+        // #172 equivalence: cached points equal fresh ones, the key moves with the transform and with nothing else.
+        let (w1, _) = v2_world_mesh(&mut cache, &mesh);
+        assert_eq!(*w1, old_world_mesh(&mesh).verts);
+        let k1 = v2_key(&mut cache, &mesh);
+        assert_eq!(k1, v2_key(&mut cache, &mesh));
+        SCALE.with(|s| s.set(2.0));
+        assert_ne!(k1, v2_key(&mut cache, &mesh), "a moved object must change the key");
+        let (w2, _) = v2_world_mesh(&mut cache, &mesh);
+        assert_eq!(*w2, old_world_mesh(&mesh).verts, "cache must follow the transform");
+        SCALE.with(|s| s.set(1.5));
+        let (mut old_min, mut new_min, mut v2_min) = (f64::MAX, f64::MAX, f64::MAX);
         for _ in 0..reps {
             let t = Instant::now();
             // 3 world_mesh calls + 1 gpu_geometry per frame
@@ -155,7 +205,15 @@ fn main() {
             let g = new_gpu_geometry(&mut cache, &mesh);
             std::hint::black_box((&a.verts, &b.faces, &c.loose, &g.2));
             new_min = new_min.min(t.elapsed().as_secs_f64() * 1e3);
+            drop((a, b, c, g));
+            let t = Instant::now();
+            let a = v2_world_mesh(&mut cache, &mesh);
+            let b = v2_world_mesh(&mut cache, &mesh);
+            let c = v2_world_mesh(&mut cache, &mesh);
+            let k = v2_key(&mut cache, &mesh);
+            std::hint::black_box((&a.0, &b.1, &c.0, &k));
+            v2_min = v2_min.min(t.elapsed().as_secs_f64() * 1e3);
         }
-        println!("{faces:>10} | {old_min:>14.1} | {new_min:>14.1} | {:>6.1}x", old_min / new_min);
+        println!("{faces:>10} | {old_min:>13.2} | {new_min:>13.2} | {v2_min:>13.3} | {:>7.0}x", old_min / v2_min);
     }
 }
