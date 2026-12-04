@@ -102,6 +102,14 @@ This section is the project's memory. Whoever picks the work up reads it instead
 
 **#178 moved points are rewritten in place** (`Renderer::upload_faces` / `update_points`). Bottleneck: every sculpt stamp or drag built a `Vec` per face, a `Mesh`, new triangles and new buffers. Same faces (fingerprint) now only recompute vertices (threaded) into the existing buffer. `sculpt_stroke`, `gpu_upload`, before (#177) -> after (`app_178_update_points.jsonl`): 100k 9.3 -> 3.4 ms, 500k 49 -> 13, 1M 95 -> 27, 5M 650 -> 167.
 
+**#179 Edit Mode visibility** (`forge_geometry::edit_visibility`). Bottleneck found by the in-app run: `edit_topo` computed unused face normals, tested points once per face corner and rebuilt a hash set of every edge on each camera move. Now each point once (threaded) and the edge list kept per topology; same points / edges / order (test against the old walk). `edit_orbit`, `app_179_edit_{before,after}.jsonl`:
+
+| polygons | edit_topo | edit overlay (draw_scene) | whole build |
+|---|---|---|---|
+| 100k | 30 -> 4 ms | 46 -> 18 ms | 113 -> 83 ms |
+| 500k | 175 -> 14 ms | 221 -> 51 ms | 446 -> 266 ms |
+| 1M | 391 -> 28 ms | 464 -> 87 ms | 868 -> 473 ms |
+
 **Older headless benchmark (CPU stages only):**
 Run `cargo run --release -p forge-geometry --example viewport_bench -- --sizes 100k,500k,1m,5m,10m [--reps N] --out bench/results --name <label>` (prints a table, writes JSON; `SUB=1` prints outline sub-stages, `REF_FILL=1` uses the old per-corner fill). It builds a welded cube-sphere of N polygons and times what the app does per frame: `key` (mesh fingerprint, every frame), `occlude` (depth buffer), `outline` (normals + silhouette), `canvas` (dense overlay image, 60k edges + 60k points, fixed work), `orbit` = all four (a cache-miss frame), `hover` = key only. It also prints CPU %, peak RSS, 1% low (slowest of the reps). **GPU %, VRAM, real FPS and the scene object count (always 1) are NOT measured**: there is no GPU here; `fps` is 1000 / CPU frame ms, an upper bound. 2 vCPU sandbox, 1600x900 viewport. Compare only runs from the same machine; JSON of each run is in `bench/results/`.
 
@@ -189,6 +197,7 @@ Gain: about 2-4 % of the occlude stage (~2 ms of ~135 at 1M); it removes redunda
 - Workflow: one branch per piece of work, a PR, squash-merge to `main`, headless tests green first. After squash-merging a stack of PRs, run `check-app.sh` on `main` before the next step.
 
 ### Progress log (newest first; one or two sentences each; keep 10)
+- **#179 Edit Mode visibility:** 1M edit orbit overlay 464 -> 87 ms; occluder reuses the world points (41 -> 30 ms).
 - **#178 sculpt / drag upload:** same-topology edits rewrite vertices in place; 1M upload 95 -> 27 ms. Pixel test against a fresh upload.
 - **#177 indexed GPU meshes:** fixes the crash past ~1.86M quads, 1M upload 220 -> 95 ms, buffers 3x smaller (table under Performance). Run under software Vulkan only.
 - **#176 in-app benchmark:** `SAGE_BENCH` + `scripts/bench-app.sh`; the app was run (Xvfb, software Vulkan) and timed. Found: GPU solid draw / upload and the Edit overlay cost far more than the headless bench showed, and meshes over ~1.86M quads crash.
