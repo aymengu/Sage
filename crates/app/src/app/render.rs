@@ -10,6 +10,11 @@ impl Render for Blender {
         if self.poll_import() | self.poll_file() {
             window.request_animation_frame();
         }
+        let title = self.window_title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         self.gpu_prepare();
         let mut dl = self.build(w, h);
         if self.gpu.settling {

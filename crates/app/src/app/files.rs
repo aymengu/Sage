@@ -21,6 +21,12 @@ impl Blender {
         self.proj.is_dirty() || (self.exists(self.mesh_slot) && self.ed.is_dirty(&self.proj))
     }
 
+    /// `* name.sage.json - Sage` (a `*` in front while there are unsaved changes; `Untitled` before the first save).
+    pub(crate) fn window_title(&self) -> String {
+        let name = self.file.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+        format!("{}{} - Sage", if self.unsaved() { "* " } else { "" }, name)
+    }
+
     /// Make the working copy part of the document so a save writes it (and it is an undo step).
     fn flush_edit(&mut self) {
         self.modal_end(true);
