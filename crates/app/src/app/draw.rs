@@ -151,7 +151,7 @@ impl Blender {
                 }
             }
         }
-        let (w, col) = if v.shading == 0 {
+        let (w, col) = if self.wire_only() {
             (if sel { 1.4 } else { 1.0 }, if sel { orange } else { c(0xc8c8c8) })
         } else if v.xray {
             (if sel { 1.2 } else { 0.9 }, if sel && v.overlays { orange } else { c(0xd0d0d0) })
@@ -178,8 +178,8 @@ impl Blender {
         };
         let segs: Vec<[f32; 4]> = edges.iter().flat_map(|(a, b)| segs_of(*a, *b)).collect();
         // Face mode: selected faces are tinted. Like Blender, the dot in every face's middle only shows in
-        // X-ray (wireframe shading is X-ray too); in solid view the tint shows which face is picked.
-        let see_through = self.view.xray || self.view.shading == 0;
+        // X-ray; otherwise the tint shows which face is picked.
+        let see_through = self.view.xray;
         let mut face_dots = vec![];
         if self.ed.mode == SelectMode::Face {
             for (i, p) in self.front_faces(pr) {

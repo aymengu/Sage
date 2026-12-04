@@ -418,14 +418,20 @@ impl Blender {
 
     /// Whether the GPU image is being drawn (the solid shading of the viewport).
     pub(crate) fn gpu_solid_active(&self) -> bool {
-        self.gpu.on && self.gpu.frame.is_some() && self.view.shading != 0
+        self.gpu.on && self.gpu.frame.is_some() && !self.wire_only()
+    }
+
+    /// Wire shading with X-ray on: only the wire, see-through. Wire shading without X-ray is like Blender's
+    /// (#108): the shaded surface with the wire on top and the back edges hidden.
+    pub(crate) fn wire_only(&self) -> bool {
+        self.view.shading == 0 && self.view.xray
     }
 
     /// Re-render the solid for this frame if anything it depends on changed.
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
-        if !self.gpu.on || self.view.shading == 0 || (!cube_vis && !self.gpu.has_import()) || area[2] < 2.0 || area[3] < 2.0 {
+        if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
             }

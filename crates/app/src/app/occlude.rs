@@ -1,5 +1,5 @@
 //! Hidden-edge removal for the overlay in solid and material view, like Blender: an edge, a vertex or a
-//! face dot that lies behind a solid face is not drawn (X-ray and wireframe show everything).
+//! face dot that lies behind a solid face is not drawn (only X-ray shows everything).
 //!
 //! The faces of the edit mesh are drawn into a small CPU depth buffer (`forge_geometry::raster`) and every
 //! overlay element is tested against it. Cost is one pass over the faces per frame, fine for a cage.
@@ -120,9 +120,9 @@ impl Occluder {
 
 impl Blender {
     /// The depth buffer for `mesh` in the current view, or `None` when everything should show (X-ray,
-    /// wireframe, no viewport yet).
+    /// no viewport yet).
     pub(crate) fn occluder_of(&self, pr: &Proj, mesh: &EditMesh) -> Option<Occluder> {
-        if self.view.xray || self.view.shading == 0 {
+        if self.view.xray {
             return None;
         }
         let r = self.vp?;
