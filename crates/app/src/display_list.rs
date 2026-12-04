@@ -157,15 +157,11 @@ impl Dl {
         };
         self.cur().lbls.push(Lbl { x: bx, y: cy - h / 2.0, w: 400.0, h, s: s.to_string(), sz, col, al });
     }
-    /// Text with a soft dark shadow like Blender's viewport text: four faint black copies on the diagonals and one a little
-    /// down and to the right, under the text. The letters stay crisp; the faint copies add up to a soft edge, not a hard
-    /// outline, so the info lines still read over a light surface.
+    /// Viewport info text the way Blender draws it: crisp text over ONE soft drop shadow (a faint black copy a little
+    /// down and to the right, and a fainter one further out for the blur). More copies smear the letters.
     pub(crate) fn text_outlined(&mut self, x: f32, cy: f32, s: &str, sz: f32, col: Hsla, al: u8) {
-        const HALO: [[f32; 2]; 4] = [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]];
-        for d in HALO {
-            self.text(x + d[0], cy + d[1], s, sz, ca(0x000000, 0.22), al);
-        }
-        self.text(x + 0.5, cy + 0.9, s, sz, ca(0x000000, 0.45), al);
+        self.text(x + 1.2, cy + 1.2, s, sz, ca(0x000000, 0.18), al);
+        self.text(x + 0.7, cy + 0.7, s, sz, ca(0x000000, 0.5), al);
         self.text(x, cy, s, sz, col, al);
     }
     pub(crate) fn tri(&mut self, ctr: [f32; 2], s: f32, dir: f32, col: Hsla) {
