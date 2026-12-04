@@ -1,15 +1,21 @@
 //! Properties > Modifiers tab. Two kinds exist, Multiresolution and Subdivision Surface, and both are real for display. Their level shows the
-//! exact smooth surface of the active mesh through the GPU patch surface (`gpu_view.rs`, `multires_level`), live, with
-//! no Subdivide / Delete Higher step: level 0 is the plain cage. The stack itself is app state (not saved, not undoable).
+//! exact smooth surface of the active mesh through the GPU patch surface (`gpu_view.rs`, `multires_level`), live: level 0 is the plain cage.
+//! **Multiresolution works like ZBrush's:** an **SDiv** slider over the levels made so far, **Divide** (one more level, up to
+//! `drawable_sdiv` (what the renderer really draws: 10 for the default sphere, 100 million polygons; only what the camera sees is built), **Del Higher**, **Del Lower** (the current level
+//! becomes the cage) and **Apply** (the current level becomes the mesh, the modifier goes). No creases. Del Lower and Apply build the
+//! polygons on the CPU, so they refuse above `BAKE_MAX_FACES`. The stack itself is app state (not saved, not undoable).
 
 use crate::prelude::*;
+use sage_patch::short_count;
 
 const ROW_H: f32 = 20.0;
 /// Deepest Preview level the slider offers.
 pub(crate) const MAX_LEVEL: u8 = 6;
+/// Most faces Del Lower / Apply will build on the CPU.
+const BAKE_MAX_FACES: usize = 250_000;
 /// The kinds Add Modifier offers: (default name, slider label, hint under the settings). Index = `Modifier.kind`.
 const KINDS: [(&str, &str, &str); 2] = [
-    ("Multiresolution", "Preview", "Exact surface, live: no Subdivide step."),
+    ("Multiresolution", "SDiv", "Exact surface, live. Divide adds a level; no creases."),
     ("Subdivision Surface", "Levels Viewport", "Smooth surface of the cage, live."),
 ];
 
@@ -21,15 +27,22 @@ pub(crate) struct Modifier {
     pub(crate) kind: usize,
     /// The screen icon: shown in the viewport.
     pub(crate) show: bool,
-    /// Preview level: 0 = the cage as it is, 1.. = the smooth surface, each level splits every patch twice as fine.
+    /// Shown level (SDiv): 0 = the cage as it is, 1.. = the smooth surface, each level splits every patch twice as fine.
     pub(crate) preview: u8,
-    /// Creases bend the surface (off: the surface ignores them).
+    /// Multiresolution: levels made with Divide so far (the SDiv slider runs 0..=levels). Unused by Subdivision Surface.
+    pub(crate) levels: u8,
+    /// Creases bend the surface (off: the surface ignores them). Subdivision Surface only: a Multiresolution never uses them.
     pub(crate) creases: bool,
 }
 
 impl Modifier {
     fn new(kind: usize, name: String) -> Self {
-        Modifier { name, kind, show: true, preview: 0, creases: true }
+        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1 }
+    }
+
+    /// The deepest level the slider of this row reaches.
+    fn max_level(&self) -> u8 {
+        if self.kind == 0 { self.levels } else { MAX_LEVEL }
     }
 }
 
@@ -47,10 +60,10 @@ impl Blender {
 
     /// A slider like the Select Circle radius: dark bar, blue fill, name left, value right. Drag it, release confirms, right-click cancels.
     #[allow(clippy::too_many_arguments)]
-    fn m_slide(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, label: &str, v: u8, i: usize, tip: &str) {
+    fn m_slide(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, label: &str, v: u8, max: u8, i: usize, tip: &str) {
         let sr = [x, *y, w, 16.0];
         d.rect(sr, 3.0, c(0x2b2b2b));
-        d.rect([sr[0], sr[1], sr[2] * (v as f32 / MAX_LEVEL as f32).clamp(0.0, 1.0), 16.0], 3.0, c(0x3d6fe0));
+        d.rect([sr[0], sr[1], sr[2] * (v as f32 / max.max(1) as f32).clamp(0.0, 1.0), 16.0], 3.0, c(0x3d6fe0));
         d.text(sr[0] + 6.0, *y + 8.0, label, 9.5, c(0xdddddd), 0);
         d.text(sr[0] + sr[2] - 6.0, *y + 8.0, &v.to_string(), 9.5, c(0xdddddd), 2);
         d.hit(sr, Act::ModSlide(i, sr[0], sr[2]));
@@ -83,6 +96,16 @@ impl Blender {
             // remove
             _ => d.lines(&[[m[0] - 3.5, m[1] - 3.5, m[0] + 3.5, m[1] + 3.5], [m[0] - 3.5, m[1] + 3.5, m[0] + 3.5, m[1] - 3.5]], 1.3, col),
         }
+    }
+
+    /// A text button like ZBrush's: dark, lit on hover; greyed and without a hit area when `enabled` is off.
+    fn m_btn(&self, d: &mut Dl, r: R4, label: &str, enabled: bool, act: Act, tip: &str) {
+        d.rect(r, 3.0, if enabled && self.hov(r) { c(0x4a4a4a) } else { c(0x333333) });
+        d.text(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, label, 10.0, if enabled { c(0xe8e8e8) } else { c(0x6a6a6a) }, 1);
+        if enabled {
+            d.hit(r, act);
+        }
+        d.tip(r, tip);
     }
 
     /// A small icon button; `on` paints it lit (blue) like a toggled screen icon.
@@ -154,9 +177,9 @@ impl Blender {
 
         // Settings of the selected modifier: just what does something.
         let i = self.mod_sel.min(n - 1);
-        let (name, kind, show, preview, creases) = {
+        let (name, kind, show, preview, levels, creases) = {
             let m = &self.mods[i];
-            (m.name.clone(), m.kind.min(KINDS.len() - 1), m.show, m.preview, m.creases)
+            (m.name.clone(), m.kind.min(KINDS.len() - 1), m.show, m.preview, m.levels, m.creases)
         };
         Self::m_icon(d, if kind == 1 { 4 } else { 0 }, [x + 7.0, *y + 8.0], c(0xd8d8d8));
         let nr = [x + 20.0, *y, w - 20.0 - 24.0, 17.0];
@@ -164,9 +187,26 @@ impl Blender {
         d.text(nr[0] + 6.0, *y + 8.5, &name, 9.5, c(0xf0f0f0), 0);
         self.m_ibtn(d, [x + w - 21.0, *y, 21.0, 17.0], 1, Some(show), Act::ModVis(i), "Display modifier in viewport");
         *y += 26.0;
-        self.m_slide(d, x, w, y, KINDS[kind].1, preview, i, "Detail of the smooth surface in the viewport, 0 = the cage. Drag; right-click cancels");
-        self.m_check(d, x, w, *y, "Use Creases", creases, Act::ModCrease(i));
-        *y += 22.0;
+        let max = self.mods[i].max_level();
+        self.m_slide(d, x, w, y, KINDS[kind].1, preview, max, i, "Level shown in the viewport, 0 = the cage. Drag; right-click cancels");
+        if kind == 0 {
+            let drawable = sage_patch::multires::drawable_sdiv(&self.ed.mesh.faces).min(255) as u8;
+            // ZBrush's block: Divide on the left, Del Higher over Del Lower on the right.
+            let half = (w - 4.0) / 2.0;
+            let top = *y;
+            self.m_btn(d, [x, top, half, 40.0], "Divide", levels < drawable, Act::ModDivide(i), "Add one more level and show it (4 times the polygons)");
+            self.m_btn(d, [x + half + 4.0, top, half, 18.0], "Del Higher", preview < levels, Act::ModDelHigher(i), "Delete the levels above the one shown");
+            self.m_btn(d, [x + half + 4.0, top + 22.0, half, 18.0], "Del Lower", preview > 0, Act::ModDelLower(i), "Make the level shown the cage and delete the levels below it");
+            *y += 46.0;
+            self.m_btn(d, [x, *y, w, 18.0], "Apply", true, Act::ModApply(i), "Turn the level shown into the mesh and remove this modifier");
+            *y += 24.0;
+            let polys = sage_patch::multires::polygons_at(&self.ed.mesh.faces, preview as u32);
+            d.text(x, *y + 6.0, &format!("Polygons: {}", short_count(polys)), 9.5, c(0xb0b0b0), 0);
+            *y += 16.0;
+        } else {
+            self.m_check(d, x, w, *y, "Use Creases", creases, Act::ModCrease(i));
+            *y += 22.0;
+        }
         d.text(x, *y + 6.0, KINDS[kind].2, 9.0, c(0x777777), 0);
         *y += 16.0;
     }
@@ -227,7 +267,7 @@ impl Blender {
     /// Set Preview of row `i` (also the cancel path of a slider drag).
     pub(crate) fn mod_set_level(&mut self, i: usize, v: u8) {
         if let Some(m) = self.mods.get_mut(i) {
-            let v = v.min(MAX_LEVEL);
+            let v = v.min(m.max_level());
             if m.preview != v {
                 m.preview = v;
                 self.multires_changed();
@@ -238,7 +278,8 @@ impl Blender {
     /// The slider's bar runs from `x` over `w`; the level is where the mouse is along it.
     pub(crate) fn mod_slide_to(&mut self, i: usize, x: f32, w: f32, px: f32) {
         let f = ((px - x) / w.max(1.0)).clamp(0.0, 1.0);
-        self.mod_set_level(i, (f * MAX_LEVEL as f32).round() as u8);
+        let max = self.mods.get(i).map_or(0, |m| m.max_level());
+        self.mod_set_level(i, (f * max as f32).round() as u8);
     }
 
     /// Dragging a row: it follows the mouse up and down the list, the others move out of the way.
@@ -257,6 +298,81 @@ impl Blender {
         }
     }
 
+    /// Divide: one more level on top of the ones made, shown at once.
+    pub(crate) fn mod_divide(&mut self, i: usize) {
+        let drawable = sage_patch::multires::drawable_sdiv(&self.ed.mesh.faces).min(255) as u8;
+        let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 0) else { return };
+        if m.levels >= drawable {
+            return self.say(format!("SDiv {drawable} is the deepest level this surface draws"));
+        }
+        m.levels += 1;
+        m.preview = m.levels;
+        let n = m.levels;
+        self.mod_sel = i;
+        self.multires_changed();
+        let polys = sage_patch::multires::polygons_at(&self.ed.mesh.faces, n as u32);
+        self.say(format!("SDiv {n}: {} polygons", short_count(polys)));
+    }
+
+    /// Del Higher: the levels above the one shown go.
+    pub(crate) fn mod_del_higher(&mut self, i: usize) {
+        if let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 0 && m.preview < m.levels) {
+            m.levels = m.preview;
+            self.multires_changed();
+            self.say("Deleted the higher levels");
+        }
+    }
+
+    /// Builds the active mesh's cage subdivided `level` times and puts it in as the mesh (one undo step), or says why not.
+    fn bake_active(&mut self, level: u8, label: &str) -> bool {
+        if self.modal.is_some() {
+            self.say(format!("{label}: finish the running tool first"));
+            return false;
+        }
+        let m = self.edit_mesh();
+        match sage_patch::multires::bake(&m.pos, &m.faces, level as u32, BAKE_MAX_FACES) {
+            Err(e) => {
+                self.say(format!("{label}: {e}"));
+                false
+            }
+            Ok((pos, faces)) => {
+                self.ed.checkpoint();
+                self.put_edit_mesh(EditMesh::new(pos, faces), &[], &BTreeSet::new());
+                self.commit_edit(label, None);
+                true
+            }
+        }
+    }
+
+    /// Del Lower: the level shown becomes the cage, the levels below it are gone; what is above stays on top of it.
+    pub(crate) fn mod_del_lower(&mut self, i: usize) {
+        let Some(m) = self.mods.get(i).filter(|m| m.kind == 0 && m.preview > 0) else { return };
+        let k = m.preview;
+        if self.bake_active(k, "Del Lower") {
+            if let Some(m) = self.mods.get_mut(i) {
+                m.levels -= k;
+                m.preview = 0;
+            }
+            self.multires_changed();
+            self.say("Del Lower: the level shown is the cage now");
+        }
+    }
+
+    /// Apply: the level shown becomes the mesh and the modifier is removed (at level 0 it is just removed).
+    pub(crate) fn mod_apply(&mut self, i: usize) {
+        let Some(m) = self.mods.get(i).filter(|m| m.kind == 0) else { return };
+        let k = m.preview;
+        if k > 0 && !self.bake_active(k, "Apply Multiresolution") {
+            return;
+        }
+        self.mods.remove(i);
+        self.mod_sel = self.mod_sel.min(self.mods.len().saturating_sub(1));
+        self.multires_changed();
+        if k > 0 {
+            self.say(format!("Applied SDiv {k}"));
+        }
+    }
+
     /// The Preview level the viewport shows: the deepest of the modifiers that are shown (levels do not stack), `None` when
     /// every Multiresolution is hidden or at 0.
     pub(crate) fn multires_level(&self) -> Option<u32> {
@@ -265,6 +381,6 @@ impl Blender {
 
     /// Whether the surface bends at creases: off only when the deepest shown modifier says so.
     pub(crate) fn multires_creases(&self) -> bool {
-        self.mods.iter().filter(|m| m.show && m.preview > 0).max_by_key(|m| m.preview).is_none_or(|m| m.creases)
+        self.mods.iter().filter(|m| m.show && m.preview > 0).max_by_key(|m| m.preview).is_none_or(|m| m.kind == 1 && m.creases)
     }
 }

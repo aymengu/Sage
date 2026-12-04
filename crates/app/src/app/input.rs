@@ -89,6 +89,10 @@ impl Blender {
             Act::ModDup(i) => self.mod_dup(i),
             Act::ModDel(i) => self.mod_del(i),
             Act::ModCrease(i) => self.mod_crease(i),
+            Act::ModDivide(i) => self.mod_divide(i),
+            Act::ModDelHigher(i) => self.mod_del_higher(i),
+            Act::ModDelLower(i) => self.mod_del_lower(i),
+            Act::ModApply(i) => self.mod_apply(i),
             Act::ModSlide(i, x, w) => {
                 self.mod_sel = i;
                 let old = self.mods.get(i).map_or(0, |m| m.preview);

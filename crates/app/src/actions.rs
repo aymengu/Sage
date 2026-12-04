@@ -39,6 +39,11 @@ pub(crate) enum Act {
     ModDel(usize),
     ModCrease(usize),
     ModSlide(usize, f32, f32),
+    /// Multiresolution buttons of row i.
+    ModDivide(usize),
+    ModDelHigher(usize),
+    ModDelLower(usize),
+    ModApply(usize),
     Sec(&'static str),
     Toggle(&'static str),
     Set(&'static str, usize),

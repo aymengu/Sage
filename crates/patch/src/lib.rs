@@ -14,6 +14,7 @@
 
 pub mod cage;
 pub mod limit;
+pub mod multires;
 pub mod renderer;
 pub mod shaders;
 pub mod stats;
