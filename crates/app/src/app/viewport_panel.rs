@@ -6,7 +6,8 @@ impl Blender {
     // ───────────────────────── viewport ─────────────────────────
     pub(crate) fn viewport(&mut self, d: &mut Dl, r: R4) {
         let [x, y, w, h] = r;
-        let hh = if self.sculpt { 46.0 } else { 26.0 };
+        // a second header row: the brush settings (sculpt) or the Select Box / Circle / Lasso settings
+        let hh = if self.sculpt || matches!(self.tool, 9..=11) { 46.0 } else { 26.0 };
         let tbw = 124.0;
         d.rect(r, 5.0, c(0x1c1c1c));
         let area = [x + tbw, y + hh, w - tbw, h - hh];
@@ -40,6 +41,7 @@ impl Blender {
             d.ring(self.mouse, self.gv("brush_size", 100.0), 1.0, ca(0xffffff, 0.65));
             d.ring(self.mouse, self.gv("brush_size", 100.0) * 0.5, 0.7, ca(0xffffff, 0.25));
         }
+        self.draw_region_overlay(d, area);
         d.clip = None;
         // text overlay
         let ox = x + tbw + 8.0;
@@ -175,7 +177,16 @@ impl Blender {
         d.rect([x + 4.0, y + hh + 4.0, tbw - 8.0, n as f32 * rowh + 8.0], 4.0, c(0x222222));
         for k in 0..n {
             let br = [x + 8.0, y + hh + 8.0 + k as f32 * rowh, tbw - 16.0, rowh - 2.0];
-            let (on, name) = if self.sculpt { (self.brush == k, BRUSHES[k]) } else { (self.tool == TOOLS[k].0, TOOLS[k].1) };
+            // The first row is the select button: it shows (and uses) the select tool picked last; hold it for the list.
+            let grp = !self.sculpt && TOOLS[k].0 == 0;
+            let sid = if is_sel_tool(self.tool) { self.tool } else { self.sel_grp };
+            let (on, name) = if self.sculpt {
+                (self.brush == k, BRUSHES[k])
+            } else if grp {
+                (is_sel_tool(self.tool), SEL_TOOLS.iter().find(|t| t.0 == sid).map_or("Select", |t| t.1))
+            } else {
+                (self.tool == TOOLS[k].0, TOOLS[k].1)
+            };
             if on {
                 d.rect(br, 3.0, c(0x3d6fe0));
             } else if self.hov(br) {
@@ -186,10 +197,17 @@ impl Blender {
             if self.sculpt {
                 brush_icon(d, k, m, col);
             } else {
-                tool_icon(d, TOOLS[k].0, m, col);
+                tool_icon(d, if grp { sid } else { TOOLS[k].0 }, m, col);
             }
             d.text(br[0] + 29.0, br[1] + br[3] / 2.0, name, 10.5, if on { c(0xffffff) } else { c(0xdddddd) }, 0);
-            d.hit(br, if self.sculpt { Act::Brush(k) } else { Act::Tool(TOOLS[k].0) });
+            if grp {
+                // Blender's mark for a button that holds more tools, and where its list opens.
+                let (cx_, cy_) = (br[0] + br[2] - 2.0, br[1] + br[3] - 2.0);
+                d.poly(&[[cx_, cy_ - 4.0], [cx_, cy_], [cx_ - 4.0, cy_]], if on { c(0xffffff) } else { c(0x9a9a9a) });
+                d.tip(br, "Select tools: hold to choose Select, Select Box, Select Circle, Select Lasso (W cycles)");
+                self.sel_row = br;
+            }
+            d.hit(br, if self.sculpt { Act::Brush(k) } else if grp { Act::SelGrp } else { Act::Tool(TOOLS[k].0) });
         }
         // header
         d.rect([x, y, w, 26.0], 5.0, c(0x1d1d1d));
@@ -256,6 +274,28 @@ impl Blender {
                 d.text(sr[0] + sr[2] - 6.0, y2 + 8.0, &format!("{:.*}", dec as usize, v), 9.5, c(0xdddddd), 2);
                 d.hit(sr, Act::Slide(key, lo, hi, dec, sr[0], sr[2]));
                 bx += 128.0;
+            }
+        } else if matches!(self.tool, 9..=11) {
+            // Select Box / Circle / Lasso settings, like Blender's tool header: how the result joins the selection, then the circle's radius.
+            let y2 = y + 26.0;
+            let mut bx = x + 8.0;
+            for (name, op, tip) in [("Set", SelOp::Set, "A new selection replaces the old one"), ("Extend", SelOp::Extend, "Add to the selection (Shift)"), ("Subtract", SelOp::Subtract, "Take out of the selection (Ctrl)")] {
+                let r = [bx, y2, name.len() as f32 * 6.2 + 16.0, 16.0];
+                d.tip(r, tip);
+                bx = self.hbtn(d, bx, y2, name, Act::SelOp(op), self.sel_op == op);
+            }
+            if self.tool == 10 {
+                bx += 10.0;
+                if bx + 150.0 < x + w - 6.0 {
+                    let sr = [bx, y2, 144.0, 16.0];
+                    let v = self.circle_radius();
+                    d.rect(sr, 3.0, c(0x2b2b2b));
+                    d.rect([sr[0], sr[1], sr[2] * ((v - CIRCLE_R.0) / (CIRCLE_R.1 - CIRCLE_R.0)).clamp(0.0, 1.0), 16.0], 3.0, c(0x3d6fe0));
+                    d.text(sr[0] + 6.0, y2 + 8.0, "Radius", 9.5, c(0xdddddd), 0);
+                    d.text(sr[0] + sr[2] - 6.0, y2 + 8.0, &format!("{v:.0}"), 9.5, c(0xdddddd), 2);
+                    d.hit(sr, Act::Slide("circle_r", CIRCLE_R.0, CIRCLE_R.1, 0, sr[0], sr[2]));
+                    d.tip(sr, "Radius of the selection circle (mouse wheel while dragging)");
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 
 use crate::prelude::*;
 use super::occlude::Occluder;
+use forge_geometry::Region;
 
 impl Blender {
     pub(crate) fn pick(&self, r: R4, p: [f32; 2]) -> Option<usize> {
@@ -142,10 +143,11 @@ impl Blender {
         }
     }
 
-    /// Release of a drag in Edit Mode: select what lies inside the rectangle spanned by `a` and `b` in
-    /// the current select mode (`Selection::box_select`). Shift adds to the selection, otherwise it is
-    /// replaced. Only vertices of faces that face the camera count (all in X-ray), like clicking.
-    pub(crate) fn box_select_edit(&mut self, r: R4, a: [f32; 2], b: [f32; 2], extend: bool, subtract: bool) {
+    /// Select what lies inside `region` (Select Box, Circle or Lasso) in the current select mode
+    /// (`Selection::region_select`). `op` says how it joins the selection: Set replaces it, Extend adds,
+    /// Subtract takes out. Only vertices that can be seen count (all in X-ray), like clicking.
+    pub(crate) fn region_select_edit(&mut self, r: R4, region: &Region, op: SelOp) {
+        let (extend, subtract) = (op == SelOp::Extend, op == SelOp::Subtract);
         let pr = self.proj(r);
         let (vis, _) = self.edit_topo(&pr);
         let project = |v: usize| -> Option<[f32; 2]> {
@@ -165,7 +167,7 @@ impl Blender {
                 let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
                 pr.ok(q).then(|| pr.s(q))
             };
-            let hit = Selection::none(mesh.pos.len()).box_select(&mesh, all, a, b, SelectMode::Face, false);
+            let hit = Selection::none(mesh.pos.len()).region_select(&mesh, all, region, SelectMode::Face, false);
             let seen: BTreeSet<usize> = self
                 .front_faces(&pr)
                 .into_iter()
@@ -180,19 +182,19 @@ impl Blender {
                 seen
             };
             let next = Selection::from_faces(&mesh, &faces);
-            self.say(&format!("Box select: {} faces", next.faces.len()));
+            self.say(&format!("Selected {} faces", next.faces.len()));
             self.ed.select = next;
             return;
         }
         if self.ed.mode == SelectMode::Edge {
-            // An edge counts when any part of it is in the rectangle, but only if it is seen (the same
+            // An edge counts when any part of it is in the region, but only if it is seen (the same
             // visible edges that clicking uses), so an edge that runs over the silhouette still works.
             let seen: BTreeSet<(usize, usize)> = self.edit_topo(&pr).1.into_iter().map(|(x, y)| (x.min(y), x.max(y))).collect();
             let all = |v: usize| -> Option<[f32; 2]> {
                 let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
                 pr.ok(q).then(|| pr.s(q))
             };
-            let hit = Selection::none(mesh.pos.len()).box_select(&mesh, all, a, b, SelectMode::Edge, false);
+            let hit = Selection::none(mesh.pos.len()).region_select(&mesh, all, region, SelectMode::Edge, false);
             let hit: BTreeSet<(usize, usize)> = hit.edges.intersection(&seen).copied().collect();
             let edges: BTreeSet<(usize, usize)> = if subtract {
                 self.ed.select.edges.difference(&hit).copied().collect()
@@ -202,14 +204,14 @@ impl Blender {
                 hit
             };
             let next = Selection::from_edges(&mesh, &edges);
-            self.say(&format!("Box select: {} edges", next.edges.len()));
+            self.say(&format!("Selected {} edges", next.edges.len()));
             self.ed.select = next;
             return;
         }
-        let next = if subtract { self.ed.select.box_subtract(&mesh, project, a, b, self.ed.mode) } else { self.ed.select.box_select(&mesh, project, a, b, self.ed.mode, extend) };
+        let next = if subtract { self.ed.select.region_subtract(&mesh, project, region, self.ed.mode) } else { self.ed.select.region_select(&mesh, project, region, self.ed.mode, extend) };
         let (v, e, f) = (next.vert_count(), next.edges.len(), next.faces.len());
         self.ed.select = next;
-        self.say(&format!("Box select: {v} vertices, {e} edges, {f} faces"));
+        self.say(&format!("Selected {v} vertices, {e} edges, {f} faces"));
     }
 
     /// The visible edge under the cursor.

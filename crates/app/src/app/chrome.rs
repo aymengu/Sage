@@ -148,6 +148,7 @@ impl Blender {
         // overlay layer
         d.li = 1;
         self.overlays(&mut d, w, h);
+        self.sel_flyout(&mut d);
         d
     }
 
@@ -176,7 +177,7 @@ impl Blender {
             if dragging.is_some_and(|(_, t)| t == Some(Some(i))) {
                 d.frame(row, 2.0, 1.2, c(0x3d6fe0));
             }
-            if self.sel == Some(i) {
+            if self.is_sel(i) {
                 d.rect(row, 2.0, c(0x4a3b2f));
             } else if self.hov(row) {
                 d.rect(row, 2.0, c(0x252525));
@@ -208,7 +209,7 @@ impl Blender {
                     d.line([ic[0] - 3.5, ic[1] - 1.0], [ic[0] + 3.5, ic[1] - 1.0], 1.0, oc);
                 }
             }
-            let col = if self.is_hidden(i) { c(0x6a6a6a) } else if self.sel == Some(i) { c(0xe8a04c) } else { c(0xd6d6d6) };
+            let col = if self.is_hidden(i) { c(0x6a6a6a) } else if self.is_sel(i) { c(0xe8a04c) } else { c(0xd6d6d6) };
             let label = match &self.rename {
                 Some((s, buf)) if *s == i => format!("{buf}|"),
                 _ => self.obj_name(i),
@@ -269,6 +270,36 @@ impl Blender {
     }
 
     // ───────────────────────── overlays (menus, dropdowns, toast, help) ─────────────────────────
+    /// The list of select tools that opens beside the toolbar's select button when it is held: a dark panel like the
+    /// menus, one row per tool with its icon, the row under the mouse in blue, the tool in use marked with a dot.
+    pub(crate) fn sel_flyout(&self, d: &mut Dl) {
+        if !self.fly {
+            return;
+        }
+        let b = self.sel_row;
+        let (fw, rh) = (138.0, 24.0);
+        let panel = [b[0] + b[2] + 6.0, b[1] - 4.0, fw, rh * SEL_TOOLS.len() as f32 + 8.0];
+        d.rect([panel[0] + 2.0, panel[1] + 3.0, panel[2], panel[3]], 5.0, ca(0x000000, 0.35));
+        d.rect(panel, 5.0, c(0x1b1b1b));
+        d.frame(panel, 5.0, 1.0, c(0x3d3d3d));
+        d.hit(panel, Act::CloseMenu);
+        for (k, (id, name)) in SEL_TOOLS.iter().enumerate() {
+            let row = [panel[0] + 4.0, panel[1] + 4.0 + k as f32 * rh, fw - 8.0, rh - 2.0];
+            let hov = self.hov(row);
+            let on = self.tool == *id;
+            if hov {
+                d.rect(row, 3.0, c(0x3d6fe0));
+            }
+            let col = if hov || on { c(0xffffff) } else { c(0xdddddd) };
+            tool_icon(d, *id, [row[0] + 14.0, row[1] + row[3] / 2.0], if hov { c(0xffffff) } else { c(0xf2c46a) });
+            d.text(row[0] + 32.0, row[1] + row[3] / 2.0, name, 10.5, col, 0);
+            if on {
+                d.circle([row[0] + row[2] - 9.0, row[1] + row[3] / 2.0], 2.2, col);
+            }
+            d.hit(row, Act::SelPick(*id));
+        }
+    }
+
     pub(crate) fn overlays(&mut self, d: &mut Dl, w: f32, h: f32) {
         if self.menu.is_some() || self.help {
             d.hit([0.0, 0.0, w, h], Act::CloseMenu);

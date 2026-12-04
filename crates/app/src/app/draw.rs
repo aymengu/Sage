@@ -98,7 +98,7 @@ impl Blender {
                 d.lines(&[[s[0] - 11., s[1], s[0] - 5., s[1]], [s[0] + 5., s[1], s[0] + 11., s[1]], [s[0], s[1] - 11., s[0], s[1] - 5.], [s[0], s[1] + 5., s[0], s[1] + 11.]], 1.2, w);
                 d.circle(s, 1.2, w);
             }
-            if self.sel == Some(self.mesh_slot) && self.visible(self.mesh_slot) {
+            if self.is_sel(self.mesh_slot) && self.visible(self.mesh_slot) {
                 if let Some(s) = pr.pt(self.obj_wpos(self.mesh_slot)) {
                     d.ring(s, 5.0, 1.2, c(0xff9a8a));
                     d.circle(s, 1.5, c(0xffffff));
@@ -134,7 +134,7 @@ impl Blender {
             return;
         }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
-        let sel = self.sel == Some(self.mesh_slot);
+        let sel = self.is_sel(self.mesh_slot);
         // Solid / material view in Object Mode is like Blender's: no wireframe, only an orange outline round the
         // selected object's silhouette (hidden where another object is in front of it).
         if v.shading != 0 && !v.xray && !self.wire_only() {
@@ -274,7 +274,7 @@ impl Blender {
         let cb = basis(y, pi);
         let pos = self.obj_pos(0);
         let k = |a: f32, b: f32, z: f32| [0, 1, 2].map(|i| pos[i] + cb.r[i] * a + cb.u[i] * b + cb.f[i] * z);
-        let sel = self.sel == Some(0);
+        let sel = self.is_sel(0);
         let col = if sel { c(0xe8a04c) } else { c(0x8a8a8a) };
         let (hw, hh, dz) = (0.75, 0.42, 1.4);
         let fc = [k(-hw, hh, dz), k(hw, hh, dz), k(hw, -hh, dz), k(-hw, -hh, dz)];
@@ -325,7 +325,7 @@ impl Blender {
         }
         let s = pr.s(q);
         let rr = (0.22 * pr.fp / if pr.ortho { pr.dist } else { q[2] }).max(4.0);
-        let col = if self.sel == Some(2) { c(0xf0b84e) } else { c(0x9a8450) };
+        let col = if self.is_sel(2) { c(0xf0b84e) } else { c(0x9a8450) };
         d.circle(s, rr * 2.8, ca(0xf4cf6a, 0.09));
         let gd = [self.obj_pos(2)[0], self.obj_pos(2)[1], 0.0];
         if let (Some(a), Some(b)) = (pr.pt(self.obj_pos(2)), pr.pt(gd)) {
@@ -342,6 +342,35 @@ impl Blender {
         }).collect();
         d.lines(&segs, 1.1, col);
     }
+}
+
+/// Select Box / Circle / Lasso: a dashed shape with the pointer in front of it, like Blender's tool icons.
+fn sel_icon(d: &mut Dl, i: usize, m: [f32; 2], col: Hsla) {
+    let p = |x: f32, y: f32| [m[0] + x, m[1] + y];
+    let dash = |d: &mut Dl, pts: &[[f32; 2]], closed: bool| {
+        let n = if closed { pts.len() } else { pts.len() - 1 };
+        for k in 0..n {
+            d.dashed(pts[k], pts[(k + 1) % pts.len()], 1.1, col, 1.6);
+        }
+    };
+    match i {
+        9 => dash(d, &[p(-7., -6.), p(3., -6.), p(3., 3.), p(-7., 3.)], true),
+        10 => {
+            let ring: Vec<[f32; 2]> = (0..12).map(|k| {
+                let a = k as f32 / 12.0 * TAU;
+                p(-2.0 + a.cos() * 5.5, -1.5 + a.sin() * 5.5)
+            }).collect();
+            for k in (0..12).step_by(2) {
+                d.line(ring[k], ring[(k + 1) % 12], 1.1, col);
+            }
+        }
+        _ => {
+            dash(d, &[p(-7., -3.), p(-4., -6.5), p(0., -6.), p(3., -3.), p(1., 1.), p(-3., 2.5)], true);
+            d.line(p(-3., 2.5), p(-5., 6.), 1.0, col);
+        }
+    }
+    // the pointer, smaller, at the lower right
+    d.poly(&[p(1., 0.), p(8., 4.), p(5., 5.), p(6.5, 8.5), p(4.5, 9.2), p(3., 6.), p(1., 8.)], col);
 }
 
 pub(crate) fn tool_icon(d: &mut Dl, i: usize, m: [f32; 2], col: Hsla) {
@@ -382,6 +411,7 @@ pub(crate) fn tool_icon(d: &mut Dl, i: usize, m: [f32; 2], col: Hsla) {
                 d.line(p(x, -3.), p(x, 0.), 1.0, col);
             }
         }
+        9..=11 => sel_icon(d, i, m, col),
         8 => {
             d.frame([m[0] - 5.0, m[1] - 3.0, 8.0, 8.0], 0.0, 1.3, col);
             d.lines(&[seg(p(2., -6.), p(2., -2.)), seg(p(0., -4.), p(4., -4.))], 1.3, col);

@@ -16,10 +16,12 @@ mod clipboard;
 mod occlude;
 mod multi;
 mod outliner;
+mod regionsel;
 mod files;
 mod test_world;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
+pub(crate) use regionsel::SelOp;
 
 pub(crate) use chrome::{menu_items, MERGE_ITEMS, MERGE_MENU};
 pub(crate) use draw::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, tool_icon};
@@ -77,6 +79,10 @@ pub(crate) enum Drag {
     Box([f32; 2], bool),
     /// Outliner row pressed: a release after a real drag reparents it onto the row under the mouse.
     Row(usize),
+    /// Select Circle held down: the bool is "takes out" (Ctrl), so every stamp along the way subtracts instead of adds.
+    Circle(bool),
+    /// Select Lasso held down: the outline so far is `Blender.lasso`.
+    Lasso,
 }
 pub(crate) struct GAx {
     pub(crate) x: f32,
@@ -95,6 +101,20 @@ pub(crate) struct Blender {
     sel: Option<usize>,
     view: View,
     tool: usize,
+    /// The select tool the toolbar button shows when another tool (Annotate...) is active: the last one used.
+    pub(crate) sel_grp: usize,
+    /// The select tool list is open; when the press on the select button started (waiting to open it);
+    /// where the button is on screen (the list opens beside it).
+    pub(crate) fly: bool,
+    pub(crate) hold: Option<Instant>,
+    pub(crate) sel_row: R4,
+    /// Select Box / Circle / Lasso: how a result joins the old selection, the lasso outline being drawn, the
+    /// last place Select Circle stamped while it is dragged.
+    pub(crate) sel_op: SelOp,
+    pub(crate) lasso: Vec<[f32; 2]>,
+    pub(crate) circ_last: [f32; 2],
+    /// Objects selected besides the active one (`sel`); see `regionsel.rs`.
+    pub(crate) sel_more: BTreeSet<usize>,
     frame: i32,
     playing: i32,
     acc: f32,
@@ -172,6 +192,14 @@ impl Blender {
             sel: Some(SLOT_CUBE),
             view: View::new(),
             tool: 0,
+            sel_grp: 0,
+            fly: false,
+            hold: None,
+            sel_row: [0.0; 4],
+            sel_op: SelOp::Set,
+            lasso: vec![],
+            circ_last: [0.0; 2],
+            sel_more: BTreeSet::new(),
             frame: 1,
             playing: 0,
             acc: 0.0,

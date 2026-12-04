@@ -39,9 +39,13 @@ impl Blender {
     }
 
     pub(crate) fn delete_sel(&mut self) {
-        if let Some(s) = self.sel {
+        // Every selected object goes (one undo step each, last slot first so the others keep their numbers).
+        let mut all = self.sel_slots();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        for s in all {
             self.delete_slot(s);
         }
+        self.sel_more.clear();
     }
 
     /// Add a new object for slot `i` (a camera or light at its default, the cube at the 3D cursor).
@@ -103,17 +107,23 @@ impl Blender {
             Cmd::Undo => self.undo_step(),
             Cmd::Redo => self.redo_step(),
             Cmd::HideSel => {
-                if let Some(s) = self.sel {
-                    self.set_visible("Hide", |i| (i == s).then_some(false));
+                let picked: BTreeSet<usize> = self.sel_slots().into_iter().collect();
+                if !picked.is_empty() {
+                    self.set_visible("Hide", |i| picked.contains(&i).then_some(false));
                     self.sel = None;
+                    self.sel_more.clear();
                 }
             }
             Cmd::HideUns => {
-                if let Some(s) = self.sel {
-                    self.set_visible("Hide Unselected", |i| (i != s).then_some(false));
+                let picked: BTreeSet<usize> = self.sel_slots().into_iter().collect();
+                if !picked.is_empty() {
+                    self.set_visible("Hide Unselected", |i| (!picked.contains(&i)).then_some(false));
                 }
             }
-            Cmd::Deselect => self.sel = None,
+            Cmd::Deselect => {
+                self.sel = None;
+                self.sel_more.clear();
+            }
             Cmd::UnhideAll => self.set_visible("Unhide All", |_| Some(true)),
             Cmd::Restore => {
                 if self.add_slots("Restore Deleted", |k| k < NAMES.len(), Some(self.cursor)).is_empty() {
@@ -226,6 +236,14 @@ impl Blender {
                 self.acc -= 1.0 / 24.0;
                 let n = self.frame + self.playing;
                 self.frame = if n > 250 { 1 } else if n < 1 { 250 } else { n };
+            }
+            window.request_animation_frame();
+        }
+        // The select button held down long enough: open its tool list.
+        if let Some(t) = self.hold {
+            if t.elapsed().as_secs_f32() >= HOLD_SECS {
+                self.hold = None;
+                self.fly = true;
             }
             window.request_animation_frame();
         }
