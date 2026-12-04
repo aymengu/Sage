@@ -355,6 +355,16 @@ impl Project {
     /// are not duplicated. The copy becomes the selection. Refused with nothing changed for a
     /// missing object.
     pub fn duplicate_object(&mut self, id: ObjectId) -> Result<ObjectId, OpError> {
+        let (mut ops, new_id) = self.duplicate_ops(id)?;
+        ops.push(Box::new(SetSelection { ids: vec![new_id] }));
+        self.execute("Duplicate", Batch::new(ops))?;
+        Ok(new_id)
+    }
+
+    /// The ops that make the copy of `id` (as [`Project::duplicate_object`] describes it, without the
+    /// selection change) and the copy's id. Nothing changes until the caller runs them: the app runs them
+    /// through its `Timeline` so the step carries the app state too.
+    pub fn duplicate_ops(&mut self, id: ObjectId) -> Result<(Vec<Box<dyn Op>>, ObjectId), OpError> {
         let source = self.doc.object(id).ok_or(OpError::MissingObject(id))?.clone();
         let animation = self.doc.animation(id).cloned();
         let mut object = source;
@@ -372,9 +382,7 @@ impl Project {
         if animation.is_some() {
             ops.push(Box::new(SetAnimation { id: new_id, animation }));
         }
-        ops.push(Box::new(SetSelection { ids: vec![new_id] }));
-        self.execute("Duplicate", Batch::new(ops))?;
-        Ok(new_id)
+        Ok((ops, new_id))
     }
 
     /// Duplicate every selected object as one undo step (Shift+D on a selection). Each copy is made

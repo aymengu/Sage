@@ -156,6 +156,34 @@ impl Blender {
         }
     }
 
+    /// Shift+D in Object Mode: copy the selected mesh object (`Project::duplicate_ops`: same transform and
+    /// parent, its own keys and its own mesh, named `Cube.001`), select the copy and start moving it. The
+    /// copy is ONE undo step; the move after it is its own, so Esc leaves the copy where the original is.
+    pub(crate) fn duplicate_object_move(&mut self) {
+        let Some(i) = self.sel.filter(|i| self.is_mesh(*i) && self.visible(*i)) else {
+            return self.say("Select a mesh object to duplicate");
+        };
+        self.modal_end(true);
+        // The copy must hold what is on screen: make an uncommitted working copy part of the document first.
+        if self.exists(self.mesh_slot) && self.ed.is_dirty(&self.proj) {
+            self.commit_edit("Edit", None);
+        }
+        let (ops, id) = match self.proj.duplicate_ops(self.objs[i]) {
+            Ok(r) => r,
+            Err(e) => return self.say(format!("Duplicate: {e}")),
+        };
+        let before = self.snapshot();
+        match self.tl.execute(&mut self.proj, "Duplicate", Box::new(Batch::new(ops)), Some(before)) {
+            Ok(()) => {
+                self.objs.push(id);
+                let k = self.objs.len() - 1;
+                self.select_slot(Some(k));
+                self.modal_begin('g');
+            }
+            Err(e) => self.say(format!("Duplicate: {e}")),
+        }
+    }
+
     /// Is slot `i` hidden (the document's `visible` flag is off)?
     pub(crate) fn is_hidden(&self, i: usize) -> bool {
         !self.proj.doc().object(self.objs[i]).is_none_or(|o| o.visible)

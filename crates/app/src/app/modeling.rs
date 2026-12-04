@@ -133,7 +133,7 @@ impl Blender {
     /// picked) and starts a move on the copy. Duplicate and move are ONE undo step; Esc takes both back.
     pub(crate) fn duplicate_sel(&mut self) {
         if !self.edit {
-            return self.say("Duplicate works in Edit Mode");
+            return self.duplicate_object_move();
         }
         let mut m = self.edit_mesh();
         match m.duplicate(&self.ed.select) {

@@ -552,7 +552,7 @@ impl Blender {
                 "g" if !rep => self.toggle_gpu_solid(),
                 "p" if !rep => self.toggle_patch_surface(),
                 "e" if !rep && self.edit => self.toggle_crease(),
-                "d" if !rep && self.edit => self.duplicate_sel(),
+                "d" if !rep => self.duplicate_sel(),
                 "v" if !rep && self.edit => self.edit_op_start('v'),
                 "l" if !rep && self.edit => self.select_loops(),
                 "c" => {
