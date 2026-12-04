@@ -256,6 +256,13 @@ fn mesh_in_region(pr: &Proj, occ: Option<&super::occlude::Occluder>, region: &Re
 }
 
 impl Blender {
+    /// A in Object Mode: every visible object is selected (the active one stays active).
+    pub(crate) fn select_all_objects(&mut self) {
+        let all: BTreeSet<usize> = (0..self.nslots()).filter(|i| self.visible(*i)).collect();
+        let active = self.sel.filter(|s| all.contains(s)).or_else(|| all.iter().next().copied());
+        self.set_objects(active, all);
+    }
+
     /// Use select tool `id` (0 Select, 9 Box, 10 Circle, 11 Lasso) and make it the one the toolbar button shows.
     pub(crate) fn pick_sel_tool(&mut self, id: usize) {
         if let Some((_, name)) = SEL_TOOLS.iter().find(|t| t.0 == id) {
