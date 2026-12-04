@@ -71,6 +71,8 @@ pub(crate) struct Modal {
     /// Esc puts this back instead of only undoing the move: the mesh, selection and select mode from
     /// before the extrusion that started it (extrude + move are one step).
     pub(crate) back: Option<Box<(EditMesh, Selection, SelectMode)>>,
+    /// Undo-step name of a mesh edit that was done before the move began ("" = Extrude).
+    pub(crate) label: &'static str,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Drag {

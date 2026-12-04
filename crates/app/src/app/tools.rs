@@ -82,6 +82,21 @@ impl Blender {
                 }
             }
         }
+        // A point that belongs to no face (a copy made by extruding / duplicating vertices) is drawn and
+        // picked like any other, unless a face hides it.
+        let mut in_face = vec![false; vis.len()];
+        for f in &self.ed.mesh.faces {
+            for k in f {
+                if let Some(b) = in_face.get_mut(*k) {
+                    *b = true;
+                }
+            }
+        }
+        for k in 0..vis.len() {
+            if !in_face[k] && see(verts[k]) {
+                vis[k] = true;
+            }
+        }
         (vis, edges)
     }
 
@@ -346,7 +361,7 @@ impl Blender {
                 return;
             }
             // No undo step yet: the mesh edit commits as one step when the move is confirmed.
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, pre: None, back: None, label: "" });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -357,7 +372,7 @@ impl Blender {
                 return;
             }
             self.begin_xf(nm);
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], pre: None, back: None, label: "" });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -466,7 +481,7 @@ impl Blender {
             }
             if !m.obj {
                 let label = if m.back.is_some() {
-                    "Extrude"
+                    if m.label.is_empty() { "Extrude" } else { m.label }
                 } else {
                     match m.mode {
                         'g' => "Move",

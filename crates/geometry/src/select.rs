@@ -484,6 +484,8 @@ impl<'a> Topo<'a> {
 pub trait Picked {
     fn faces_in(&self, m: &EditMesh) -> Vec<usize>;
     fn edges_in(&self, m: &EditMesh) -> Vec<(usize, usize)>;
+    /// The picked vertices (a vertex that belongs to no face can be picked too).
+    fn verts_in(&self, m: &EditMesh) -> Vec<usize>;
 }
 
 impl Picked for [bool] {
@@ -492,6 +494,9 @@ impl Picked for [bool] {
     }
     fn edges_in(&self, m: &EditMesh) -> Vec<(usize, usize)> {
         m.selected_edges(self)
+    }
+    fn verts_in(&self, m: &EditMesh) -> Vec<usize> {
+        (0..m.pos.len().min(self.len())).filter(|v| self[*v]).collect()
     }
 }
 
@@ -502,6 +507,9 @@ impl Picked for Vec<bool> {
     fn edges_in(&self, m: &EditMesh) -> Vec<(usize, usize)> {
         m.selected_edges(self)
     }
+    fn verts_in(&self, m: &EditMesh) -> Vec<usize> {
+        self.as_slice().verts_in(m)
+    }
 }
 
 impl Picked for Selection {
@@ -510,6 +518,9 @@ impl Picked for Selection {
     }
     fn edges_in(&self, _: &EditMesh) -> Vec<(usize, usize)> {
         self.edges.iter().copied().collect()
+    }
+    fn verts_in(&self, m: &EditMesh) -> Vec<usize> {
+        self.verts.as_slice().verts_in(m)
     }
 }
 
