@@ -157,28 +157,35 @@ impl Blender {
         }
     }
 
-    /// Shift+D in Object Mode: copy the selected mesh object (`Project::duplicate_ops`: same transform and
-    /// parent, its own keys and its own mesh, named `Cube.001`), select the copy and start moving it. The
-    /// copy is ONE undo step; the move after it is its own, so Esc leaves the copy where the original is.
+    /// Shift+D in Object Mode: copy every selected mesh object (`Project::duplicate_ops_many`: same transform and
+    /// parent, own keys and own mesh, named `Cube.001`...), select the copies (the copy of the active one stays
+    /// active) and start moving them all. The copies are ONE undo step; the move after it is its own, so Esc
+    /// leaves the copies where the originals are.
     pub(crate) fn duplicate_object_move(&mut self) {
-        let Some(i) = self.sel.filter(|i| self.is_mesh(*i) && self.visible(*i)) else {
+        let sources: Vec<usize> = self.sel_slots().into_iter().filter(|i| self.is_mesh(*i) && self.visible(*i)).collect();
+        if sources.is_empty() {
             return self.say("Select a mesh object to duplicate");
-        };
+        }
         self.modal_end(true);
-        // The copy must hold what is on screen: make an uncommitted working copy part of the document first.
+        // The copies must hold what is on screen: make an uncommitted working copy part of the document first.
         if self.exists(self.mesh_slot) && self.ed.is_dirty(&self.proj) {
             self.commit_edit("Edit", None);
         }
-        let (ops, id) = match self.proj.duplicate_ops(self.objs[i]) {
+        let ids: Vec<ObjectId> = sources.iter().map(|i| self.objs[*i]).collect();
+        let (ops, pairs) = match self.proj.duplicate_ops_many(&ids) {
             Ok(r) => r,
             Err(e) => return self.say(format!("Duplicate: {e}")),
         };
         let before = self.snapshot();
         match self.tl.execute(&mut self.proj, "Duplicate", Box::new(Batch::new(ops)), Some(before)) {
             Ok(()) => {
-                self.objs.push(id);
-                let k = self.objs.len() - 1;
-                self.select_slot(Some(k));
+                let first = self.objs.len();
+                self.objs.extend(pairs.iter().map(|(_, copy)| *copy));
+                let slots: Vec<usize> = (first..self.objs.len()).collect();
+                // The copy of the active object is the active one; with no mesh active, the first copy.
+                let active = self.sel.and_then(|a| pairs.iter().position(|(orig, _)| *orig == self.objs[a])).map_or(first, |k| first + k);
+                self.select_slot(Some(active));
+                self.sel_more = slots.into_iter().filter(|k| *k != active).collect();
                 self.modal_begin('g');
             }
             Err(e) => self.say(format!("Duplicate: {e}")),

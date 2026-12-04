@@ -219,3 +219,26 @@ fn duplicate_ops_change_nothing_until_run_and_match_duplicate_object() {
     assert_ne!(p.mesh_id_of(a).unwrap(), p.mesh_id_of(copy).unwrap());
     assert!(p.doc().selection() != [copy], "the app keeps selection as session state, so the ops leave it alone");
 }
+
+#[test]
+fn duplicate_ops_many_copies_all_keeps_pairs_and_unique_names_without_touching_the_document() {
+    let mut p = Project::new();
+    let a = p.add_mesh_object("Cube", Mesh::cube(1.0)).unwrap();
+    let b = p.add_mesh_object("Cube.001", Mesh::cube(1.0)).unwrap();
+    let count = p.doc().objects().count();
+    let (ops, pairs) = p.duplicate_ops_many(&[a, b]).unwrap();
+    assert_eq!(p.doc().objects().count(), count, "building the ops does not touch the document");
+    assert_eq!(pairs.len(), 2);
+    assert!(pairs.iter().any(|(o, _)| *o == a) && pairs.iter().any(|(o, _)| *o == b));
+    p.execute("Duplicate", forge_core::ops::Batch::new(ops)).unwrap();
+    assert_eq!(p.doc().objects().count(), count + 2);
+    let mut names: Vec<String> = p.doc().objects().map(|(_, o)| o.name.clone()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), count + 2, "every name is unique, also inside the batch");
+    for (orig, copy) in pairs {
+        assert_ne!(p.mesh_id_of(orig).unwrap(), p.mesh_id_of(copy).unwrap());
+    }
+    assert!(p.undo());
+    assert_eq!(p.doc().objects().count(), count, "all copies are one undo step");
+}
