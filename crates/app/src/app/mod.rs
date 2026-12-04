@@ -141,6 +141,8 @@ pub(crate) struct Blender {
     pub(crate) file: Option<std::path::PathBuf>,
     pub(crate) file_job: Option<(files::FileJob, Box<dyn FnMut() -> gpu_view::Pick>)>,
     pub(crate) discard_ok: bool,
+    /// File > Open Recent: the scene files last saved or opened (kept in `recent.json`, see `files::config_file`).
+    pub(crate) recent: RecentFiles,
     /// The title last given to the window (set only when it changes).
     pub(crate) title: String,
     edit: bool,
@@ -224,6 +226,7 @@ impl Blender {
             file: None,
             file_job: None,
             discard_ok: false,
+            recent: files::load_recent(),
             title: String::new(),
             edit: false,
             ed,
