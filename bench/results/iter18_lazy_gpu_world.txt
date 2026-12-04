@@ -1,0 +1,4 @@
+iter18 (#175): update_gpu_solid no longer builds the edited mesh's world points (Vec<Vec3>) on every frame; only on an exact fit, patch rebuild or cube upload.
+Avoided per steady frame (GPU solid on, edit mesh visible): cube_world = SlotXf::apply_all, measured by `cargo run --release -p forge-core --example xform_bench`:
+  1M points batched transform 6.2 ms (1 vCPU); plus the Vec<V3> -> Vec<Vec3> conversion and a 12 MB allocation, NOT measured separately.
+Not measured inside the app.
