@@ -49,6 +49,107 @@ pub fn outward_face_normals(pos: &[V3], faces: &[Vec<usize>]) -> Vec<V3> {
     out
 }
 
+/// Where the viewer is: a point (perspective) or the view direction toward the viewer (orthographic).
+#[derive(Clone, Copy, Debug)]
+pub enum Eye {
+    Point(V3),
+    Dir(V3),
+}
+
+fn face_centre(pos: &[V3], f: &[usize]) -> V3 {
+    let mut s = [0.0_f32; 3];
+    for q in f {
+        let p = pos[*q];
+        s = [s[0] + p[0], s[1] + p[1], s[2] + p[2]];
+    }
+    let k = 1.0 / f.len() as f32;
+    [s[0] * k, s[1] * k, s[2] * k]
+}
+
+fn valid_face(pos: &[V3], f: &[usize]) -> bool {
+    f.len() >= 3 && f.iter().all(|v| *v < pos.len())
+}
+
+#[inline]
+fn dot3(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn is_front(n: V3, cen: V3, eye: Eye) -> bool {
+    match eye {
+        Eye::Dir(d) => dot3(n, d) > 0.0,
+        Eye::Point(e) => dot3(n, [e[0] - cen[0], e[1] - cen[1], e[2] - cen[2]]) > 0.0,
+    }
+}
+
+/// Per face: does it face the viewer (outward normal by winding, see `outward_face_normals`)? A face with fewer
+/// than 3 corners or a corner outside `pos` is never front. This is the plain version, computed from scratch.
+pub fn front_flags(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<bool> {
+    let normals = outward_face_normals(pos, faces);
+    faces.iter().enumerate().map(|(k, f)| valid_face(pos, f) && is_front(normals[k], face_centre(pos, f), eye)).collect()
+}
+
+/// `front_flags` with the camera-independent part (each face's normal and centre) cached per thread, so an orbit
+/// frame is one pass over two flat arrays instead of a gather through every face's corner list. Identical flags
+/// (same arithmetic in the same order). The key is a fingerprint of the points and faces; a mesh is only given a
+/// cache entry the SECOND time the same one comes in, so a mesh that changes every frame (a drag) never pays the
+/// build and costs the plain version plus one fingerprint. Two meshes are kept per thread, least recently used out.
+pub fn front_flags_cached(pos: &[V3], faces: &[Vec<usize>], eye: Eye) -> Vec<bool> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    // An invalid face has a zero normal and centre, so it is never front (dot = 0).
+    struct Frame {
+        n: Vec<V3>,
+        cen: Vec<V3>,
+    }
+    struct Cache {
+        frames: Vec<(u64, Rc<Frame>)>, // most recent first
+        pending: u64,
+    }
+    thread_local! {
+        static CACHE: RefCell<Cache> = const { RefCell::new(Cache { frames: Vec::new(), pending: 0 }) };
+    }
+    if faces.len() < 20_000 {
+        return front_flags(pos, faces, eye);
+    }
+    let key = crate::fast::Fp::new().usize(pos.len()).points(pos).faces(faces).finish();
+    let hit = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let i = c.frames.iter().position(|(k, _)| *k == key)?;
+        let e = c.frames.remove(i);
+        let t = e.1.clone();
+        c.frames.insert(0, e);
+        Some(t)
+    });
+    let flags = |fr: &Frame| -> Vec<bool> { fr.n.iter().zip(&fr.cen).map(|(n, c)| is_front(*n, *c, eye)).collect() };
+    if let Some(fr) = hit {
+        return flags(&fr);
+    }
+    let second_sight = CACHE.with(|c| std::mem::replace(&mut c.borrow_mut().pending, key) == key);
+    if !second_sight {
+        return front_flags(pos, faces, eye);
+    }
+    let mut n = outward_face_normals(pos, faces);
+    let mut cen = Vec::with_capacity(faces.len());
+    for (k, f) in faces.iter().enumerate() {
+        if valid_face(pos, f) {
+            cen.push(face_centre(pos, f));
+        } else {
+            n[k] = [0.0; 3];
+            cen.push([0.0; 3]);
+        }
+    }
+    let fr = Rc::new(Frame { n, cen });
+    let out = flags(&fr);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.frames.insert(0, (key, fr));
+        c.frames.truncate(2);
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +199,50 @@ mod tests {
         assert!(outward_face_normals(&pos, &[]).is_empty());
         assert_eq!(outward_face_normals(&pos, &[vec![0, 1]])[0], [0.0; 3]);
         assert_eq!(outward_face_normals(&pos, &[vec![0, 9, 2]])[0].len(), 3);
+    }
+
+    #[test]
+    fn cached_front_flags_match_the_plain_ones() {
+        // Big enough for the cache (>= 20 000 faces): a grid of quads, some triangles, a short face, an out-of-range one.
+        let n = 160usize;
+        let id = |i: usize, j: usize| i * (n + 1) + j;
+        let mut pos: Vec<V3> = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                pos.push([i as f32 * 0.1, j as f32 * 0.1, ((i * 7 + j * 3) % 5) as f32 * 0.05]);
+            }
+        }
+        let mut faces: Vec<Vec<usize>> = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                faces.push(vec![id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)]);
+            }
+        }
+        faces[3] = vec![0, 1, 2];
+        faces[4] = vec![0, 1];
+        faces[5] = vec![0, 1, 999_999];
+        faces[6].reverse();
+        assert!(faces.len() >= 20_000);
+        let eyes = [Eye::Point([3.0, 4.0, 5.0]), Eye::Point([-3.0, 1.0, -5.0]), Eye::Dir([0.0, 0.0, 1.0]), Eye::Dir([0.3, -0.2, -1.0])];
+        for round in 0..4 {
+            for e in eyes {
+                assert_eq!(front_flags_cached(&pos, &faces, e), front_flags(&pos, &faces, e), "round {round} {e:?} (1st miss, 2nd builds, later hit)");
+            }
+        }
+        assert!(!front_flags(&pos, &faces, eyes[0])[4] && !front_flags(&pos, &faces, eyes[0])[5]);
+        // A changed point or face must not reuse the old normals.
+        pos[id(10, 10)][2] += 3.0;
+        faces[100].reverse();
+        for _ in 0..3 {
+            for e in eyes {
+                assert_eq!(front_flags_cached(&pos, &faces, e), front_flags(&pos, &faces, e), "changed mesh {e:?}");
+            }
+        }
+        // An inside-out closed mesh keeps its whole-mesh flip through the cache.
+        let (p, mut f) = l_prism();
+        for x in &mut f {
+            x.reverse();
+        }
+        assert_eq!(front_flags_cached(&p, &f, eyes[0]), front_flags(&p, &f, eyes[0]));
     }
 }
