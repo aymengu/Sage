@@ -1050,6 +1050,30 @@ impl EditMesh {
         Ok(sel_new)
     }
 
+    /// Deletes loose geometry: each loose edge listed in `edges` or leaving a vertex flagged in `verts`,
+    /// and every flagged vertex no face uses (a lone point, or the end of a deleted loose edge). Faces and
+    /// the points they use are never touched, and nothing is renumbered here: call `compact` after (it
+    /// drops the points that are now free). Returns how many loose edges and already-lone points went.
+    pub fn remove_loose(&mut self, verts: &[bool], edges: &BTreeSet<(usize, usize)>) -> usize {
+        let flagged = |v: usize| verts.get(v).copied().unwrap_or(false);
+        // Lone points are counted as they were before any edge went, so the free end of a deleted loose
+        // edge is not counted twice.
+        let mut used = vec![false; self.pos.len()];
+        for f in &self.faces {
+            for v in f {
+                used[*v] = true;
+            }
+        }
+        for (a, b) in &self.loose {
+            used[*a] = true;
+            used[*b] = true;
+        }
+        let before = self.loose.len();
+        self.loose.retain(|(a, b)| !(edges.contains(&(*a, *b)) || flagged(*a) || flagged(*b)));
+        let removed = before - self.loose.len() + (0..self.pos.len()).filter(|v| !used[*v] && flagged(*v)).count();
+        removed
+    }
+
     /// Collapses the selected vertices (two or more) into one new vertex at their average position
     /// (Blender's Merge at Center). Faces that lose corners shrink (a quad with two merged corners
     /// becomes a triangle); faces left with fewer than three corners disappear. Refused, with nothing
@@ -1521,7 +1545,7 @@ impl EditMesh {
 
     /// Drops vertices no face and no loose edge uses and renumbers; returns `keep` in the new numbering
     /// (dropped ones are left out).
-    pub(crate) fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
+    pub fn compact(&mut self, keep: &[usize]) -> Vec<usize> {
         let mut used = vec![false; self.pos.len()];
         for f in &self.faces {
             for v in f {
@@ -1666,6 +1690,40 @@ mod tests {
         let before = c.clone();
         assert!(c.extrude_edges(vec![(0, 1)]).is_err());
         assert_eq!(c, before);
+    }
+
+    #[test]
+    fn remove_loose_deletes_loose_edges_and_lone_points_but_never_faces() {
+        // Edge mode: only the listed loose edge goes; its far end is free and is dropped by compact.
+        let mut m = cube();
+        m.extrude(&flags(8, &[2])).unwrap();
+        m.extrude(&flags(9, &[5])).unwrap();
+        assert_eq!((m.pos.len(), m.loose.len()), (10, 2));
+        let mut c = m.clone();
+        let n = c.remove_loose(&flags(10, &[]), &BTreeSet::from([(2, 8)]));
+        c.compact(&[]);
+        assert_eq!((n, c.pos.len(), c.loose.len(), c.faces.len()), (1, 9, 1, 6));
+        // Vertex mode: a flagged cube corner loses its whisker but stays (faces use it); a flagged tip goes.
+        let mut c = m.clone();
+        let n = c.remove_loose(&flags(10, &[2, 9]), &BTreeSet::new());
+        c.compact(&[]);
+        assert_eq!((n, c.pos.len(), c.loose.len(), c.faces.len()), (2, 8, 0, 6));
+        // A selection with no loose geometry deletes nothing.
+        let mut c = m.clone();
+        assert_eq!(c.remove_loose(&flags(10, &[0, 1]), &BTreeSet::new()), 0);
+        assert_eq!(c, m);
+    }
+
+    #[test]
+    fn remove_loose_drops_lone_duplicated_points() {
+        let mut m = cube();
+        let (new, _) = m.duplicate(&flags(8, &[3])).unwrap();
+        assert_eq!((new.len(), m.pos.len(), m.loose.len()), (1, 9, 0));
+        let mut v = flags(9, &[]);
+        v[new[0]] = true;
+        assert_eq!(m.remove_loose(&v, &BTreeSet::new()), 1);
+        m.compact(&[]);
+        assert_eq!(m.pos.len(), 8);
     }
 
     #[test]
