@@ -101,9 +101,8 @@ impl Blender {
         (vis, edges)
     }
 
-    pub(crate) fn edit_click(&mut self, r: R4, pt: [f32; 2], shift: bool, ctrl: bool) {
-        let pr = self.proj(r);
-        let (vis, _) = self.edit_topo(&pr);
+    /// The visible vertex nearest to `pt` within the click radius.
+    fn vert_at(&self, pr: &Proj, vis: &[bool], pt: [f32; 2]) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
         for k in 0..self.ed.mesh.pos.len() {
             if !vis[k] {
@@ -119,15 +118,40 @@ impl Blender {
                 best = Some((k, dd));
             }
         }
+        best.map(|b| b.0)
+    }
+
+    /// The element under `pt` in the current select mode, as a path end.
+    fn pick_at(&self, pr: &Proj, vis: &[bool], pt: [f32; 2]) -> Option<Pick> {
+        match self.ed.mode {
+            SelectMode::Vertex => self.vert_at(pr, vis, pt).map(Pick::Vert),
+            SelectMode::Edge => self.edge_at(pr, pt).map(|(a, b)| Pick::Edge(a.min(b), a.max(b))),
+            SelectMode::Face => self.face_at(pr, pt).map(Pick::Face),
+        }
+    }
+
+    /// Is `p` still picked in the selection (so it can start a path)?
+    fn pick_is_selected(&self, p: Pick) -> bool {
+        match p {
+            Pick::Vert(v) => self.ed.select.verts.get(v).copied().unwrap_or(false),
+            Pick::Edge(a, b) => self.ed.select.edges.contains(&(a, b)),
+            Pick::Face(f) => self.ed.select.faces.contains(&f),
+        }
+    }
+
+    pub(crate) fn edit_click(&mut self, r: R4, pt: [f32; 2], shift: bool, ctrl: bool) {
+        let pr = self.proj(r);
+        let (vis, _) = self.edit_topo(&pr);
+        let best = self.vert_at(&pr, &vis, pt);
         let mesh = self.edit_mesh();
-        // Shift toggles; Ctrl takes the item out of the selection (like Blender), the rest stays picked; a plain
-        // click replaces the selection.
+        // Shift toggles; Ctrl takes the item out of the selection (the Subtract mode of the select tools), the rest
+        // stays picked; a plain click replaces the selection.
         let keep = shift || ctrl;
         let base = if keep { self.ed.select.clone() } else { Selection::none(self.ed.mesh.pos.len()) };
         match self.ed.mode {
             SelectMode::Vertex => match best {
-                Some((k, _)) if ctrl => self.ed.select = base.remove_vert(&mesh, k),
-                Some((k, _)) => self.ed.select = base.toggle_vert(&mesh, k),
+                Some(k) if ctrl => self.ed.select = base.remove_vert(&mesh, k),
+                Some(k) => self.ed.select = base.toggle_vert(&mesh, k),
                 None => self.ed.select = base,
             },
             SelectMode::Edge => match self.edge_at(&pr, pt) {
@@ -141,6 +165,64 @@ impl Blender {
                 None => self.ed.select = base,
             },
         }
+        // The element clicked last starts the next Ctrl+click path.
+        if !ctrl {
+            self.pick_last = self.pick_at(&pr, &vis, pt);
+        }
+    }
+
+    /// Ctrl+click: select the shortest path from the element picked last to the one under the mouse (vertex, edge or
+    /// face, by the select mode), added to the selection; Ctrl+Shift+click takes the path out. With no start yet
+    /// the clicked element is just picked and becomes the start. Turns cost a little (`forge_geometry::path`), so
+    /// the path runs straight along a loop instead of zig-zagging, and the same click always gives the same path.
+    pub(crate) fn edit_path_click(&mut self, r: R4, pt: [f32; 2], remove: bool) {
+        let pr = self.proj(r);
+        let (vis, _) = self.edit_topo(&pr);
+        let Some(to) = self.pick_at(&pr, &vis, pt) else { return self.say("Nothing under the mouse") };
+        let mesh = self.edit_mesh();
+        let from = self.pick_last.filter(|p| self.pick_is_selected(*p) || remove);
+        let next = match from {
+            Some(from) => match self.ed.select.path_to(&mesh, from, to, remove) {
+                Some(s) => s,
+                None => return self.say("No path between those (not connected)"),
+            },
+            None => {
+                let base = self.ed.select.clone();
+                match to {
+                    Pick::Vert(v) => base.toggle_vert(&mesh, v),
+                    Pick::Edge(a, b) => base.toggle_edge(&mesh, a, b),
+                    Pick::Face(f) => base.toggle_face(&mesh, f),
+                }
+            }
+        };
+        self.ed.select = next;
+        self.pick_last = Some(to);
+        self.say(if remove { "Path taken out" } else if from.is_some() { "Shortest path" } else { "Ctrl+click another element for the path" });
+    }
+
+    /// Alt+click: the loop through the edge under the mouse (a smart edge loop that also goes on through irregular
+    /// vertices, `Selection::edge_loops_smart`; in face mode the strip of faces across that edge). Shift adds it to
+    /// the selection, otherwise it replaces it. Vertex and edge mode stay as they are.
+    pub(crate) fn edit_loop_click(&mut self, r: R4, pt: [f32; 2], extend: bool) {
+        let pr = self.proj(r);
+        let Some((a, b)) = self.edge_at(&pr, pt) else { return self.say("No edge under the mouse") };
+        let mesh = self.edit_mesh();
+        let e = (a.min(b), a.max(b));
+        let seed = Selection::none(mesh.pos.len()).toggle_edge(&mesh, e.0, e.1);
+        let base = if extend { self.ed.select.clone() } else { Selection::none(mesh.pos.len()) };
+        let (next, n, what) = if self.ed.mode == SelectMode::Face {
+            let strip = seed.face_loops(&mesh);
+            let faces: BTreeSet<usize> = base.faces.union(&strip.faces).copied().collect();
+            (Selection::from_faces(&mesh, &faces), strip.faces.len(), "faces")
+        } else {
+            let lp = seed.edge_loops_smart(&mesh);
+            let edges: BTreeSet<(usize, usize)> = base.edges.union(&lp.edges).copied().collect();
+            let sel = Selection::from_edges(&mesh, &edges);
+            (sel, lp.edges.len(), "edges")
+        };
+        self.ed.select = next;
+        self.pick_last = Some(Pick::Edge(e.0, e.1)).filter(|_| self.ed.mode != SelectMode::Vertex && self.ed.mode != SelectMode::Face);
+        self.say(&format!("Loop: {n} {what}"));
     }
 
     /// Select what lies inside `region` (Select Box, Circle or Lasso) in the current select mode

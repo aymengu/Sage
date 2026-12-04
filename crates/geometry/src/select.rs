@@ -219,6 +219,21 @@ impl Selection {
         Self::from_edges(m, &out)
     }
 
+    /// Smart edge loop (Alt+click): like [`Selection::edge_loops`], but the loop also goes on through irregular
+    /// vertices (three, five or more faces: poles, cube corners, the odd vertex where a quad grid is
+    /// re-meshed) along the edge that splits the faces round the vertex most evenly and continues most straight
+    /// (see `smart_next`). It still stops at borders and at a turn sharper than about 100 degrees.
+    pub fn edge_loops_smart(&self, m: &EditMesh) -> Self {
+        let topo = Topo::new(m);
+        let mut out = BTreeSet::new();
+        for e in &self.edges {
+            if topo.has(*e) {
+                topo.loop_through_smart(*e, &mut out);
+            }
+        }
+        Self::from_edges(m, &out)
+    }
+
     /// Walk the edge rings of the picked edges: from an edge across each quad that holds it to the
     /// quad's opposite edge, and on from there. Returns the ring edges and the quads crossed. Stops at
     /// borders, triangles and n-gons; an edge shared by more than two faces is kept but not crossed
@@ -517,6 +532,8 @@ struct Topo<'a> {
     at: Vec<BTreeSet<(usize, usize)>>,
     /// Faces at each vertex (counted once per corner).
     faces_at: Vec<usize>,
+    /// The faces (indices) at each vertex, for walking round it.
+    vfaces: Vec<Vec<usize>>,
 }
 
 impl<'a> Topo<'a> {
@@ -524,20 +541,22 @@ impl<'a> Topo<'a> {
         let n = m.pos.len();
         let mut at = vec![BTreeSet::new(); n];
         let mut faces_at = vec![0; n];
-        for f in m.faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|v| *v < n)) {
+        let mut vfaces = vec![vec![]; n];
+        for (fi, f) in m.faces.iter().enumerate().filter(|(_, f)| f.len() >= 3 && f.iter().all(|v| *v < n)) {
             for e in face_edges(f) {
                 at[e.0].insert(e);
                 at[e.1].insert(e);
             }
             for v in f {
                 faces_at[*v] += 1;
+                vfaces[*v].push(fi);
             }
         }
         for e in m.loose.iter().filter(|(a, b)| *a < n && *b < n && a != b) {
             at[e.0].insert(*e);
             at[e.1].insert(*e);
         }
-        Self { m, at, faces_at }
+        Self { m, at, faces_at, vfaces }
     }
 
     fn has(&self, e: (usize, usize)) -> bool {
@@ -568,6 +587,104 @@ impl<'a> Topo<'a> {
         match (free.next(), free.next()) {
             (Some(x), None) => Some(*x),
             _ => None,
+        }
+    }
+
+    /// The neighbours of `v` in order round it, when its faces form ONE closed fan (an inside vertex of a
+    /// manifold mesh). `None` at a border, at a fork of faces, or when the faces do not close up.
+    fn ring(&self, v: usize) -> Option<Vec<usize>> {
+        let fs = &self.vfaces[v];
+        if fs.len() < 3 {
+            return None;
+        }
+        let mut pairs: Vec<(usize, usize)> = vec![];
+        for &fi in fs {
+            let f = &self.m.faces[fi];
+            let k = f.iter().position(|x| *x == v)?;
+            pairs.push((f[(k + f.len() - 1) % f.len()], f[(k + 1) % f.len()]));
+        }
+        let mut used = vec![false; pairs.len()];
+        used[0] = true;
+        let mut ring = vec![pairs[0].0];
+        let mut cur = pairs[0].1;
+        while cur != ring[0] {
+            if ring.len() > pairs.len() {
+                return None;
+            }
+            ring.push(cur);
+            let k = (0..pairs.len()).find(|k| !used[*k] && (pairs[*k].0 == cur || pairs[*k].1 == cur))?;
+            used[k] = true;
+            cur = if pairs[k].0 == cur { pairs[k].1 } else { pairs[k].0 };
+        }
+        (ring.len() == pairs.len() && used.iter().all(|u| *u)).then_some(ring)
+    }
+
+    /// Like [`Topo::next`], but also goes on through an irregular vertex (three, five, six... faces): of the edges
+    /// that split the faces round the vertex most evenly (the opposite one when the count is even, one of the
+    /// two middle ones when it is odd) it takes the one that continues most straight, and gives up when even
+    /// that one turns sharper than about 100 degrees. When two are equally straight (a pole, a cube corner) and
+    /// `look` is set, the one whose own walk goes on longer wins, then the lower edge.
+    fn smart_next(&self, e: (usize, usize), v: usize, look: bool) -> Option<(usize, usize)> {
+        if let Some(x) = self.next(e, v) {
+            return Some(x);
+        }
+        let ring = self.ring(v)?;
+        let n = ring.len();
+        let u = if e.0 == v { e.1 } else { e.0 };
+        let i = ring.iter().position(|w| *w == u)?;
+        let offs: Vec<usize> = if n % 2 == 0 { vec![n / 2] } else { vec![(n - 1) / 2, n.div_ceil(2)] };
+        let pv = self.m.pos[v];
+        let dir = |w: usize| {
+            let d = [self.m.pos[w][0] - pv[0], self.m.pos[w][1] - pv[1], self.m.pos[w][2] - pv[2]];
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+            [d[0] / l, d[1] / l, d[2] / l]
+        };
+        let din = dir(u);
+        let mut c: Vec<((usize, usize), f32)> = offs
+            .iter()
+            .map(|j| {
+                let w = ring[(i + j) % n];
+                let d = dir(w);
+                ((v.min(w), v.max(w)), din[0] * d[0] + din[1] * d[1] + din[2] * d[2])
+            })
+            .collect();
+        c.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        if c[0].1 > -0.2 {
+            return None;
+        }
+        if look && c.len() == 2 && (c[1].1 - c[0].1).abs() < 0.02 {
+            let go = |x: (usize, usize)| self.follow(x, if x.0 == v { x.1 } else { x.0 }, 48);
+            if go(c[1].0) > go(c[0].0) {
+                return Some(c[1].0);
+            }
+        }
+        Some(c[0].0)
+    }
+
+    /// How many more edges the smart walk (without looking ahead) goes on after arriving at `v` on `e`.
+    fn follow(&self, mut e: (usize, usize), mut v: usize, limit: usize) -> usize {
+        let mut n = 0;
+        while n < limit {
+            let Some(nx) = self.smart_next(e, v, false) else { break };
+            n += 1;
+            v = if nx.0 == v { nx.1 } else { nx.0 };
+            e = nx;
+        }
+        n
+    }
+
+    fn loop_through_smart(&self, start: (usize, usize), out: &mut BTreeSet<(usize, usize)>) {
+        out.insert(start);
+        for first in [start.1, start.0] {
+            let (mut e, mut v) = (start, first);
+            for _ in 0..=self.m.faces.len() * 4 + self.m.loose.len() {
+                let Some(nx) = self.smart_next(e, v, true) else { break };
+                if nx == start || !out.insert(nx) {
+                    break;
+                }
+                v = if nx.0 == v { nx.1 } else { nx.0 };
+                e = nx;
+            }
         }
     }
 

@@ -60,6 +60,7 @@ impl Blender {
     /// Takes an operation's result. `sel` are the vertices it wants selected; `faces` are faces that kept
     /// their place (extrude, inset), which in edge and face mode say more precisely what stays selected.
     pub(crate) fn put_edit_mesh(&mut self, m: EditMesh, sel: &[usize], faces: &BTreeSet<usize>) {
+        self.pick_last = None;
         let mut evs = vec![false; m.pos.len()];
         for v in sel {
             if let Some(e) = evs.get_mut(*v) {

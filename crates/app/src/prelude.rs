@@ -13,7 +13,7 @@ pub(crate) use forge_core::ops::{AddMesh, AddObject, Batch, RemoveObject, SetAni
 pub(crate) use forge_core::{Animation, EditSession, Object, ObjectId, ObjectKind, ObjectRole, Op, Project, Timeline, Transform};
 pub(crate) use std::sync::Arc;
 pub(crate) use forge_geometry::glam::{Mat4, Vec3};
-pub(crate) use forge_geometry::{EditMesh, MergeAt, SelectMode, Selection};
+pub(crate) use forge_geometry::{EditMesh, MergeAt, Pick, SelectMode, Selection};
 pub(crate) use std::f32::consts::{PI, TAU};
 pub(crate) use std::time::Instant;
 

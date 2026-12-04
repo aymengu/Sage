@@ -96,6 +96,10 @@ impl Blender {
     pub(crate) fn region_release(&mut self, area: R4, drag: Drag, start: [f32; 2], shift: bool, ctrl: bool) {
         let op = self.region_op(shift, ctrl);
         let moved = self.mv >= 4.0;
+        // Ctrl click in Edit Mode is the shortest path (Ctrl drag still takes items out); Ctrl Shift click takes the path out.
+        if ctrl && !moved && self.editing() && matches!(drag, Drag::Box(..) | Drag::Lasso) {
+            return self.edit_path_click(area, start, shift);
+        }
         match drag {
             Drag::Box(..) if moved => self.select_region(area, &Region::rect(start, self.mouse), op),
             Drag::Lasso => {
