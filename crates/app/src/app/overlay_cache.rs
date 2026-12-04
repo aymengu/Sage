@@ -5,6 +5,11 @@
 //! it used to run again on every mouse move, although a hover changes nothing it depends on. The result is
 //! now kept under a fingerprint of everything it depends on (view, viewport, X-ray, object transform and the
 //! whole edit mesh), so only a real change pays for it. Not saved, not shared: one entry, rebuilt on a miss.
+//!
+//! What is drawn is cached as well, not only what is computed: segments are clipped to the viewport once,
+//! shared with the display list (no per-frame copy) and their stroked paths are tessellated once
+//! (`PathCache`); points are projected once; the picked edges and the face tint are kept under a hash of
+//! the selection. A frame that changes nothing in the picture therefore only replays what is cached.
 
 use super::occlude::Occluder;
 use crate::prelude::*;
@@ -12,27 +17,77 @@ use forge_geometry::fast::{FastSet, Fp};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
+type Topo = (Vec<bool>, Vec<(usize, usize)>);
+type Segs = Rc<Vec<[f32; 4]>>;
+type Polys = Rc<Vec<Vec<[f32; 2]>>>;
+
+/// The projected points of the edit mesh: one screen position per point (`NaN` = not shown), and whether the mesh
+/// has so many visible points that only picked ones get a dot (`DENSE_POINTS`).
+pub(crate) struct Points {
+    pub(crate) dense: bool,
+    pub(crate) screen: Vec<[f32; 2]>,
+}
+
 /// What the overlay needs from the edit mesh for one view.
 pub(crate) struct EditOverlay {
     key: u64,
     /// The depth buffer of the edit mesh (`None` in X-ray, or before the viewport is known).
     pub(crate) occ: Option<Occluder>,
-    topo: OnceCell<(Vec<bool>, Vec<(usize, usize)>)>,
-    segs: OnceCell<Vec<[f32; 4]>>,
+    verts: OnceCell<Vec<V3>>,
+    topo: OnceCell<Topo>,
+    segs: OnceCell<Segs>,
+    wire: OnceCell<Segs>,
     edge_set: OnceCell<FastSet<(usize, usize)>>,
     face_dots: OnceCell<Vec<(usize, [f32; 2])>>,
+    points: OnceCell<Points>,
+    /// Tessellated paths of `segs` and `wire` (only one of them is drawn in a given mode).
+    pub(crate) seg_paths: Rc<PathCache>,
+    pub(crate) wire_paths: Rc<PathCache>,
+    /// Picked edges and face tint, each with the hash of the selection it was built for.
+    chosen: RefCell<Option<(u64, Segs, Rc<PathCache>)>>,
+    tint: RefCell<Option<(u64, Polys, Rc<PathCache>)>>,
 }
 
-/// The two cache slots on `Blender`.
+/// The cache slots on `Blender`.
 #[derive(Default)]
 pub(crate) struct OverlayCache {
     edit: RefCell<Option<Rc<EditOverlay>>>,
-    outline: RefCell<Option<(u64, Rc<Vec<[f32; 4]>>)>>,
+    outline: RefCell<Option<(u64, Segs, Rc<PathCache>)>>,
+}
+
+/// Clip segments to the viewport and drop broken or tiny ones, once, so the display list can take them as they are.
+fn clip_segments(segs: Vec<[f32; 4]>, vp: Option<R4>) -> Segs {
+    Rc::new(
+        segs.into_iter()
+            .filter_map(|g| {
+                let g = match vp {
+                    Some(r) => clip_seg(r, [g[0], g[1]], [g[2], g[3]])?,
+                    None => g,
+                };
+                (g.iter().all(|v| v.is_finite()) && (g[2] - g[0]).hypot(g[3] - g[1]) > 0.05).then_some(g)
+            })
+            .collect(),
+    )
+}
+
+/// A cheap hash of a set of numbers, to tell a changed selection from the same one.
+fn hash_pairs<'a>(n: usize, it: impl Iterator<Item = &'a (usize, usize)>) -> u64 {
+    let mut h = Fp::new();
+    h.usize(n);
+    for (a, b) in it {
+        h.usize(*a).usize(*b);
+    }
+    h.finish()
 }
 
 impl EditOverlay {
+    /// The edit mesh's points in world space (the object transform applied), once per view.
+    pub(crate) fn verts(&self, b: &Blender) -> &[V3] {
+        self.verts.get_or_init(|| b.ed.mesh.pos.iter().map(|q| b.cube_t(*q)).collect())
+    }
+
     /// The visible points (flag per point) and visible edges, as `edit_topo_with` finds them.
-    pub(crate) fn topo(&self, b: &Blender, pr: &Proj) -> &(Vec<bool>, Vec<(usize, usize)>) {
+    pub(crate) fn topo(&self, b: &Blender, pr: &Proj) -> &Topo {
         self.topo.get_or_init(|| b.edit_topo_with(pr, self.occ.as_ref()))
     }
 
@@ -41,41 +96,177 @@ impl EditOverlay {
         self.edge_set.get_or_init(|| self.topo(b, pr).1.iter().map(|(x, y)| (*x.min(y), *x.max(y))).collect())
     }
 
-    /// Screen segments of every visible edge, hidden parts cut away. On a dense mesh (`DENSE_EDGES`) the edges
-    /// too short to see are left out, and edges outside the viewport always are.
-    pub(crate) fn segs(&self, b: &Blender, pr: &Proj) -> &[[f32; 4]] {
-        self.segs.get_or_init(|| {
-            let edges = &self.topo(b, pr).1;
-            let verts: Vec<V3> = b.ed.mesh.pos.iter().map(|q| b.cube_t(*q)).collect();
-            let dense = edges.len() > DENSE_EDGES;
-            let mut out: Vec<[f32; 4]> = Vec::with_capacity(edges.len());
-            for (a, c) in edges {
-                let Some(l) = pr.line(verts[*a], verts[*c]) else { continue };
-                if let Some(r) = b.vp {
-                    // Wholly beyond one side of the viewport: nothing of it could show.
-                    if (l[0] < r[0] && l[2] < r[0]) || (l[0] > r[0] + r[2] && l[2] > r[0] + r[2]) || (l[1] < r[1] && l[3] < r[1]) || (l[1] > r[1] + r[3] && l[3] > r[1] + r[3]) {
-                        continue;
-                    }
-                }
-                if dense && (l[2] - l[0]).hypot(l[3] - l[1]) < DENSE_MIN_EDGE_PX {
+    /// Screen segments of the given edges, hidden parts cut away, clipped to the viewport. On a dense mesh
+    /// (`DENSE_EDGES`) the edges too short to see are left out, and above `MAX_DRAWN_EDGES` only the longest
+    /// on screen are kept; edges outside the viewport always are.
+    fn build_segs(&self, b: &Blender, pr: &Proj, edges: &[(usize, usize)]) -> Segs {
+        let verts = self.verts(b);
+        let dense = edges.len() > DENSE_EDGES;
+        // First pass: cheap, one projection per edge. Which edges are worth the (dearer) hidden-part cut?
+        let mut cand: Vec<(f32, u32)> = Vec::with_capacity(edges.len().min(1 << 20));
+        for (i, (a, c)) in edges.iter().enumerate() {
+            let Some(l) = pr.line(verts[*a], verts[*c]) else { continue };
+            if let Some(r) = b.vp {
+                // Wholly beyond one side of the viewport: nothing of it could show.
+                if (l[0] < r[0] && l[2] < r[0]) || (l[0] > r[0] + r[2] && l[2] > r[0] + r[2]) || (l[1] < r[1] && l[3] < r[1]) || (l[1] > r[1] + r[3] && l[3] > r[1] + r[3]) {
                     continue;
                 }
-                match &self.occ {
-                    Some(o) => o.segments_into(pr, verts[*a], verts[*c], &mut out),
-                    None => out.push(l),
+            }
+            let len = (l[2] - l[0]).hypot(l[3] - l[1]);
+            if dense && len < DENSE_MIN_EDGE_PX {
+                continue;
+            }
+            cand.push((len, i as u32));
+        }
+        if dense && cand.len() > MAX_DRAWN_EDGES {
+            cand.select_nth_unstable_by(MAX_DRAWN_EDGES, |x, y| y.0.total_cmp(&x.0));
+            cand.truncate(MAX_DRAWN_EDGES);
+            cand.sort_unstable_by_key(|c| c.1);
+        }
+        let mut out: Vec<[f32; 4]> = Vec::with_capacity(cand.len());
+        for (_, i) in cand {
+            let (a, c) = edges[i as usize];
+            match &self.occ {
+                Some(o) => o.segments_into(pr, verts[a], verts[c], &mut out),
+                None => out.extend(pr.line(verts[a], verts[c])),
+            }
+        }
+        clip_segments(out, b.vp)
+    }
+
+    /// Screen segments of every visible edge (the edit wire).
+    pub(crate) fn segs(&self, b: &Blender, pr: &Proj) -> &Segs {
+        self.segs.get_or_init(|| self.build_segs(b, pr, &self.topo(b, pr).1))
+    }
+
+    /// Screen segments of every edge of the mesh, each once, hidden parts cut away (the object's own wire in
+    /// wireframe / X-ray, Object Mode).
+    pub(crate) fn wire(&self, b: &Blender, pr: &Proj) -> &Segs {
+        self.wire.get_or_init(|| {
+            let n = b.ed.mesh.pos.len();
+            let mut seen: FastSet<(usize, usize)> = Default::default();
+            let mut edges = vec![];
+            for f in &b.ed.mesh.faces {
+                for j in 0..f.len() {
+                    let (a, c) = (f[j], f[(j + 1) % f.len()]);
+                    if a < n && c < n && seen.insert((a.min(c), a.max(c))) {
+                        edges.push((a, c));
+                    }
                 }
             }
-            out
+            for (a, c) in &b.ed.mesh.loose {
+                if *a < n && *c < n && seen.insert((*a, *c)) {
+                    edges.push((*a, *c));
+                }
+            }
+            self.build_segs(b, pr, &edges)
         })
     }
 
-    /// Face mode in X-ray: a fixed point on every face, on screen (index of the face, position).
+    /// The picked edges that are seen, cut like the wire, kept while the selection stays the same.
+    pub(crate) fn chosen(&self, b: &Blender, pr: &Proj) -> Option<(Segs, Rc<PathCache>)> {
+        let sel = &b.ed.select.edges;
+        if sel.is_empty() {
+            return None;
+        }
+        let key = hash_pairs(sel.len(), sel.iter());
+        if let Some((k, s, p)) = self.chosen.borrow().as_ref() {
+            if *k == key {
+                return Some((s.clone(), p.clone()));
+            }
+        }
+        let seen = self.edge_set(b, pr);
+        let verts = self.verts(b);
+        let mut out = vec![];
+        for (a, c) in sel.iter().filter(|e| seen.contains(*e)) {
+            match &self.occ {
+                Some(o) => o.segments_into(pr, verts[*a], verts[*c], &mut out),
+                None => out.extend(pr.line(verts[*a], verts[*c])),
+            }
+        }
+        let (segs, paths) = (clip_segments(out, b.vp), Rc::new(PathCache::default()));
+        *self.chosen.borrow_mut() = Some((key, segs.clone(), paths.clone()));
+        Some((segs, paths))
+    }
+
+    /// Face mode: the tint polygons of the picked faces that are mostly seen (a concave face as triangles, so the
+    /// tint cannot spill into a notch), clipped to the viewport, kept while the selection stays the same.
+    pub(crate) fn tint(&self, b: &Blender, pr: &Proj) -> Option<(Polys, Rc<PathCache>)> {
+        let sel = &b.ed.select.faces;
+        if sel.is_empty() {
+            return None;
+        }
+        let mut h = Fp::new();
+        h.usize(sel.len());
+        for i in sel {
+            h.usize(*i);
+        }
+        let key = h.finish();
+        if let Some((k, s, p)) = self.tint.borrow().as_ref() {
+            if *k == key {
+                return Some((s.clone(), p.clone()));
+            }
+        }
+        let verts = self.verts(b);
+        let mut out: Vec<Vec<[f32; 2]>> = vec![];
+        let mut push = |poly: Vec<[f32; 2]>| {
+            let v = match b.vp {
+                Some(r) => clip_poly(r, &poly),
+                None => poly,
+            };
+            if v.len() < 3 || v.iter().any(|q| !q[0].is_finite() || !q[1].is_finite()) {
+                return;
+            }
+            let mut a = 0.0_f32;
+            for i in 0..v.len() {
+                let (p0, p1) = (v[i], v[(i + 1) % v.len()]);
+                a += p0[0] * p1[1] - p1[0] * p0[1];
+            }
+            if a.abs() * 0.5 >= 0.4 {
+                out.push(v);
+            }
+        };
+        for i in sel {
+            let Some(f) = b.ed.mesh.faces.get(*i) else { continue };
+            let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
+            if self.occ.as_ref().is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
+                continue;
+            }
+            if let Some(poly) = pr.poly(&p) {
+                if forge_geometry::polygon2d::is_convex(&poly) {
+                    push(poly);
+                } else {
+                    for t in forge_geometry::polygon2d::triangulate(&poly) {
+                        push(vec![poly[t[0]], poly[t[1]], poly[t[2]]]);
+                    }
+                }
+            }
+        }
+        let (polys, paths) = (Rc::new(out), Rc::new(PathCache::default()));
+        *self.tint.borrow_mut() = Some((key, polys.clone(), paths.clone()));
+        Some((polys, paths))
+    }
+
+    /// The seen points projected once, and whether only picked ones are shown.
+    pub(crate) fn points(&self, b: &Blender, pr: &Proj) -> &Points {
+        self.points.get_or_init(|| {
+            let (vis, _) = self.topo(b, pr);
+            let verts = self.verts(b);
+            let dense = vis.iter().filter(|v| **v).count() > DENSE_POINTS;
+            let screen = (0..verts.len()).map(|k| if vis[k] { pr.pt(verts[k]).unwrap_or([f32::NAN; 2]) } else { [f32::NAN; 2] }).collect();
+            Points { dense, screen }
+        })
+    }
+
+    /// Face mode in X-ray: a fixed point on every face, on screen (index of the face, position, ascending index).
     pub(crate) fn face_dots(&self, b: &Blender, pr: &Proj) -> &[(usize, [f32; 2])] {
         self.face_dots.get_or_init(|| {
-            let verts: Vec<V3> = b.ed.mesh.pos.iter().map(|q| b.cube_t(*q)).collect();
+            let verts = self.verts(b);
             let mut out = Vec::with_capacity(b.ed.mesh.faces.len());
+            let mut p: Vec<V3> = Vec::with_capacity(8);
             for (i, f) in b.ed.mesh.faces.iter().enumerate() {
-                let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
+                p.clear();
+                p.extend(f.iter().map(|k| verts[*k]));
                 // The dot is a fixed point ON the face (worked out in the face's own plane, not from its
                 // outline on screen), so it stays put on the face while the view orbits.
                 let on_face = forge_geometry::polygon2d::interior_point_3d(&p).unwrap_or_else(|| mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32));
@@ -135,30 +326,45 @@ impl Blender {
                 return ov.clone();
             }
         }
-        let ov = Rc::new(EditOverlay { key, occ: self.occluder_of(pr, &self.ed.mesh), topo: OnceCell::new(), segs: OnceCell::new(), edge_set: OnceCell::new(), face_dots: OnceCell::new() });
+        let ov = Rc::new(EditOverlay {
+            key,
+            occ: self.occluder_of(pr, &self.ed.mesh),
+            verts: OnceCell::new(),
+            topo: OnceCell::new(),
+            segs: OnceCell::new(),
+            wire: OnceCell::new(),
+            edge_set: OnceCell::new(),
+            face_dots: OnceCell::new(),
+            points: OnceCell::new(),
+            seg_paths: Rc::new(PathCache::default()),
+            wire_paths: Rc::new(PathCache::default()),
+            chosen: RefCell::new(None),
+            tint: RefCell::new(None),
+        });
         *self.ovc.edit.borrow_mut() = Some(ov.clone());
         ov
     }
 
-    /// The orange outline of the selected object in solid view (see `silhouette_segments`). Cached while the
-    /// scene is just this one mesh (with other meshes, their state would have to be in the key).
-    pub(crate) fn outline_segments(&self, pr: &Proj) -> Rc<Vec<[f32; 4]>> {
+    /// The orange outline of the selected object in solid view (see `silhouette_segments`), clipped to the viewport,
+    /// with its path cache. Cached while the scene is just this one mesh (with other meshes, their state would have
+    /// to be in the key).
+    pub(crate) fn outline_segments(&self, pr: &Proj) -> (Segs, Rc<PathCache>) {
         let build = || {
             let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
             let occ = self.occluder_scene(pr);
-            Rc::new(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_ref()))
+            clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_ref()), self.vp)
         };
         if !self.others().is_empty() {
-            return build();
+            return (build(), Rc::new(PathCache::default()));
         }
         let key = self.overlay_key(pr);
-        if let Some((k, segs)) = self.ovc.outline.borrow().as_ref() {
+        if let Some((k, segs, paths)) = self.ovc.outline.borrow().as_ref() {
             if *k == key {
-                return segs.clone();
+                return (segs.clone(), paths.clone());
             }
         }
-        let segs = build();
-        *self.ovc.outline.borrow_mut() = Some((key, segs.clone()));
-        segs
+        let (segs, paths) = (build(), Rc::new(PathCache::default()));
+        *self.ovc.outline.borrow_mut() = Some((key, segs.clone(), paths.clone()));
+        (segs, paths)
     }
 }

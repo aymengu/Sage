@@ -54,14 +54,8 @@ impl Occluder {
         self.buf.visible(s[0], s[1], n, Self::bias(n))
     }
 
-    /// The parts of the edge `a`-`b` that are not hidden, as screen segments `[x0, y0, x1, y1]`.
-    pub(crate) fn segments(&self, pr: &Proj, a: V3, b: V3) -> Vec<[f32; 4]> {
-        let mut out = vec![];
-        self.segments_into(pr, a, b, &mut out);
-        out
-    }
-
-    /// [`Self::segments`], appended to `out` (no allocation for an edge up to 128 samples long).
+    /// The parts of the edge `a`-`b` that are not hidden, as screen segments `[x0, y0, x1, y1]`, appended to `out`
+    /// (no allocation for an edge up to 128 samples long).
     pub(crate) fn segments_into(&self, pr: &Proj, a: V3, b: V3, out: &mut Vec<[f32; 4]>) {
         let (mut qa, mut qb) = (pr.q(a), pr.q(b));
         if !pr.ortho {

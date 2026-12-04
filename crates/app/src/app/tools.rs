@@ -44,8 +44,10 @@ impl Blender {
     }
 
     // ── edit mode ──
-    pub(crate) fn edit_topo(&self, pr: &Proj) -> (Vec<bool>, Vec<(usize, usize)>) {
-        self.edit_overlay(pr).topo(self, pr).clone()
+    /// The cached overlay of the edit mesh in this view; ask it for `topo` (visible points, visible edges). Handing
+    /// out the shared entry instead of a copy keeps a click on a 100k face mesh from cloning every edge.
+    pub(crate) fn edit_topo(&self, pr: &Proj) -> std::rc::Rc<super::overlay_cache::EditOverlay> {
+        self.edit_overlay(pr)
     }
 
     /// The vertices and edges of the faces that face the camera. With an occluder (solid view) anything
@@ -140,7 +142,8 @@ impl Blender {
 
     pub(crate) fn edit_click(&mut self, r: R4, pt: [f32; 2], shift: bool, ctrl: bool) {
         let pr = self.proj(r);
-        let (vis, _) = self.edit_topo(&pr);
+        let topo = self.edit_topo(&pr);
+        let vis = &topo.topo(self, &pr).0;
         let best = self.vert_at(&pr, &vis, pt);
         let mesh = self.edit_mesh();
         // Shift toggles; Ctrl takes the item out of the selection (the Subtract mode of the select tools), the rest
@@ -176,7 +179,8 @@ impl Blender {
     /// the path runs straight along a loop instead of zig-zagging, and the same click always gives the same path.
     pub(crate) fn edit_path_click(&mut self, r: R4, pt: [f32; 2], remove: bool) {
         let pr = self.proj(r);
-        let (vis, _) = self.edit_topo(&pr);
+        let topo = self.edit_topo(&pr);
+        let vis = &topo.topo(self, &pr).0;
         let Some(to) = self.pick_at(&pr, &vis, pt) else { return self.say("Nothing under the mouse") };
         let mesh = self.edit_mesh();
         let from = self.pick_last.filter(|p| self.pick_is_selected(*p) || remove);
@@ -230,7 +234,8 @@ impl Blender {
     pub(crate) fn region_select_edit(&mut self, r: R4, region: &Region, op: SelOp) {
         let (extend, subtract) = (op == SelOp::Extend, op == SelOp::Subtract);
         let pr = self.proj(r);
-        let (vis, _) = self.edit_topo(&pr);
+        let topo = self.edit_topo(&pr);
+        let vis = &topo.topo(self, &pr).0;
         let project = |v: usize| -> Option<[f32; 2]> {
             if !vis.get(v).copied().unwrap_or(false) {
                 return None;
@@ -273,7 +278,8 @@ impl Blender {
         if self.ed.mode == SelectMode::Edge {
             // An edge counts when any part of it is in the region, but only if it is seen (the same
             // visible edges that clicking uses), so an edge that runs over the silhouette still works.
-            let seen: BTreeSet<(usize, usize)> = self.edit_topo(&pr).1.into_iter().map(|(x, y)| (x.min(y), x.max(y))).collect();
+            let topo = self.edit_topo(&pr);
+            let seen: BTreeSet<(usize, usize)> = topo.topo(self, &pr).1.iter().map(|(x, y)| (*x.min(y), *x.max(y))).collect();
             let all = |v: usize| -> Option<[f32; 2]> {
                 let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
                 pr.ok(q).then(|| pr.s(q))
@@ -302,9 +308,9 @@ impl Blender {
 
     /// The visible edge under the cursor.
     fn edge_at(&self, pr: &Proj, pt: [f32; 2]) -> Option<(usize, usize)> {
-        let (_, edges) = self.edit_topo(pr);
+        let topo = self.edit_topo(pr);
         let mut best: Option<((usize, usize), f32)> = None;
-        for (a, b) in edges {
+        for (a, b) in topo.topo(self, pr).1.iter().copied() {
             let Some(l) = pr.line(self.cube_t(self.ed.mesh.pos[a]), self.cube_t(self.ed.mesh.pos[b])) else { continue };
             let (d, e) = ([pt[0] - l[0], pt[1] - l[1]], [l[2] - l[0], l[3] - l[1]]);
             let t = ((d[0] * e[0] + d[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-6)).clamp(0.0, 1.0);

@@ -132,38 +132,15 @@ impl Blender {
         // until the view or the mesh changes (`overlay_cache.rs`).
         if v.shading != 0 && !v.xray && !self.wire_only() {
             if sel {
-                d.lines(&self.outline_segments(pr), 2.0, c(0xffa028));
+                let (segs, paths) = self.outline_segments(pr);
+                d.lines_cached(&segs, 2.0, c(0xffa028), &paths);
             }
             return;
         }
-        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let orange = c(0xf5792a);
-        // The shaded faces come from the GPU image drawn in `draw_scene`; only edges are drawn here.
+        // The shaded faces come from the GPU image drawn in `draw_scene`; only edges are drawn here. Every edge
+        // once, hidden parts cut away, clipped, and its path tessellated once (`overlay_cache.rs`).
         let ov = self.edit_overlay(pr);
-        let occ = &ov.occ;
-        // Every edge once (their drawing order does not matter: one batch, one colour).
-        let mut seen: forge_geometry::fast::FastSet<(usize, usize)> = Default::default();
-        let mut edges = vec![];
-        for f in &self.ed.mesh.faces {
-            for j in 0..f.len() {
-                let (a, b) = (f[j], f[(j + 1) % f.len()]);
-                if seen.insert((a.min(b), a.max(b))) {
-                    match occ {
-                        // Solid view: only the parts of the edge that are not behind a face.
-                        Some(o) => edges.extend(o.segments(pr, verts[a], verts[b])),
-                        None => edges.extend(pr.line(verts[a], verts[b])),
-                    }
-                }
-            }
-        }
-        for (a, b) in &self.ed.mesh.loose {
-            if *a < verts.len() && *b < verts.len() && seen.insert((*a, *b)) {
-                match occ {
-                    Some(o) => edges.extend(o.segments(pr, verts[*a], verts[*b])),
-                    None => edges.extend(pr.line(verts[*a], verts[*b])),
-                }
-            }
-        }
         let (w, col) = if self.wire_only() {
             (if sel { 1.4 } else { 1.0 }, if sel { orange } else { c(0xc8c8c8) })
         } else if v.xray {
@@ -171,7 +148,7 @@ impl Blender {
         } else {
             (if sel { 1.6 } else { 0.8 }, if sel && v.overlays { orange } else { c(0x0a0a0a) })
         };
-        d.lines(&edges, w, col);
+        d.lines_cached(ov.wire(self, pr), w, col, &ov.wire_paths);
     }
 
     pub(crate) fn draw_edit(&self, d: &mut Dl, pr: &Proj) {
@@ -179,53 +156,36 @@ impl Blender {
         if !self.editing() || !self.view.overlays {
             return;
         }
-        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
-        // The depth buffer, the visible edges / points and the cut edge segments are kept between frames
-        // (`overlay_cache.rs`): a mouse move that changes nothing in the picture no longer rebuilds them.
+        // Everything below is cached between frames (`overlay_cache.rs`): the depth buffer, the visible edges and
+        // points, their screen positions, the stroked paths, the picked edges and the face tint. A frame in which
+        // nothing in the picture changed only replays them (a hover, a status update).
         let ov = self.edit_overlay(pr);
-        let occ = &ov.occ;
-        let (vis, _) = ov.topo(self, pr);
-        let segs_of = |a: usize, b: usize| -> Vec<[f32; 4]> {
-            match occ {
-                // Solid view: only the parts of an edge that are not behind a face.
-                Some(o) => o.segments(pr, verts[a], verts[b]),
-                None => pr.line(verts[a], verts[b]).into_iter().collect(),
-            }
-        };
         // Face mode: selected faces are tinted. Like Blender, the dot in every face's middle only shows in
         // X-ray; otherwise the tint shows which face is picked.
         if self.ed.mode == SelectMode::Face {
-            // Only the picked faces are tinted, so only they are looked at (not every face of the mesh).
-            for i in &self.ed.select.faces {
-                let Some(f) = self.ed.mesh.faces.get(*i) else { continue };
-                let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
-                if occ.as_ref().is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
-                    continue;
-                }
-                if let Some(poly) = pr.poly(&p) {
-                    // A concave face (L shape after an inset / dissolve) is split into triangles so
-                    // the tint cannot spill over the neighbour that sits in its notch.
-                    if forge_geometry::polygon2d::is_convex(&poly) {
-                        d.poly(&poly, ca(0xffa028, 0.28));
-                    } else {
-                        for t in forge_geometry::polygon2d::triangulate(&poly) {
-                            d.poly(&[poly[t[0]], poly[t[1]], poly[t[2]]], ca(0xffa028, 0.28));
-                        }
-                    }
-                }
+            if let Some((polys, paths)) = ov.tint(self, pr) {
+                d.tint_cached(&polys, ca(0xffa028, 0.28), &paths);
             }
         }
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
-        d.lines(ov.segs(self, pr), 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) });
-        if !self.ed.select.edges.is_empty() {
-            let seen = ov.edge_set(self, pr);
-            let chosen: Vec<[f32; 4]> = self.ed.select.edges.iter().filter(|e| seen.contains(*e)).flat_map(|(a, b)| segs_of(*a, *b)).collect();
-            d.lines(&chosen, 2.0, c(0xffa028));
+        d.lines_cached(ov.segs(self, pr), 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) }, &ov.seg_paths);
+        if let Some((chosen, paths)) = ov.chosen(self, pr) {
+            d.lines_cached(&chosen, 2.0, c(0xffa028), &paths);
         }
         if self.ed.mode == SelectMode::Face && self.view.xray {
+            let dots = ov.face_dots(self, pr);
             let (mut on, mut off) = (vec![], vec![]);
-            for (i, s) in ov.face_dots(self, pr) {
-                if self.ed.select.faces.contains(i) { on.push(*s) } else { off.push(*s) }
+            if dots.len() > DENSE_POINTS {
+                // As many dots as points on a dense mesh: only the picked faces get one.
+                for i in &self.ed.select.faces {
+                    if let Ok(k) = dots.binary_search_by_key(i, |q| q.0) {
+                        on.push(dots[k].1);
+                    }
+                }
+            } else {
+                for (i, s) in dots {
+                    if self.ed.select.faces.contains(i) { on.push(*s) } else { off.push(*s) }
+                }
             }
             d.dots(&off, 2.2, c(0x101010));
             d.dots(&on, 2.2, c(0xffa028));
@@ -233,21 +193,19 @@ impl Blender {
         if self.ed.mode != SelectMode::Vertex {
             return;
         }
-        // Points are one rounded quad each (`Dl::dots`). A mesh with more than `DENSE_POINTS` visible points
-        // shows only the picked ones: the rest is a smear and used to cost a path per point per frame.
-        let dense = vis.iter().filter(|v| **v).count() > DENSE_POINTS;
+        // Points are one rounded quad each (`Dl::dots`), projected once per view. A mesh with more than
+        // `DENSE_POINTS` visible points shows only the picked ones: the rest is a smear.
+        let pts = ov.points(self, pr);
         let (mut plain, mut picked) = (vec![], vec![]);
-        for k in 0..self.ed.mesh.pos.len() {
-            if !vis[k] {
+        for (k, s) in pts.screen.iter().enumerate() {
+            if s[0].is_nan() {
                 continue;
             }
-            let on = self.ed.select.verts[k];
-            if dense && !on {
+            let on = self.ed.select.verts.get(k).copied().unwrap_or(false);
+            if pts.dense && !on {
                 continue;
             }
-            if let Some(s) = pr.pt(verts[k]) {
-                if on { picked.push(s) } else { plain.push(s) }
-            }
+            if on { picked.push(*s) } else { plain.push(*s) }
         }
         d.dots(&plain, 3.0, c(0xbbbbbb));
         d.dots(&plain, 2.3, c(0x101010));
