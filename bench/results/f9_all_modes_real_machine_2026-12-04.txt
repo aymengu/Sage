@@ -1,0 +1,32 @@
+F9 Live Benchmark, real machine (user screenshots, 2026-12-04), build WITH the threaded RGBA->BGRA swap (f028e1b), WITHOUT the CPU ms column.
+GPU / CPU model and window size not stated. ms = whole frame, gpu = render + read-back + swap.
+
+Object   polys  fps   ms     1%low  gpu_ms
+         10k    31.8  31.4   28.8   4.8
+         100k   30.0  33.3   27.8   4.4
+         501k   14.7  68.2   11.9   7.0
+         999k   9.7   102.8  7.4    11.0
+         2.0M   6.6   151.6  6.0    15.7
+Edit     10k    30.0  33.3   28.0   4.3
+         100k   20.0  50.0   19.7   5.4
+         501k   12.0  83.4   9.9    7.0
+         999k   8.2   122.0  6.0    12.0
+         2.0M   5.0   199.0  4.3    16.2
+Sculpt   10k    30.2  33.2   28.5   4.6
+         100k   20.0  50.0   19.4   9.8
+         501k   8.3   120.0  7.4    27.0
+         999k   5.1   194.8  4.6    43.8
+         2.0M   2.8   362.8  2.6    86.6
+
+Before (first run, same machine, swap on one thread; f9_object_real_machine_2026-12-04.txt) -> after the threaded swap, Object:
+         999k   117.9 -> 102.8 ms (8.5 -> 9.7 fps), gpu 17.0 -> 11.0
+         2.0M   188.2 -> 151.6 ms (5.3 -> 6.6 fps), gpu 23.5 -> 15.7
+         (single run each, small sizes unchanged within noise)
+
+Reading:
+- 10k frames of 31-33 ms in every mode and 100k Object at 33 ms: 60 Hz vsync quantisation (gpui on Windows waits for DwmFlush,
+  `gpui-0.2.2/src/platform/windows/vsync.rs`). The fixed per-frame work is > 16.7 ms, so every frame costs 2 vblanks. Real fixed
+  cost can only be read from the CPU ms column (needs the next build).
+- GPU ms is 4-16 ms in Object / Edit up to 2M, so the GPU draw is not the limit there.
+- Sculpt GPU ms 27 / 43.8 / 86.6 at 500k / 1M / 2M = vertex re-upload per stamp (`Renderer::update_points`, whole buffer),
+  but the other ~150 ms at 1M (sculpt frame 194.8 - gpu 43.8) is CPU overlay + occluder rebuild after each stamp.
