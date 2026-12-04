@@ -2,6 +2,18 @@
 
 use crate::prelude::*;
 
+/// Menu id of the Merge popup (M). The menu bar and header menus use the ids 0-14.
+pub(crate) const MERGE_MENU: usize = 20;
+/// The Merge popup's items (Blender's): name, the letter that runs it, the command. By Distance comes last, after a line.
+pub(crate) const MERGE_ITEMS: [(&str, char, Cmd); 6] = [
+    ("At Center", 'c', Cmd::MergeCenter),
+    ("At Cursor", 'u', Cmd::MergeCursor),
+    ("Collapse", 'o', Cmd::MergeCollapse),
+    ("At First", 'f', Cmd::MergeFirst),
+    ("At Last", 'l', Cmd::MergeLast),
+    ("By Distance", 'b', Cmd::MergeDist),
+];
+
 impl Blender {
     pub(crate) fn hbtn(&self, d: &mut Dl, x: f32, y: f32, s: &str, a: Act, on: bool) -> f32 {
         let w = s.len() as f32 * 6.2 + 16.0;
@@ -189,12 +201,58 @@ impl Blender {
         }
     }
 
+    /// The Merge popup (M in Edit Mode): the dropdown look of the menu bar (dark panel, thin frame, blue hover, grey
+    /// letters on the right), a grey title, and a line above By Distance. With the mouse on no row, At Center
+    /// is the lit one (Enter runs it).
+    fn merge_popup(&self, d: &mut Dl, w: f32, h: f32, mx: f32, my: f32) {
+        const ROW: f32 = 20.0;
+        const TITLE: f32 = 22.0;
+        const GAP: f32 = 7.0;
+        const PAD: f32 = 4.0;
+        let (pw, ph) = (156.0, PAD * 2.0 + TITLE + GAP + ROW * MERGE_ITEMS.len() as f32 + GAP);
+        let r = [mx.min(w - pw - 4.0).max(4.0), my.min(h - ph - 4.0).max(4.0), pw, ph];
+        d.rect(r, 5.0, c(0x1b1b1b));
+        d.frame(r, 5.0, 1.0, c(0x3d3d3d));
+        d.text(r[0] + 14.0, r[1] + PAD + TITLE / 2.0, "Merge", 10.0, c(0x9a9a9a), 0);
+        let line = |d: &mut Dl, y: f32| d.line([r[0] + 8.0, y], [r[0] + pw - 8.0, y], 1.0, c(0x333333));
+        line(d, r[1] + PAD + TITLE + GAP / 2.0);
+        let mut y = r[1] + PAD + TITLE + GAP;
+        let rows: Vec<R4> = MERGE_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i == MERGE_ITEMS.len() - 1 {
+                    line(d, y + GAP / 2.0);
+                    y += GAP;
+                }
+                let ir = [r[0] + PAD, y, pw - PAD * 2.0, ROW];
+                y += ROW;
+                ir
+            })
+            .collect();
+        let any = rows.iter().any(|ir| self.hov(*ir));
+        for (i, ((name, key, cmd), ir)) in MERGE_ITEMS.iter().zip(rows).enumerate() {
+            let lit = self.hov(ir) || (!any && i == 0);
+            if self.hov(ir) {
+                d.rect(ir, 3.0, c(0x3d6fe0));
+            } else if lit {
+                d.rect(ir, 3.0, c(0x2f2f2f));
+            }
+            let hv = self.hov(ir);
+            d.text(ir[0] + 10.0, ir[1] + ROW / 2.0, name, 10.5, if hv { c(0xffffff) } else { c(0xe4e4e4) }, 0);
+            d.text(ir[0] + ir[2] - 8.0, ir[1] + ROW / 2.0, &key.to_ascii_uppercase().to_string(), 9.0, if hv { c(0xd6e0ff) } else { c(0x8c8c8c) }, 2);
+            d.hit(ir, Act::Cmd(*cmd));
+        }
+    }
+
     // ───────────────────────── overlays (menus, dropdowns, toast, help) ─────────────────────────
     pub(crate) fn overlays(&mut self, d: &mut Dl, w: f32, h: f32) {
         if self.menu.is_some() || self.help {
             d.hit([0.0, 0.0, w, h], Act::CloseMenu);
         }
-        if let Some((id, mx, my)) = self.menu {
+        if let Some((MERGE_MENU, mx, my)) = self.menu {
+            self.merge_popup(d, w, h, mx, my);
+        } else if let Some((id, mx, my)) = self.menu {
             let items = menu_items(id);
             let r = [mx.min(w - 200.0), my, 196.0, items.len() as f32 * 20.0 + 8.0];
             d.rect(r, 5.0, c(0x1b1b1b));
@@ -216,7 +274,7 @@ impl Blender {
                 ("O", "Proportional editing (edit)"), ("X / Del", "Delete"), ("H · Alt H · Shift H", "Hide · unhide · hide unselected"),
                 ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera (1 3: not in edit)"), (". · Home", "Frame selected · reset view"),
                 ("Shift Z · Alt Z", "Wireframe · X-Ray"), ("Space · Shift Space", "Play · play reverse"), ("[ ]  ·  Up / Down", "Step 1 · jump 10 frames"),
-                ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"), ("E · I · Ctrl B · Ctrl R", "Extrude · inset · bevel · loop cut (edit)"), ("Shift D", "Duplicate selection and move it (edit)"), ("F", "Fill a face from 3+ picked points or a loop of edges, or join two points (edit)"), ("Ctrl click · Ctrl drag", "Take items out of the selection (edit)"), ("Shift L · Ctrl L", "Select edge loop · select linked (edit)"), ("Ctrl C · Ctrl V · Ctrl Shift V", "Copy · paste a detail · clipboard (edit)"), ("Ctrl Shift C · Ctrl Shift R", "Select copies of a piece · replace them (edit)"),
+                ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"), ("E · I · Ctrl B · Ctrl R", "Extrude · inset · bevel · loop cut (edit)"), ("Shift D", "Duplicate selection and move it (edit)"), ("M · Shift M", "Merge menu (center, cursor, collapse, first, last) · merge by distance (edit)"), ("F", "Fill a face from 3+ picked points or a loop of edges, or join two points (edit)"), ("Ctrl click · Ctrl drag", "Take items out of the selection (edit)"), ("Shift L · Ctrl L", "Select edge loop · select linked (edit)"), ("Ctrl C · Ctrl V · Ctrl Shift V", "Copy · paste a detail · clipboard (edit)"), ("Ctrl Shift C · Ctrl Shift R", "Select copies of a piece · replace them (edit)"),
                 ("Ctrl S / O / N", "Save / open / new"), ("F12", "Render image"), ("Ctrl Alt + / - / 0", "UI larger / smaller / default"), ("Ctrl PgUp / PgDn", "Switch workspace"), ("F1 · ?", "This window"),
                 ("MMB / Alt+LMB", "Orbit (Shift pan, Ctrl zoom)"), ("Wheel", "Zoom (Ctrl/Shift pan, Alt scrub)"),
             ];
@@ -254,7 +312,7 @@ impl Blender {
 pub(crate) fn menu_items(id: usize) -> Vec<(&'static str, &'static str, Cmd)> {
     match id {
         0 => vec![("New / Reset Scene", "Ctrl N", Cmd::New), ("Save", "Ctrl S", Cmd::Save), ("Open Saved", "Ctrl O", Cmd::Open), ("Import OBJ / JSON...", "", Cmd::ImportObj), ("Edit Imported Model", "", Cmd::EditImported), ("Clear Imported", "", Cmd::ClearImport), ("Quit", "", Cmd::Quit)],
-        1 => vec![("Undo", "Ctrl Z", Cmd::Undo), ("Redo", "Ctrl Shift Z", Cmd::Redo), ("Copy Detail", "Ctrl C", Cmd::CopyDetail), ("Paste Detail", "Ctrl V", Cmd::PasteDetail), ("Clipboard", "Ctrl Shift V", Cmd::Clipboard), ("Select Copies", "Ctrl Shift C", Cmd::SelectCopies), ("Replace Copies", "Ctrl Shift R", Cmd::ReplaceCopies), ("Hide Selected", "H", Cmd::HideSel), ("Hide Unselected", "Shift H", Cmd::HideUns), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Deselect All", "Alt A", Cmd::Deselect), ("Select Edge Loop", "Shift L", Cmd::SelLoop), ("Select Linked", "Ctrl L", Cmd::SelLinked), ("Crease +0.1", "Ctrl E", Cmd::CreaseUp), ("Crease -0.1", "Ctrl Shift E", Cmd::CreaseDown), ("Select Edge Ring", "Ctrl Shift L", Cmd::SelRing), ("Select Face Loop", "", Cmd::SelFaceLoop), ("Merge by Distance", "Shift M", Cmd::MergeDist), ("Select More", "Ctrl +", Cmd::SelMore), ("Select Less", "Ctrl -", Cmd::SelLess), ("Restore Deleted", "", Cmd::Restore), ("Extrude", "E", Cmd::Extrude), ("Duplicate", "Shift D", Cmd::Duplicate), ("Fill", "F", Cmd::Fill), ("Make Round", "", Cmd::MakeRound), ("Inset Faces", "I", Cmd::Inset), ("Bevel Edges", "Ctrl B", Cmd::Bevel), ("Loop Cut", "Ctrl R", Cmd::LoopCut), ("Edge Slide", "T", Cmd::EdgeSlide), ("Vertex Slide", "Shift V", Cmd::VertexSlide)],
+        1 => vec![("Undo", "Ctrl Z", Cmd::Undo), ("Redo", "Ctrl Shift Z", Cmd::Redo), ("Copy Detail", "Ctrl C", Cmd::CopyDetail), ("Paste Detail", "Ctrl V", Cmd::PasteDetail), ("Clipboard", "Ctrl Shift V", Cmd::Clipboard), ("Select Copies", "Ctrl Shift C", Cmd::SelectCopies), ("Replace Copies", "Ctrl Shift R", Cmd::ReplaceCopies), ("Hide Selected", "H", Cmd::HideSel), ("Hide Unselected", "Shift H", Cmd::HideUns), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Deselect All", "Alt A", Cmd::Deselect), ("Select Edge Loop", "Shift L", Cmd::SelLoop), ("Select Linked", "Ctrl L", Cmd::SelLinked), ("Crease +0.1", "Ctrl E", Cmd::CreaseUp), ("Crease -0.1", "Ctrl Shift E", Cmd::CreaseDown), ("Select Edge Ring", "Ctrl Shift L", Cmd::SelRing), ("Select Face Loop", "", Cmd::SelFaceLoop), ("Merge", "M", Cmd::MergeMenu), ("Merge by Distance", "Shift M", Cmd::MergeDist), ("Select More", "Ctrl +", Cmd::SelMore), ("Select Less", "Ctrl -", Cmd::SelLess), ("Restore Deleted", "", Cmd::Restore), ("Extrude", "E", Cmd::Extrude), ("Duplicate", "Shift D", Cmd::Duplicate), ("Fill", "F", Cmd::Fill), ("Make Round", "", Cmd::MakeRound), ("Inset Faces", "I", Cmd::Inset), ("Bevel Edges", "Ctrl B", Cmd::Bevel), ("Loop Cut", "Ctrl R", Cmd::LoopCut), ("Edge Slide", "T", Cmd::EdgeSlide), ("Vertex Slide", "Shift V", Cmd::VertexSlide)],
         2 => vec![("Render Image", "F12", Cmd::Render), ("Jump to Start", "", Cmd::Start), ("Jump to End", "", Cmd::End), ("Play / Pause", "Space", Cmd::Play)],
         3 => vec![("UI Larger", "Ctrl Alt +", Cmd::UiUp), ("UI Smaller", "Ctrl Alt -", Cmd::UiDown), ("UI Default Size", "Ctrl Alt 0", Cmd::UiReset)],
         4 => vec![("Keyboard Shortcuts", "F1", Cmd::Help)],

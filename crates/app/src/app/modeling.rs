@@ -231,20 +231,44 @@ impl Blender {
         }
     }
 
-    /// M in Edit Mode: merge the selected vertices into one at their average (Merge at Center). One undo step.
-    pub(crate) fn merge_selected(&mut self) {
+    /// The 3D cursor in the edited mesh's own space (the cursor is a world place, the mesh sits at its object's pose).
+    /// A mesh that cannot be inverted (zero scale) gives NaN, which the merge refuses.
+    pub(crate) fn cursor_in_mesh_space(&self) -> V3 {
+        let world = self.proj.doc().pose_at(self.objs[self.mesh_slot], self.frame).map_or(Mat4::IDENTITY, |t| t.matrix());
+        world.inverse().transform_point3(Vec3::from(self.cursor)).to_array()
+    }
+
+    /// M in Edit Mode: open the Merge popup under the mouse (Blender's). Only in Edit Mode.
+    pub(crate) fn open_merge_menu(&mut self) {
+        if !self.edit {
+            return self.say("Merge works in Edit Mode");
+        }
+        // The first row sits under the mouse, like Blender's popup remembers where you were.
+        self.menu = Some((MERGE_MENU, self.mouse[0] - 24.0, self.mouse[1] - 40.0));
+    }
+
+    /// The Merge popup's items (Merge at Center / At Cursor / Collapse / At First / At Last): join the selected
+    /// vertices into one, as one undo step. At First / At Last use the lowest / highest-numbered selected vertex
+    /// (the selection has no history yet).
+    pub(crate) fn merge_selected(&mut self, at: MergeAt) {
         if !self.edit {
             return self.say("Merge works in Edit Mode");
         }
         let mut m = self.edit_mesh();
-        match m.merge_vertices(&self.ed.select.verts) {
+        match m.merge_vertices_at(&self.ed.select.verts, at) {
             Err(e) => self.say(e),
             Ok(new) => {
                 self.ed.checkpoint();
                 self.ed.mode = SelectMode::Vertex;
                 self.put_edit_mesh(m, &new, &BTreeSet::new());
                 self.commit_edit("Merge", None);
-                self.say("Merged at center");
+                self.say(match at {
+                    MergeAt::Center => "Merged at center",
+                    MergeAt::Point(_) => "Merged at cursor",
+                    MergeAt::First => "Merged at first",
+                    MergeAt::Last => "Merged at last",
+                    MergeAt::Collapse => "Collapsed",
+                });
             }
         }
     }

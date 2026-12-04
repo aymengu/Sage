@@ -12,14 +12,14 @@ pub(crate) use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub(crate) use forge_core::ops::{AddMesh, AddObject, Batch, RemoveObject, SetAnimation, SetKey, SetRole, SetTransform, SetVisible};
 pub(crate) use forge_core::{Animation, EditSession, Object, ObjectId, ObjectKind, ObjectRole, Op, Project, Timeline, Transform};
 pub(crate) use std::sync::Arc;
-pub(crate) use forge_geometry::glam::Vec3;
-pub(crate) use forge_geometry::{EditMesh, SelectMode, Selection};
+pub(crate) use forge_geometry::glam::{Mat4, Vec3};
+pub(crate) use forge_geometry::{EditMesh, MergeAt, SelectMode, Selection};
 pub(crate) use std::f32::consts::{PI, TAU};
 pub(crate) use std::time::Instant;
 
 pub(crate) use crate::{
     actions::*,
-    app::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, menu_items, tool_icon, Blender, Drag, GAx, Modal, Saved, Snap},
+    app::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, menu_items, tool_icon, Blender, MERGE_ITEMS, MERGE_MENU, Drag, GAx, Modal, Saved, Snap},
     clip::*,
     consts::*,
     display_list::*,

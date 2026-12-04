@@ -18,7 +18,7 @@ mod test_world;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
 
-pub(crate) use chrome::menu_items;
+pub(crate) use chrome::{menu_items, MERGE_ITEMS, MERGE_MENU};
 pub(crate) use draw::{brush_icon, icon_eye, icon_gizmo, icon_material, icon_overlays, icon_render, icon_snap, icon_solid, icon_wire, icon_xray, tool_icon};
 
 use crate::prelude::*;

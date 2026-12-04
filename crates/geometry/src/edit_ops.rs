@@ -123,6 +123,21 @@ struct RegionSplit {
 }
 
 /// A polygon mesh as the editor stores it.
+/// Where `EditMesh::merge_vertices_at` puts the merged vertex (Blender's Merge menu).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MergeAt {
+    /// The average of the selected vertices.
+    Center,
+    /// A given place (the 3D cursor, in the mesh's own space).
+    Point([f32; 3]),
+    /// Where the lowest-numbered selected vertex is.
+    First,
+    /// Where the highest-numbered selected vertex is.
+    Last,
+    /// Each group of selected vertices joined by edges becomes one vertex at its own average.
+    Collapse,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditMesh {
     pub pos: Vec<V3>,
@@ -1444,23 +1459,97 @@ impl EditMesh {
     }
 
     /// Collapses the selected vertices (two or more) into one new vertex at their average position
-    /// (Blender's Merge at Center). Faces that lose corners shrink (a quad with two merged corners
-    /// becomes a triangle); faces left with fewer than three corners disappear. Refused, with nothing
-    /// changed, when fewer than two vertices are selected, when a face would touch the merged vertex
-    /// twice (the merge would pinch it), or when a closed mesh would stop being closed. A crease on
-    /// edges that collapse onto one edge keeps the largest value. Returns the merged vertex.
+    /// (Blender's Merge at Center); `merge_vertices_at` has the other places. Faces that lose corners
+    /// shrink (a quad with two merged corners becomes a triangle); faces left with fewer than three
+    /// corners disappear. Refused, with nothing changed, when fewer than two vertices are selected,
+    /// when a face would touch the merged vertex twice (the merge would pinch it), or when a closed
+    /// mesh would stop being closed. A crease on edges that collapse onto one edge keeps the largest
+    /// value. Returns the merged vertex.
     pub fn merge_vertices(&mut self, verts: &[bool]) -> Result<Vec<usize>, String> {
+        self.merge_vertices_at(verts, MergeAt::Center)
+    }
+
+    /// Blender's Merge menu: joins the selected vertices into one at `at` (see `MergeAt`). `Collapse`
+    /// makes one vertex per group of selected vertices that are joined by edges, each at its own
+    /// average. Same refusals and same crease / loose-edge rules as `merge_vertices`; a refusal
+    /// changes nothing. Returns the merged vertices (in the new numbering).
+    pub fn merge_vertices_at(&mut self, verts: &[bool], at: MergeAt) -> Result<Vec<usize>, String> {
         let chosen: Vec<usize> = (0..self.pos.len()).filter(|v| verts.get(*v).copied().unwrap_or(false)).collect();
+        let name = if at == MergeAt::Collapse { "Collapse" } else { "Merge" };
         if chosen.len() < 2 {
-            return Err("Merge: select at least two vertices".into());
+            return Err(format!("{name}: select at least two vertices"));
         }
-        let mut c = [0.0f32; 3];
-        for v in &chosen {
-            c = add(c, self.pos[*v]);
+        let average = |vs: &[usize]| {
+            let mut c = [0.0f32; 3];
+            for v in vs {
+                c = add(c, self.pos[*v]);
+            }
+            mul(c, 1.0 / vs.len() as f32)
+        };
+        let groups: Vec<(Vec<usize>, [f32; 3])> = match at {
+            MergeAt::Collapse => {
+                // Union-find over the chosen vertices, joined by the face edges and loose edges that have both ends chosen.
+                let mut parent: Vec<usize> = (0..self.pos.len()).collect();
+                fn root(p: &mut [usize], mut v: usize) -> usize {
+                    while p[v] != v {
+                        p[v] = p[p[v]];
+                        v = p[v];
+                    }
+                    v
+                }
+                let join = |a: usize, b: usize, parent: &mut Vec<usize>| {
+                    let (ra, rb) = (root(parent, a), root(parent, b));
+                    if ra != rb {
+                        parent[ra.max(rb)] = ra.min(rb);
+                    }
+                };
+                let is = |v: usize| verts.get(v).copied().unwrap_or(false);
+                for f in &self.faces {
+                    for k in 0..f.len() {
+                        let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                        if is(a) && is(b) {
+                            join(a, b, &mut parent);
+                        }
+                    }
+                }
+                for (a, b) in &self.loose {
+                    if is(*a) && is(*b) {
+                        join(*a, *b, &mut parent);
+                    }
+                }
+                let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for v in &chosen {
+                    let r = root(&mut parent, *v);
+                    by_root.entry(r).or_default().push(*v);
+                }
+                by_root.into_values().filter(|g| g.len() >= 2).map(|g| { let c = average(&g); (g, c) }).collect()
+            }
+            _ => {
+                let p = match at {
+                    MergeAt::Point(p) => p,
+                    MergeAt::First => self.pos[chosen[0]],
+                    MergeAt::Last => self.pos[chosen[chosen.len() - 1]],
+                    _ => average(&chosen),
+                };
+                if !p.iter().all(|c| c.is_finite()) {
+                    return Err("Merge: the place to merge at is not a number".into());
+                }
+                vec![(chosen, p)]
+            }
+        };
+        if groups.is_empty() {
+            return Err("Collapse: select vertices that are joined by edges".into());
         }
-        let c = mul(c, 1.0 / chosen.len() as f32);
-        let target = chosen[0];
-        let map = |v: usize| if chosen.binary_search(&v).is_ok() { target } else { v };
+        // Every vertex of a group goes to the group's lowest-numbered vertex.
+        let mut to: Vec<usize> = (0..self.pos.len()).collect();
+        let mut targets: Vec<usize> = vec![];
+        for (g, _) in &groups {
+            targets.push(g[0]);
+            for v in g {
+                to[*v] = g[0];
+            }
+        }
+        let map = |v: usize| to[v];
         let mut faces: Vec<Vec<usize>> = vec![];
         for f in &self.faces {
             let mut g: Vec<usize> = vec![];
@@ -1478,7 +1567,7 @@ impl EditMesh {
             }
             let uniq: HashSet<_> = g.iter().collect();
             if uniq.len() != g.len() {
-                return Err("Merge: a face would touch the merged vertex twice".into());
+                return Err(format!("{name}: a face would touch the merged vertex twice"));
             }
             faces.push(g);
         }
@@ -1492,32 +1581,34 @@ impl EditMesh {
             dir.iter().all(|((a, b), n)| *n == 1 && dir.contains_key(&(*b, *a)))
         };
         if faces.is_empty() {
-            return Err("Merge: nothing would be left of the mesh".into());
+            return Err(format!("{name}: nothing would be left of the mesh"));
         }
         if closed(&self.faces) {
             if faces.len() < 4 || !closed(&faces) {
-                return Err("Merge: the mesh would tear or fold over itself".into());
+                return Err(format!("{name}: the mesh would tear or fold over itself"));
             }
-            // The faces around the merged vertex must still form one fan (else two cones touch at a point).
-            let mut by_prev: HashMap<usize, usize> = HashMap::new(); // prev -> next, per corner at `target`
-            for f in &faces {
-                if let Some(k) = f.iter().position(|v| *v == target) {
-                    by_prev.insert(f[(k + f.len() - 1) % f.len()], f[(k + 1) % f.len()]);
-                }
-            }
-            if let Some(&start) = by_prev.keys().next() {
-                let (mut at, mut n) = (start, 0usize);
-                loop {
-                    // Walking the fan: the corner after (prev -> next) is the one whose prev is this next... via the shared edge.
-                    let Some(&nx) = by_prev.get(&at) else { break };
-                    n += 1;
-                    at = nx;
-                    if at == start || n > by_prev.len() {
-                        break;
+            // The faces around each merged vertex must still form one fan (else two cones touch at a point).
+            for &target in &targets {
+                let mut by_prev: HashMap<usize, usize> = HashMap::new(); // prev -> next, per corner at `target`
+                for f in &faces {
+                    if let Some(k) = f.iter().position(|v| *v == target) {
+                        by_prev.insert(f[(k + f.len() - 1) % f.len()], f[(k + 1) % f.len()]);
                     }
                 }
-                if n != by_prev.len() || at != start {
-                    return Err("Merge: the faces around the merged vertex would no longer form one fan".into());
+                if let Some(&start) = by_prev.keys().next() {
+                    let (mut at, mut n) = (start, 0usize);
+                    loop {
+                        // Walking the fan: the corner after (prev -> next) is the one whose prev is this next... via the shared edge.
+                        let Some(&nx) = by_prev.get(&at) else { break };
+                        n += 1;
+                        at = nx;
+                        if at == start || n > by_prev.len() {
+                            break;
+                        }
+                    }
+                    if n != by_prev.len() || at != start {
+                        return Err(format!("{name}: the faces around the merged vertex would no longer form one fan"));
+                    }
                 }
             }
         }
@@ -1530,10 +1621,12 @@ impl EditMesh {
             }
         }
         let mut pos = self.pos.clone();
-        pos[target] = c;
+        for (g, p) in &groups {
+            pos[g[0]] = *p;
+        }
         let loose = self.loose.iter().map(|(a, b)| key(map(*a), map(*b))).filter(|(a, b)| a != b).collect();
         let mut out = EditMesh { pos, faces, creases, loose };
-        let sel_new = out.compact(&[target]);
+        let sel_new = out.compact(&targets);
         *self = out;
         Ok(sel_new)
     }
@@ -2731,6 +2824,41 @@ mod tests {
         // The merged vertex sits halfway between the two ends.
         let v = new[0];
         assert!((m.pos[v][0] - 0.0).abs() < 1e-6 && (m.pos[v][1] + 1.0).abs() < 1e-6 && (m.pos[v][2] + 1.0).abs() < 1e-6, "{:?}", m.pos[v]);
+    }
+
+    #[test]
+    fn merge_at_first_last_and_a_point_choose_where_the_vertex_sits() {
+        for (at, want) in [(MergeAt::First, [-1., -1., -1.]), (MergeAt::Last, [1., -1., -1.]), (MergeAt::Point([0.25, -2., -1.5]), [0.25, -2., -1.5]), (MergeAt::Center, [0., -1., -1.])] {
+            let mut m = cube();
+            let new = m.merge_vertices_at(&flags(8, &[0, 1]), at).unwrap();
+            assert_eq!((m.pos.len(), m.faces.len(), new.len()), (7, 6, 1), "{at:?}");
+            assert_eq!(m.pos[new[0]], want, "{at:?}");
+            assert_topology(&m, "merge at");
+        }
+        let mut m = cube();
+        let before = m.clone();
+        assert!(m.merge_vertices_at(&flags(8, &[0, 1]), MergeAt::Point([f32::NAN, 0., 0.])).is_err());
+        assert_eq!(m, before, "a refusal changes nothing");
+    }
+
+    #[test]
+    fn collapse_makes_one_vertex_per_group_joined_by_edges() {
+        // Two separate edges (0-1 and 6-7) collapse each to its own middle.
+        let mut m = cube();
+        let new = m.merge_vertices_at(&flags(8, &[0, 1, 6, 7]), MergeAt::Collapse).unwrap();
+        assert_eq!((m.pos.len(), m.faces.len(), new.len()), (6, 6, 2));
+        assert_topology(&m, "collapse");
+        let mut mids: Vec<[f32; 3]> = new.iter().map(|v| m.pos[*v]).collect();
+        mids.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert_eq!(mids, vec![[0., -1., -1.], [0., 1., 1.]]);
+        // Plain Merge at Center would have made ONE vertex of all four.
+        let mut one = cube();
+        assert_eq!(one.merge_vertices_at(&flags(8, &[0, 1, 6, 7]), MergeAt::Center).map(|v| v.len()).unwrap_or(1), 1);
+        // Selected vertices that no edge joins have nothing to collapse; the mesh is untouched.
+        let mut m = cube();
+        let before = m.clone();
+        assert!(m.merge_vertices_at(&flags(8, &[0, 6]), MergeAt::Collapse).unwrap_err().starts_with("Collapse"));
+        assert_eq!(m, before);
     }
 
     #[test]
