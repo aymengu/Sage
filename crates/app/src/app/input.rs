@@ -200,6 +200,12 @@ impl Blender {
             if matches!(self.tool, 9..=11) && !self.sculpt {
                 // Select Box / Circle / Lasso: in Object Mode and in Edit Mode (`regionsel.rs`).
                 self.region_down(area, p, m.shift, m.control || m.platform);
+            } else if self.tool == 1 && !self.sculpt {
+                // 3D Cursor (also in Edit Mode): press places it on the surface under the mouse, dragging moves it.
+                if let Some(q) = self.cursor_target(area, p) {
+                    self.cursor = q;
+                }
+                self.drag = Some(Drag::Cursor);
             } else if self.editing() {
                 self.drag = Some(Drag::Box(p, m.shift));
             } else if self.sculpt {
@@ -221,10 +227,6 @@ impl Blender {
             } else if self.tool == 8 {
                 if let Some(q) = self.unproject(area, p) {
                     self.add_mesh([q[0], q[1], 0.0]);
-                }
-            } else if self.tool == 1 {
-                if let Some(q) = self.unproject(area, p) {
-                    self.cursor = q;
                 }
             } else {
                 let hit = self.pick(area, p);
@@ -312,6 +314,13 @@ impl Blender {
                 }
             }
             Some(Drag::Lasso) => self.lasso_drag(p),
+            Some(Drag::Cursor) => {
+                if let Some(a) = self.vp {
+                    if let Some(q) = self.cursor_target(a, p) {
+                        self.cursor = q;
+                    }
+                }
+            }
             Some(Drag::Box(..)) | Some(Drag::Row(_)) | None => {}
         }
     }
