@@ -161,6 +161,7 @@ impl Blender {
             Cmd::Extrude => self.extrude_sel(),
             Cmd::Duplicate => self.duplicate_sel(),
             Cmd::Fill => self.fill_selected(),
+            Cmd::MakeRound => self.make_round_selected(),
             Cmd::Inset => self.edit_op_start('i'),
             Cmd::Bevel => self.edit_op_start('b'),
             Cmd::LoopCut => self.edit_op_start('l'),

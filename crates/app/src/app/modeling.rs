@@ -213,6 +213,24 @@ impl Blender {
         }
     }
 
+    /// Edit > Make Round: the picked closed ring of points becomes a flat, evenly spaced circle (a loop cut or an
+    /// inset's rim; the faces around it follow). No key: O is proportional editing. One undo step.
+    pub(crate) fn make_round_selected(&mut self) {
+        if !self.edit {
+            return self.say("Make Round works in Edit Mode");
+        }
+        let mut m = self.edit_mesh();
+        match m.make_round(&self.ed.select) {
+            Err(e) => self.say(e),
+            Ok(ring) => {
+                self.ed.checkpoint();
+                self.put_edit_mesh(m, &ring, &BTreeSet::new());
+                self.commit_edit("Make Round", None);
+                self.say("Made the ring round");
+            }
+        }
+    }
+
     /// M in Edit Mode: merge the selected vertices into one at their average (Merge at Center). One undo step.
     pub(crate) fn merge_selected(&mut self) {
         if !self.edit {

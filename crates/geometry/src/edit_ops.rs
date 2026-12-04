@@ -1148,6 +1148,75 @@ impl EditMesh {
         Err("Fill: pick loose edges that form a closed loop of three or more, or two points to join".into())
     }
 
+    /// Blender's Make Round (Circularize, Regular + Flatten on) for one picked closed ring of points. The ring
+    /// is the picked edges plus every mesh edge with both ends picked, and must be a single loop of four or
+    /// more points where each point has exactly two ring edges. The points move onto a flat circle: centre =
+    /// their average, plane = the ring's own (Newell normal), radius = their mean distance from the centre,
+    /// spaced evenly in the ring's order starting where the first (lowest numbered) point already is.
+    /// Refused, with nothing changed, otherwise. Returns the ring's points (still picked).
+    pub fn make_round<S: Picked + ?Sized>(&mut self, sel: &S) -> Result<Vec<usize>, String> {
+        let verts: BTreeSet<usize> = sel.verts_in(self).into_iter().collect();
+        let mut ring_edges: BTreeSet<(usize, usize)> = sel.edges_in(self).into_iter().collect();
+        let mut all: BTreeSet<(usize, usize)> = self.edge_faces().keys().copied().collect();
+        all.extend(self.loose.iter().copied());
+        ring_edges.extend(all.iter().copied().filter(|(a, b)| verts.contains(a) && verts.contains(b)));
+        let msg = "Make Round: pick one closed ring of four or more points (a loop cut, an inset's rim)";
+        let mut adj: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (a, b) in &ring_edges {
+            adj.entry(*a).or_default().push(*b);
+            adj.entry(*b).or_default().push(*a);
+        }
+        if adj.len() < 4 || adj.values().any(|n| n.len() != 2) || adj.keys().any(|v| *v >= self.pos.len()) {
+            return Err(msg.into());
+        }
+        let first = *adj.keys().next().unwrap();
+        let mut ring = vec![first];
+        let (mut prev, mut cur) = (first, adj[&first][0]);
+        while cur != first {
+            ring.push(cur);
+            let next = adj[&cur].iter().copied().find(|n| *n != prev).unwrap();
+            prev = cur;
+            cur = next;
+        }
+        if ring.len() != adj.len() {
+            return Err(msg.into()); // two separate rings
+        }
+        let n = ring.len() as f32;
+        let c = mul(ring.iter().fold([0.0; 3], |s, v| add(s, self.pos[*v])), 1.0 / n);
+        let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let mut nrm = [0.0; 3];
+        for k in 0..ring.len() {
+            let (p, q) = (sub(self.pos[ring[k]], c), sub(self.pos[ring[(k + 1) % ring.len()]], c));
+            nrm = add(nrm, cross(p, q));
+        }
+        if len(nrm) < 1e-9 {
+            return Err("Make Round: the ring is flat on a line, it has no plane".into());
+        }
+        let nrm = mul(nrm, 1.0 / len(nrm));
+        let d0 = sub(self.pos[ring[0]], c);
+        let in0 = sub(d0, mul(nrm, dot(d0, nrm)));
+        if len(in0) < 1e-9 {
+            return Err("Make Round: the first point sits on the ring's centre".into());
+        }
+        let u = mul(in0, 1.0 / len(in0));
+        let w = cross(nrm, u);
+        let r = ring.iter().map(|v| {
+            let d = sub(self.pos[*v], c);
+            let (x, y) = (dot(d, u), dot(d, w));
+            (x * x + y * y).sqrt()
+        }).sum::<f32>() / n;
+        if r < 1e-9 {
+            return Err("Make Round: the ring has no size".into());
+        }
+        for (k, v) in ring.iter().enumerate() {
+            let t = std::f32::consts::TAU * k as f32 / n;
+            self.pos[*v] = add(c, add(mul(u, r * t.cos()), mul(w, r * t.sin())));
+        }
+        let mut out = ring;
+        out.sort_unstable();
+        Ok(out)
+    }
+
     /// Collapses the selected vertices (two or more) into one new vertex at their average position
     /// (Blender's Merge at Center). Faces that lose corners shrink (a quad with two merged corners
     /// becomes a triangle); faces left with fewer than three corners disappear. Refused, with nothing
@@ -1839,6 +1908,62 @@ mod tests {
         let (a, b) = (m.faces[0][0], m.faces[0][1]);
         assert!(m.fill(&flags(8, &[a, b])).is_err(), "already a face edge");
         assert!(m.fill(&flags(8, &[1])).is_err());
+    }
+
+    fn ring_stats(m: &EditMesh, ring: &[usize]) -> (f32, f32, f32) {
+        let n = ring.len() as f32;
+        let c = mul(ring.iter().fold([0.0; 3], |s, v| add(s, m.pos[*v])), 1.0 / n);
+        let radii: Vec<f32> = ring.iter().map(|v| len(sub(m.pos[*v], c))).collect();
+        let (lo, hi) = (radii.iter().cloned().fold(f32::MAX, f32::min), radii.iter().cloned().fold(0.0, f32::max));
+        // spread of the gaps between neighbours (0 = evenly spaced)
+        let gaps: Vec<f32> = (0..ring.len()).map(|k| len(sub(m.pos[ring[k]], m.pos[ring[(k + 1) % ring.len()]]))).collect();
+        (hi - lo, gaps.iter().cloned().fold(0.0, f32::max) - gaps.iter().cloned().fold(f32::MAX, f32::min), (lo + hi) / 2.0)
+    }
+
+    #[test]
+    fn make_round_turns_a_square_ring_into_an_even_flat_circle() {
+        // A square outline of 8 points (corners and edge middles), slightly lifted in the middle to prove it flattens.
+        let pos: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.1], [2.0, 0.0, 0.0], [2.0, 1.0, -0.1], [2.0, 2.0, 0.0], [1.0, 2.0, 0.1], [0.0, 2.0, 0.0], [0.0, 1.0, -0.1]];
+        let loose = (0..8).map(|i| key(i, (i + 1) % 8)).collect();
+        let mut m = EditMesh { pos, faces: vec![], creases: BTreeMap::new(), loose };
+        let ring = m.make_round(&flags(8, &[0, 1, 2, 3, 4, 5, 6, 7])).unwrap();
+        assert_eq!(ring.len(), 8);
+        let (radius_spread, gap_spread, r) = ring_stats(&m, &ring);
+        assert!(radius_spread < 1e-4 && gap_spread < 1e-4, "{radius_spread} {gap_spread}");
+        assert!(r > 1.0 && r < 1.5, "radius is the mean distance from the centre, got {r}");
+        let z0 = m.pos[0][2];
+        assert!(ring.iter().all(|v| (m.pos[*v][2] - z0).abs() < 1e-4), "flat");
+    }
+
+    #[test]
+    fn make_round_works_on_a_cube_face_ring_picked_by_edges_and_keeps_faces() {
+        let mut m = cube();
+        let top = m.faces[0].clone();
+        let sel = crate::select::Selection { verts: flags(8, &[]), edges: (0..4).map(|k| key(top[k], top[(k + 1) % 4])).collect(), faces: BTreeSet::new() };
+        let faces_before = m.faces.clone();
+        let ring = m.make_round(&sel).unwrap();
+        assert_eq!((ring.len(), m.faces == faces_before), (4, true));
+        let (radius_spread, gap_spread, _) = ring_stats(&m, &ring);
+        assert!(radius_spread < 1e-4 && gap_spread < 1e-4);
+    }
+
+    #[test]
+    fn make_round_refuses_small_branching_and_double_rings_and_changes_nothing() {
+        for (m, pick) in [
+            (loose_ring(3), vec![0, 1, 2]),
+            ({ let mut m = loose_ring(6); m.loose.insert(key(0, 3)); m }, vec![0, 1, 2, 3, 4, 5]),
+            ({ let mut m = loose_ring(4); m.loose.remove(&key(3, 0)); m }, vec![0, 1, 2, 3]),
+        ] {
+            let mut c = m.clone();
+            assert!(c.make_round(&flags(m.pos.len(), &pick)).is_err());
+            assert_eq!(c, m);
+        }
+        // Two separate rings of four.
+        let mut pos = loose_ring(4).pos;
+        pos.extend(loose_ring(4).pos.iter().map(|p| [p[0], p[1], 5.0]));
+        let loose = (0..4).map(|i| key(i, (i + 1) % 4)).chain((0..4).map(|i| key(4 + i, 4 + (i + 1) % 4))).collect();
+        let mut m = EditMesh { pos, faces: vec![], creases: BTreeMap::new(), loose };
+        assert!(m.make_round(&flags(8, &[0, 1, 2, 3, 4, 5, 6, 7])).is_err());
     }
 
     #[test]
