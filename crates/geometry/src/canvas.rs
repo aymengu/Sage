@@ -95,10 +95,23 @@ impl Canvas {
         }
         let (x0, x1) = ((c[0] - r - 1.0).floor() as i32, (c[0] + r + 1.0).ceil() as i32);
         let (y0, y1) = ((c[1] - r - 1.0).floor() as i32, (c[1] + r + 1.0).ceil() as i32);
+        // Squared distances decide the two easy cases (outside: nothing; well inside: full cover) so only the
+        // one pixel wide rim pays for a square root.
+        let (out2, in2) = ((r + 0.5) * (r + 0.5), if r > 0.5 { (r - 0.5) * (r - 0.5) } else { -1.0 });
         for y in y0.max(0)..=y1.min(self.h as i32 - 1) {
+            let dy = y as f32 + 0.5 - c[1];
             for x in x0.max(0)..=x1.min(self.w as i32 - 1) {
-                let d = (x as f32 + 0.5 - c[0]).hypot(y as f32 + 0.5 - c[1]);
-                self.blend(x, y, rgb, (r + 0.5 - d).clamp(0.0, 1.0));
+                let dx = x as f32 + 0.5 - c[0];
+                let d2 = dx * dx + dy * dy;
+                if d2 >= out2 {
+                    continue;
+                }
+                if d2 <= in2 {
+                    let i = (y as usize * self.w as usize + x as usize) * 4;
+                    self.px[i..i + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+                } else {
+                    self.blend(x, y, rgb, (r + 0.5 - d2.sqrt()).clamp(0.0, 1.0));
+                }
             }
         }
     }
@@ -151,6 +164,24 @@ mod tests {
         assert_eq!(alpha(&c, 10, 10), 255);
         assert_eq!(alpha(&c, 10, 17), 0);
         assert_eq!(alpha(&c, 1, 1), 0);
+    }
+
+    #[test]
+    fn disc_fast_paths_match_the_plain_formula() {
+        for (cx, cy, r) in [(10.3, 9.7, 4.0), (5.0, 5.0, 0.4), (3.2, 12.9, 2.5), (-1.0, 4.0, 3.0), (18.5, 18.5, 7.2)] {
+            let mut a = Canvas::new(20, 20);
+            a.px.iter_mut().for_each(|b| *b = 77);
+            let mut b = Canvas::new(20, 20);
+            b.px.iter_mut().for_each(|b| *b = 77);
+            a.disc([cx, cy], r, [200, 100, 50]);
+            for y in 0..20i32 {
+                for x in 0..20i32 {
+                    let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                    b.blend(x, y, [200, 100, 50], (r + 0.5 - d).clamp(0.0, 1.0));
+                }
+            }
+            assert_eq!(a.px, b.px, "disc {cx} {cy} {r}");
+        }
     }
 
     #[test]
