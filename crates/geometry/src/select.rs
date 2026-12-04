@@ -124,6 +124,56 @@ impl Selection {
         Self::from_faces(m, &faces)
     }
 
+    /// Ctrl-click: take one vertex out of the selection (nothing happens if it is not picked).
+    pub fn remove_vert(&self, m: &EditMesh, v: usize) -> Self {
+        let mut verts = self.verts.clone();
+        verts.resize(m.pos.len(), false);
+        if let Some(b) = verts.get_mut(v) {
+            *b = false;
+        }
+        Self::from_verts(m, verts)
+    }
+
+    /// Ctrl-click: take one edge out of the selection.
+    pub fn remove_edge(&self, m: &EditMesh, a: usize, b: usize) -> Self {
+        let mut edges = self.edges.clone();
+        edges.remove(&(a.min(b), a.max(b)));
+        Self::from_edges(m, &edges)
+    }
+
+    /// Ctrl-click: take one face out of the selection.
+    pub fn remove_face(&self, m: &EditMesh, f: usize) -> Self {
+        let mut faces = self.faces.clone();
+        faces.remove(&f);
+        Self::from_faces(m, &faces)
+    }
+
+    /// Ctrl-box: everything the box would pick in `mode` is taken out of the current selection; the rest
+    /// stays picked.
+    pub fn box_subtract(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, min: [f32; 2], max: [f32; 2], mode: SelectMode) -> Self {
+        let hit = self.box_select(m, project, min, max, mode, false);
+        match mode {
+            SelectMode::Vertex => {
+                let mut verts = self.verts.clone();
+                verts.resize(m.pos.len(), false);
+                for (v, b) in verts.iter_mut().enumerate() {
+                    if hit.verts.get(v).copied().unwrap_or(false) {
+                        *b = false;
+                    }
+                }
+                Self::from_verts(m, verts)
+            }
+            SelectMode::Edge => {
+                let edges: BTreeSet<(usize, usize)> = self.edges.difference(&hit.edges).copied().collect();
+                Self::from_edges(m, &edges)
+            }
+            SelectMode::Face => {
+                let faces: BTreeSet<usize> = self.faces.difference(&hit.faces).copied().collect();
+                Self::from_faces(m, &faces)
+            }
+        }
+    }
+
     pub fn vert_count(&self) -> usize {
         self.verts.iter().filter(|b| **b).count()
     }
@@ -846,6 +896,29 @@ mod tests {
         let fa = none.box_select(&m, top(&m), [0.4, 0.4], [0.6, 0.6], SelectMode::Face, false);
         let fb = fa.box_select(&m, top(&m), [2.4, 2.4], [2.6, 2.6], SelectMode::Face, true);
         assert_eq!(fb.faces.len(), 2);
+    }
+
+    #[test]
+    fn ctrl_click_and_ctrl_box_take_items_out_and_keep_the_rest() {
+        let m = cube();
+        // Click: one picked vertex out, the others stay; an unpicked one changes nothing.
+        let all = Selection::none(8).box_select(&m, |v| Some([v as f32, 0.0]), [-1.0, -1.0], [8.0, 1.0], SelectMode::Vertex, false);
+        assert_eq!(all.vert_count(), 8);
+        assert_eq!(all.remove_vert(&m, 3).vert_count(), 7);
+        let one = Selection::none(8).toggle_vert(&m, 2);
+        assert_eq!(one.remove_vert(&m, 5).vert_count(), 1);
+        // Edge and face click.
+        let e = Selection::none(8).toggle_edge(&m, 0, 1).toggle_edge(&m, 1, 2);
+        assert_eq!(e.remove_edge(&m, 1, 0).edges.len(), 1);
+        let f = Selection::none(8).toggle_face(&m, 0).toggle_face(&m, 1);
+        assert_eq!(f.remove_face(&m, 0).faces.len(), 1);
+        // Box: vertices 0..3 sit inside the box, so they leave; 4..7 stay picked.
+        let rest = all.box_subtract(&m, |v| Some([v as f32, 0.0]), [-0.5, -1.0], [3.5, 1.0], SelectMode::Vertex);
+        assert_eq!(rest.vert_count(), 4);
+        assert!((4..8).all(|v| rest.verts[v]));
+        // An empty box changes nothing.
+        let same = all.box_subtract(&m, |v| Some([v as f32, 0.0]), [20.0, 20.0], [30.0, 30.0], SelectMode::Vertex);
+        assert_eq!(same.vert_count(), 8);
     }
 
     #[test]

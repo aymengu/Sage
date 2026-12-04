@@ -177,6 +177,10 @@ fn add(a: V3, b: V3) -> V3 {
 fn mul(a: V3, s: f32) -> V3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
 fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -1282,7 +1286,77 @@ impl EditMesh {
             self.loose.insert(key(a, b));
             return Ok((vec![a, b], BTreeSet::new()));
         }
-        Err("Fill: pick loose edges that form a closed loop of three or more, or two points to join".into())
+        // Blender's F on three or more points: one face through them. Points already joined into a single
+        // chain by edges are walked along that chain (and the chain is closed); otherwise they are put in
+        // order around their middle, in their own plane.
+        if verts.len() >= 3 && verts.iter().all(|v| *v < self.pos.len()) {
+            let mut all: BTreeSet<(usize, usize)> = self.edge_faces().keys().copied().collect();
+            all.extend(self.loose.iter().copied());
+            let mut adj: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for (a, b) in all.iter().filter(|(a, b)| verts.contains(a) && verts.contains(b)) {
+                adj.entry(*a).or_default().push(*b);
+                adj.entry(*b).or_default().push(*a);
+            }
+            let ends: Vec<usize> = verts.iter().copied().filter(|v| adj.get(v).map_or(0, |n| n.len()) == 1).collect();
+            let mut ring: Vec<usize> = vec![];
+            let chain_ok = verts.iter().all(|v| adj.get(v).is_some_and(|n| n.len() <= 2)) && ends.len() == 2;
+            if chain_ok {
+                let (mut prev, mut cur) = (usize::MAX, ends[0]);
+                loop {
+                    ring.push(cur);
+                    match adj[&cur].iter().copied().find(|n| *n != prev) {
+                        Some(n) if !ring.contains(&n) => {
+                            prev = cur;
+                            cur = n;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if ring.len() != verts.len() {
+                let pts: Vec<V3> = verts.iter().map(|v| self.pos[*v]).collect();
+                let c = mul(pts.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / pts.len() as f32);
+                // Plane normal from the widest triangle the points make (the order they were picked in says
+                // nothing about the plane).
+                let far = (1..pts.len()).max_by(|i, j| dot(sub(pts[*i], pts[0]), sub(pts[*i], pts[0])).total_cmp(&dot(sub(pts[*j], pts[0]), sub(pts[*j], pts[0])))).unwrap_or(1);
+                let e1 = sub(pts[far], pts[0]);
+                let mut n = [0.0_f32; 3];
+                for q in &pts {
+                    let t = cross(e1, sub(*q, pts[0]));
+                    if dot(t, t) > dot(n, n) {
+                        n = t;
+                    }
+                }
+                if dot(n, n) < 1e-12 {
+                    return Err("Fill: those points lie on one line".into());
+                }
+                let nl = dot(n, n).sqrt();
+                let n = mul(n, 1.0 / nl);
+                let u0 = sub(pts[0], c);
+                let u = {
+                    let t = sub(u0, mul(n, dot(u0, n)));
+                    mul(t, 1.0 / dot(t, t).sqrt().max(1e-9))
+                };
+                let w = cross(n, u);
+                let mut ord: Vec<(f32, usize)> = verts.iter().map(|v| {
+                    let d = sub(self.pos[*v], c);
+                    (dot(d, w).atan2(dot(d, u)), *v)
+                }).collect();
+                ord.sort_by(|a, b| a.0.total_cmp(&b.0));
+                ring = ord.into_iter().map(|x| x.1).collect();
+            }
+            let set: BTreeSet<usize> = ring.iter().copied().collect();
+            if self.faces.iter().any(|f| f.len() == ring.len() && f.iter().all(|v| set.contains(v))) {
+                return Err("Fill: there is already a face on those points".into());
+            }
+            for k in 0..ring.len() {
+                self.loose.remove(&key(ring[k], ring[(k + 1) % ring.len()]));
+            }
+            let first_new = self.faces.len();
+            self.faces.push(ring.clone());
+            return Ok((ring, (first_new..self.faces.len()).collect()));
+        }
+        Err("Fill: pick three or more points (or loose edges around a loop), or two points to join".into())
     }
 
     /// Blender's Make Round (Circularize, Regular + Flatten on) for one picked closed ring of points. The ring
@@ -2017,22 +2091,30 @@ mod tests {
     }
 
     #[test]
-    fn fill_refuses_open_chains_forks_and_an_unpicked_loop_and_changes_nothing() {
-        // Open chain of three points.
+    fn fill_closes_open_chains_and_fills_free_points_like_blender() {
+        // An open chain of four points is closed into one face and the chain stops being loose.
         let mut m = loose_ring(4);
         m.loose.remove(&key(3, 0));
-        let before = m.clone();
-        assert!(m.fill(&flags(4, &[0, 1, 2, 3])).is_err());
-        assert_eq!(m, before);
-        // A point with three edges is not a simple loop.
+        let (keep, faces) = m.fill(&flags(4, &[0, 1, 2, 3])).unwrap();
+        assert_eq!((m.faces.len(), faces.len(), keep.len()), (1, 1, 4));
+        assert!(m.loose.is_empty());
+        // Three picked points of a loose ring make a triangle; the unpicked point stays out.
         let mut m = loose_ring(4);
-        m.loose.insert(key(0, 2));
-        let before = m.clone();
+        m.fill(&flags(4, &[0, 1, 2])).unwrap();
+        assert_eq!(m.faces[0].len(), 3);
+        // Four free points are ordered around their middle: a square given in zigzag order still makes a
+        // simple quad (no crossing diagonals).
+        let mut m = EditMesh::new(vec![[0., 0., 0.], [1., 1., 0.], [1., 0., 0.], [0., 1., 0.]], vec![]);
+        m.fill(&flags(4, &[0, 1, 2, 3])).unwrap();
+        let f = &m.faces[0];
+        let pos = |v: usize| f.iter().position(|x| *x == v).unwrap();
+        let d = (pos(0) as i32 - pos(1) as i32).rem_euclid(4);
+        assert_eq!(d, 2, "0 and 1 are opposite corners, so they sit two places apart in the ring");
+        // The same points again: a face already exists there.
         assert!(m.fill(&flags(4, &[0, 1, 2, 3])).is_err());
-        assert_eq!(m, before);
-        // Loop exists but only some of it is picked.
-        let mut m = loose_ring(4);
-        assert!(m.fill(&flags(4, &[0, 1, 2])).is_err());
+        // Points on one line cannot make a face.
+        let mut m = EditMesh::new(vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]], vec![]);
+        assert!(m.fill(&flags(3, &[0, 1, 2])).is_err());
         assert!(m.faces.is_empty());
     }
 

@@ -69,7 +69,9 @@ impl Blender {
             let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
             let n = wn[i];
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
-            if !(front || self.view.xray) {
+            // Hidden by depth (the occluder), not by which way the face points: the back of a wall seen from
+            // behind still shows its edges and points.
+            if !(front || self.view.xray || occ.is_some()) {
                 continue;
             }
             for j in 0..f.len() {
@@ -106,7 +108,7 @@ impl Blender {
         (vis, edges)
     }
 
-    pub(crate) fn edit_click(&mut self, r: R4, pt: [f32; 2], shift: bool) {
+    pub(crate) fn edit_click(&mut self, r: R4, pt: [f32; 2], shift: bool, ctrl: bool) {
         let pr = self.proj(r);
         let (vis, _) = self.edit_topo(&pr);
         let mut best: Option<(usize, f32)> = None;
@@ -125,18 +127,23 @@ impl Blender {
             }
         }
         let mesh = self.edit_mesh();
-        // Shift adds to or removes from the selection; a plain click replaces it.
-        let base = if shift { self.ed.select.clone() } else { Selection::none(self.ed.mesh.pos.len()) };
+        // Shift toggles; Ctrl takes the item out of the selection (like Blender), the rest stays picked; a plain
+        // click replaces the selection.
+        let keep = shift || ctrl;
+        let base = if keep { self.ed.select.clone() } else { Selection::none(self.ed.mesh.pos.len()) };
         match self.ed.mode {
             SelectMode::Vertex => match best {
+                Some((k, _)) if ctrl => self.ed.select = base.remove_vert(&mesh, k),
                 Some((k, _)) => self.ed.select = base.toggle_vert(&mesh, k),
                 None => self.ed.select = base,
             },
             SelectMode::Edge => match self.edge_at(&pr, pt) {
+                Some((a, b)) if ctrl => self.ed.select = base.remove_edge(&mesh, a, b),
                 Some((a, b)) => self.ed.select = base.toggle_edge(&mesh, a, b),
                 None => self.ed.select = base,
             },
             SelectMode::Face => match self.face_at(&pr, pt) {
+                Some(f) if ctrl => self.ed.select = base.remove_face(&mesh, f),
                 Some(f) => self.ed.select = base.toggle_face(&mesh, f),
                 None => self.ed.select = base,
             },
@@ -146,7 +153,7 @@ impl Blender {
     /// Release of a drag in Edit Mode: select what lies inside the rectangle spanned by `a` and `b` in
     /// the current select mode (`Selection::box_select`). Shift adds to the selection, otherwise it is
     /// replaced. Only vertices of faces that face the camera count (all in X-ray), like clicking.
-    pub(crate) fn box_select_edit(&mut self, r: R4, a: [f32; 2], b: [f32; 2], extend: bool) {
+    pub(crate) fn box_select_edit(&mut self, r: R4, a: [f32; 2], b: [f32; 2], extend: bool, subtract: bool) {
         let pr = self.proj(r);
         let (vis, _) = self.edit_topo(&pr);
         let project = |v: usize| -> Option<[f32; 2]> {
@@ -157,7 +164,7 @@ impl Blender {
             pr.ok(q).then(|| pr.s(q))
         };
         let mesh = self.edit_mesh();
-        let next = self.ed.select.box_select(&mesh, project, a, b, self.ed.mode, extend);
+        let next = if subtract { self.ed.select.box_subtract(&mesh, project, a, b, self.ed.mode) } else { self.ed.select.box_select(&mesh, project, a, b, self.ed.mode, extend) };
         let (v, e, f) = (next.vert_count(), next.edges.len(), next.faces.len());
         self.ed.select = next;
         self.say(&format!("Box select: {v} vertices, {e} edges, {f} faces"));
@@ -187,10 +194,9 @@ impl Blender {
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {
             let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
             let cen = mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len().max(1) as f32);
-            let front = if pr.ortho { dot(wn[i], pr.b.ph) > 0.0 } else { dot(wn[i], sub(pr.e, cen)) > 0.0 };
-            if front || self.view.xray {
-                out.push((i, p));
-            }
+            // Every face: what hides a face is the depth test (picking takes the nearest, tints skip hidden ones).
+            let _ = (cen, &wn, pr);
+            out.push((i, p));
         }
         out
     }

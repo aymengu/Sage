@@ -219,7 +219,8 @@ impl Blender {
                 }
             }
         }
-        d.lines(&segs, 1.0, c(0xf2f2f2));
+        // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
+        d.lines(&segs, 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) });
         let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.ed.select.edges.contains(&((*a).min(*b), (*a).max(*b)))).flat_map(|(a, b)| segs_of(*a, *b)).collect();
         d.lines(&chosen, 2.0, c(0xffa028));
         for (s, on) in face_dots {

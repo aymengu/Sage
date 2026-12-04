@@ -260,14 +260,14 @@ impl Blender {
         self.view.pit += dy * 0.0075;
     }
 
-    pub(crate) fn on_up(&mut self, _e: &MouseUpEvent) {
+    pub(crate) fn on_up(&mut self, e: &MouseUpEvent) {
         if let Some(Drag::Box(start, shift)) = self.drag {
             self.drag = None;
             if let Some(area) = self.vp {
                 if self.mv < 4.0 {
-                    self.edit_click(area, start, shift);
+                    self.edit_click(area, start, shift, e.modifiers.control || e.modifiers.platform);
                 } else {
-                    self.box_select_edit(area, start, self.mouse, shift);
+                    self.box_select_edit(area, start, self.mouse, shift, e.modifiers.control || e.modifiers.platform);
                 }
             }
             return;
@@ -434,7 +434,6 @@ impl Blender {
                 "l" if !rep && over_vp && self.edit && m.shift => self.select_rings(false),
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
-                "f" if !rep && !m.shift && over_vp && self.edit => self.fill_selected(),
                 "c" if !rep && m.shift && over_vp && self.edit => self.select_copies_selected(),
                 "c" if !rep && over_vp && self.edit => self.copy_detail_selected(),
                 "v" if !rep && m.shift && self.edit => self.toggle_clipboard(),
@@ -464,6 +463,7 @@ impl Blender {
             "left" if m.shift => self.set_frame(1),
             "right" if m.shift => self.set_frame(250),
             "i" if !rep && self.edit && over_vp => self.edit_op_start('i'),
+            "f" if !rep && self.edit && over_vp && !m.shift && !m.alt && self.modal.is_none() => self.fill_selected(),
             "t" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.start_slide(),
             "m" if !rep && self.edit && over_vp && !m.shift && !ctrl => self.merge_selected(),
             "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
