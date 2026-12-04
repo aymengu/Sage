@@ -25,12 +25,14 @@ type Polys = Rc<Vec<Vec<[f32; 2]>>>;
 /// has so many visible points that only picked ones get a dot (`DENSE_POINTS`).
 pub(crate) struct Points {
     pub(crate) dense: bool,
+    /// How many points are shown at all (the others are `NaN`).
+    pub(crate) shown: usize,
     pub(crate) screen: Vec<[f32; 2]>,
 }
 
 /// What the overlay needs from the edit mesh for one view.
 pub(crate) struct EditOverlay {
-    key: u64,
+    pub(crate) key: u64,
     /// The depth buffer of the edit mesh (`None` in X-ray, or before the viewport is known).
     pub(crate) occ: Option<Occluder>,
     verts: OnceCell<Vec<V3>>,
@@ -53,6 +55,9 @@ pub(crate) struct EditOverlay {
 pub(crate) struct OverlayCache {
     edit: RefCell<Option<Rc<EditOverlay>>>,
     outline: RefCell<Option<(u64, Segs, Rc<PathCache>)>>,
+    /// The dense overlay drawn into one image, with the key it was drawn for, and the images to hand back to the window.
+    image: RefCell<Option<(u64, std::sync::Arc<gpui::RenderImage>)>>,
+    retired: RefCell<Vec<std::sync::Arc<gpui::RenderImage>>>,
 }
 
 /// Clip segments to the viewport and drop broken or tiny ones, once, so the display list can take them as they are.
@@ -253,8 +258,9 @@ impl EditOverlay {
             let (vis, _) = self.topo(b, pr);
             let verts = self.verts(b);
             let dense = vis.iter().filter(|v| **v).count() > DENSE_POINTS;
-            let screen = (0..verts.len()).map(|k| if vis[k] { pr.pt(verts[k]).unwrap_or([f32::NAN; 2]) } else { [f32::NAN; 2] }).collect();
-            Points { dense, screen }
+            let screen: Vec<[f32; 2]> = (0..verts.len()).map(|k| if vis[k] { pr.pt(verts[k]).unwrap_or([f32::NAN; 2]) } else { [f32::NAN; 2] }).collect();
+            let shown = screen.iter().filter(|q: &&[f32; 2]| !q[0].is_nan()).count();
+            Points { dense, shown, screen }
         })
     }
 
@@ -280,6 +286,51 @@ impl EditOverlay {
 }
 
 impl Blender {
+    /// The overlay image for `key`, drawn by `paint` into a `w` x `h` canvas only when the key changed. The image it
+    /// replaces is kept in `retired` until the window has dropped it (`take_retired_overlay_images`).
+    pub(crate) fn overlay_image(&self, key: u64, w: u32, h: u32, paint: impl FnOnce(&mut forge_geometry::canvas::Canvas)) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        if let Some((k, img)) = self.ovc.image.borrow().as_ref() {
+            if *k == key {
+                return Some(img.clone());
+            }
+        }
+        let mut cv = forge_geometry::canvas::Canvas::new(w, h);
+        paint(&mut cv);
+        // gpui paints premultiplied BGRA, which is what the canvas holds.
+        let buf = image::RgbaImage::from_raw(cv.w, cv.h, cv.px)?;
+        let img = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+        if let Some((_, old)) = self.ovc.image.borrow_mut().replace((key, img.clone())) {
+            self.ovc.retired.borrow_mut().push(old);
+        }
+        Some(img)
+    }
+
+    /// Overlay images the window should drop now (called once per frame by `render`).
+    pub(crate) fn take_retired_overlay_images(&self) -> Vec<std::sync::Arc<gpui::RenderImage>> {
+        std::mem::take(&mut *self.ovc.retired.borrow_mut())
+    }
+
+    /// A hash of the selection and select mode, for caches that depend on what is picked.
+    pub(crate) fn selection_key(&self) -> u64 {
+        let sel = &self.ed.select;
+        let mut h = Fp::new();
+        h.usize(self.ed.mode as usize).usize(sel.verts.len());
+        for (k, on) in sel.verts.iter().enumerate() {
+            if *on {
+                h.usize(k);
+            }
+        }
+        h.usize(sel.edges.len());
+        for (a, b) in &sel.edges {
+            h.usize(*a).usize(*b);
+        }
+        h.usize(sel.faces.len());
+        for f in &sel.faces {
+            h.usize(*f);
+        }
+        h.finish()
+    }
+
     /// A fingerprint of everything the edit overlay's CPU work depends on.
     fn overlay_key(&self, pr: &Proj) -> u64 {
         let mut h = Fp::new();

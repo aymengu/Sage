@@ -3,6 +3,15 @@
 use crate::prelude::*;
 use super::multi::OTHER_MESH;
 
+/// The dots of the edit overlay in screen units (see `Blender::edit_dots`).
+#[derive(Default)]
+struct EditDots {
+    plain: Vec<[f32; 2]>,
+    picked: Vec<[f32; 2]>,
+    face_off: Vec<[f32; 2]>,
+    face_on: Vec<[f32; 2]>,
+}
+
 impl Blender {
     // ───────────────────────── scene drawing ─────────────────────────
     pub(crate) fn draw_scene(&self, d: &mut Dl, r: R4) {
@@ -168,49 +177,116 @@ impl Blender {
             }
         }
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
-        d.lines_cached(ov.segs(self, pr), 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) }, &ov.seg_paths);
-        if let Some((chosen, paths)) = ov.chosen(self, pr) {
-            d.lines_cached(&chosen, 2.0, c(0xffa028), &paths);
+        let wire_col = if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) };
+        let segs = ov.segs(self, pr);
+        let chosen = ov.chosen(self, pr);
+        // A dense mesh has more edges and points than gpui can take as vector primitives every frame: they are drawn
+        // once into one image (kept until the view, the mesh or the selection changes) and that is painted instead.
+        let dense_dots = match self.ed.mode {
+            SelectMode::Vertex => ov.points(self, pr).shown,
+            SelectMode::Face if self.view.xray => ov.face_dots(self, pr).len(),
+            _ => 0,
+        };
+        if segs.len() > RASTER_ABOVE || dense_dots > RASTER_ABOVE {
+            if self.draw_edit_image(d, &ov, pr, segs, chosen.as_ref().map(|c| &c.0), wire_col) {
+                return;
+            }
         }
-        if self.ed.mode == SelectMode::Face && self.view.xray {
-            let dots = ov.face_dots(self, pr);
-            let (mut on, mut off) = (vec![], vec![]);
-            if dots.len() > DENSE_POINTS {
-                // As many dots as points on a dense mesh: only the picked faces get one.
-                for i in &self.ed.select.faces {
-                    if let Ok(k) = dots.binary_search_by_key(i, |q| q.0) {
-                        on.push(dots[k].1);
+        d.lines_cached(segs, 1.0, wire_col, &ov.seg_paths);
+        if let Some((chosen, paths)) = &chosen {
+            d.lines_cached(chosen, 2.0, c(0xffa028), paths);
+        }
+        let dots = self.edit_dots(&ov, pr);
+        d.dots(&dots.face_off, 2.2, c(0x101010));
+        d.dots(&dots.face_on, 2.2, c(0xffa028));
+        d.dots(&dots.plain, 3.0, c(0xbbbbbb));
+        d.dots(&dots.plain, 2.3, c(0x101010));
+        d.dots(&dots.picked, 4.2, c(0xffffff));
+        d.dots(&dots.picked, 3.2, c(0xffa028));
+    }
+
+    /// The points and face dots the current select mode shows, in screen units (from the cached projections).
+    /// A mesh with more than `DENSE_POINTS` visible points / face dots shows only the picked ones.
+    fn edit_dots(&self, ov: &super::overlay_cache::EditOverlay, pr: &Proj) -> EditDots {
+        let mut out = EditDots::default();
+        match self.ed.mode {
+            SelectMode::Face if self.view.xray => {
+                let dots = ov.face_dots(self, pr);
+                if dots.len() > DENSE_POINTS {
+                    for i in &self.ed.select.faces {
+                        if let Ok(k) = dots.binary_search_by_key(i, |q| q.0) {
+                            out.face_on.push(dots[k].1);
+                        }
+                    }
+                } else {
+                    for (i, s) in dots {
+                        if self.ed.select.faces.contains(i) { out.face_on.push(*s) } else { out.face_off.push(*s) }
                     }
                 }
-            } else {
-                for (i, s) in dots {
-                    if self.ed.select.faces.contains(i) { on.push(*s) } else { off.push(*s) }
+            }
+            SelectMode::Vertex => {
+                let pts = ov.points(self, pr);
+                for (k, s) in pts.screen.iter().enumerate() {
+                    if s[0].is_nan() {
+                        continue;
+                    }
+                    let on = self.ed.select.verts.get(k).copied().unwrap_or(false);
+                    if pts.dense && !on {
+                        continue;
+                    }
+                    if on { out.picked.push(*s) } else { out.plain.push(*s) }
                 }
             }
-            d.dots(&off, 2.2, c(0x101010));
-            d.dots(&on, 2.2, c(0xffa028));
+            _ => {}
         }
-        if self.ed.mode != SelectMode::Vertex {
-            return;
+        out
+    }
+
+    /// Paints the dense edit overlay (wire, picked edges, points, face dots) as one cached image over the viewport.
+    /// False when it cannot (no viewport yet): the caller then draws the vector way.
+    fn draw_edit_image(&self, d: &mut Dl, ov: &super::overlay_cache::EditOverlay, pr: &Proj, segs: &[[f32; 4]], chosen: Option<&std::rc::Rc<Vec<[f32; 4]>>>, wire_col: Hsla) -> bool {
+        let Some(area) = self.vp else { return false };
+        // Physical pixels per UI unit, as the GPU image uses; capped so a huge window cannot make a huge canvas.
+        let mut s = self.gpu.scale.clamp(0.5, 2.0);
+        if area[2] * area[3] * s * s > 12_000_000.0 {
+            s = (12_000_000.0 / (area[2] * area[3])).sqrt().clamp(0.4, 2.0);
         }
-        // Points are one rounded quad each (`Dl::dots`), projected once per view. A mesh with more than
-        // `DENSE_POINTS` visible points shows only the picked ones: the rest is a smear.
-        let pts = ov.points(self, pr);
-        let (mut plain, mut picked) = (vec![], vec![]);
-        for (k, s) in pts.screen.iter().enumerate() {
-            if s[0].is_nan() {
-                continue;
+        let (w, h) = (((area[2] * s).round() as u32).max(1), ((area[3] * s).round() as u32).max(1));
+        let mut k = forge_geometry::fast::Fp::new();
+        k.u64(ov.key).u64(self.selection_key()).bool(self.view.xray).bool(self.wire_only()).usize(w as usize).usize(h as usize).f32(s);
+        let rgb = |col: u32| [(col >> 16) as u8, (col >> 8) as u8, col as u8];
+        let wire = if self.wire_only() { rgb(0xf2f2f2) } else { rgb(0x0a0a0a) };
+        let _ = wire_col;
+        let img = self.overlay_image(k.finish(), w, h, |cv| {
+            let p = |x: f32, y: f32| [(x - area[0]) * s, (y - area[1]) * s];
+            for g in segs {
+                cv.line(p(g[0], g[1]), p(g[2], g[3]), s, wire);
             }
-            let on = self.ed.select.verts.get(k).copied().unwrap_or(false);
-            if pts.dense && !on {
-                continue;
+            if let Some(ch) = chosen {
+                for g in ch.iter() {
+                    cv.line(p(g[0], g[1]), p(g[2], g[3]), 2.0 * s, rgb(0xffa028));
+                }
             }
-            if on { picked.push(*s) } else { plain.push(*s) }
+            let dots = self.edit_dots(ov, pr);
+            let mut disc = |pts: &[[f32; 2]], r: f32, col: u32| {
+                for q in pts {
+                    cv.disc(p(q[0], q[1]), r * s, rgb(col));
+                }
+            };
+            disc(&dots.face_off, 2.2, 0x101010);
+            disc(&dots.face_on, 2.2, 0xffa028);
+            disc(&dots.plain, 3.0, 0xbbbbbb);
+            disc(&dots.plain, 2.3, 0x101010);
+            disc(&dots.picked, 4.2, 0xffffff);
+            disc(&dots.picked, 3.2, 0xffa028);
+        });
+        match img {
+            Some(img) => {
+                d.image(area, img);
+                true
+            }
+            None => false,
         }
-        d.dots(&plain, 3.0, c(0xbbbbbb));
-        d.dots(&plain, 2.3, c(0x101010));
-        d.dots(&picked, 4.2, c(0xffffff));
-        d.dots(&picked, 3.2, c(0xffa028));
     }
 
     pub(crate) fn draw_camera(&self, d: &mut Dl, pr: &Proj) {

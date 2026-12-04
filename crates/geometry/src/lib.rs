@@ -22,6 +22,7 @@ pub mod obj;
 pub mod path;
 pub mod polygon2d;
 pub mod quad_sphere;
+pub mod canvas;
 pub mod raster;
 pub mod region;
 pub mod select;
