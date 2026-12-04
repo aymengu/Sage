@@ -182,10 +182,21 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
 /// `verts` are world points. With an occluder, only the parts not behind a face are kept.
 /// `faces_key` is `fast::faces_key(faces)` when the caller already has it (the edit mesh's, once per frame); `None` hashes here.
 pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], faces_key: Option<u64>, occ: Option<&Occluder>) -> Vec<[f32; 4]> {
+    let edges = silhouette_edge_list(pr, verts, faces, faces_key);
+    segments_of_edges(pr, verts, &edges, occ)
+}
+
+/// The silhouette edges (vertex index pairs) seen from the view, before any hidden-line test. Does not depend on an occluder.
+pub(crate) fn silhouette_edge_list(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], faces_key: Option<u64>) -> Vec<(usize, usize)> {
     // Normals and centres are cached per mesh (an orbit frame is one flat pass); same flags as computing them here.
     let eye = if pr.ortho { forge_geometry::normals::Eye::Dir(pr.b.ph) } else { forge_geometry::normals::Eye::Point(pr.e) };
+    forge_geometry::normals::outline_edges_cached_fk(verts, faces, eye, faces_key)
+}
+
+/// Screen segments of the silhouette edges; with an occluder only the parts not behind a face are kept.
+pub(crate) fn segments_of_edges(pr: &Proj, verts: &[V3], edges: &[(usize, usize)], occ: Option<&Occluder>) -> Vec<[f32; 4]> {
     let mut out = vec![];
-    for (a, b) in forge_geometry::normals::outline_edges_cached_fk(verts, faces, eye, faces_key) {
+    for &(a, b) in edges {
         match occ {
             Some(o) => o.segments_into(pr, verts[a], verts[b], &mut out),
             None => out.extend(pr.line(verts[a], verts[b])),
@@ -195,15 +206,10 @@ pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>],
 }
 
 impl Blender {
-    /// The depth buffer of EVERY visible mesh (the edited one from its working copy, the others from the
-    /// document), so one object hides the outline of another behind it. `None` in X-ray.
-    pub(crate) fn occluder_scene(&self, pr: &Proj) -> Option<Rc<Occluder>> {
-        if self.view.xray {
-            return None;
-        }
-        self.vp?;
-        // Kept under a key of everything the fill reads: the view, the edit mesh (`overlay_key`) and each other
-        // visible mesh (its cache serial + transform probe, `gpu_geometry`; a mesh changed in the document gets a new one).
+    /// The key `occluder_scene` keeps its depth buffer under: everything the fill reads: the view, the edit mesh
+    /// (`overlay_key`) and each other visible mesh (its cache serial + transform probe, `gpu_geometry`; a mesh
+    /// changed in the document gets a new one).
+    fn occluder_scene_key(&self, pr: &Proj) -> u64 {
         let mut h = forge_geometry::fast::Fp::new();
         h.u64(self.overlay_key(pr)).bool(self.visible(self.mesh_slot));
         for i in self.others() {
@@ -219,7 +225,50 @@ impl Blender {
                 }
             }
         }
-        let key = h.finish();
+        h.finish()
+    }
+
+    /// The Object Mode outline of a lone mesh when its depth buffer has to be built this frame: the depth fill
+    /// (several threads inside) runs on a helper thread while this thread finds the silhouette edges (normals + edge
+    /// table, which keep their caches in this thread), so the two no longer add up. Same buffer, same edges, same
+    /// segments as the sequential path. `None` when that does not apply (X-ray, other meshes, hidden mesh, buffer
+    /// already cached): the caller takes the plain path.
+    pub(crate) fn outline_overlapped(&self, pr: &Proj, verts: &[V3]) -> Option<Vec<[f32; 4]>> {
+        if self.view.xray || !self.others().is_empty() || !self.visible(self.mesh_slot) {
+            return None;
+        }
+        let r = self.vp?;
+        let key = self.occluder_scene_key(pr);
+        if self.ovc.scene_occ.borrow().as_ref().is_some_and(|(k, _)| *k == key) {
+            return None;
+        }
+        let faces = &self.ed.mesh.faces;
+        let fk = self.edit_mesh_fp().1;
+        let cell = (r[2].max(r[3]) / 900.0).max(1.0);
+        // Timed as one stage: it holds the fill and the edge search that ran beside it.
+        let _s = super::bench::span("occluder_scene");
+        let (edges, occ) = std::thread::scope(|s| {
+            let fill = s.spawn(move || {
+                let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
+                fill_faces(&mut buf, pr, verts, faces);
+                Occluder { buf }
+            });
+            let edges = silhouette_edge_list(pr, verts, faces, Some(fk));
+            (edges, fill.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+        });
+        let occ = Rc::new(occ);
+        *self.ovc.scene_occ.borrow_mut() = Some((key, occ.clone()));
+        Some(segments_of_edges(pr, verts, &edges, Some(&occ)))
+    }
+
+    /// The depth buffer of EVERY visible mesh (the edited one from its working copy, the others from the
+    /// document), so one object hides the outline of another behind it. `None` in X-ray.
+    pub(crate) fn occluder_scene(&self, pr: &Proj) -> Option<Rc<Occluder>> {
+        if self.view.xray {
+            return None;
+        }
+        self.vp?;
+        let key = self.occluder_scene_key(pr);
         if let Some((k, o)) = self.ovc.scene_occ.borrow().as_ref() {
             if *k == key {
                 return Some(o.clone());

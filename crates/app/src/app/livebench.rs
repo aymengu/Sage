@@ -24,7 +24,7 @@ const MIN_FRAMES: usize = 5;
 const MAX_SECS: f32 = 3.0;
 /// The running row shows the speed over this many latest frames.
 const LIVE_WINDOW: usize = 20;
-const PANEL_W: f32 = 404.0;
+const PANEL_W: f32 = 470.0;
 const ROW_H: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -386,7 +386,7 @@ impl Blender {
         let running = self.live.running();
         let mode = self.live.mode;
         let rows: Vec<Row> = if self.live.rows[mode].is_empty() { self.live.sizes().into_iter().map(Row::new).collect() } else { self.live.rows[mode].clone() };
-        let ph = 96.0 + rows.len() as f32 * ROW_H + 72.0;
+        let ph = 96.0 + rows.len() as f32 * ROW_H + 88.0;
         let (ax, ay, aw) = self.vp.map_or((0.0, 30.0, w), |v| (v[0], v[1], v[2]));
         let px = (ax + aw - PANEL_W - 10.0).clamp(4.0, (w - PANEL_W - 4.0).max(4.0));
         let py = (ay + 10.0).min((h - ph - 4.0).max(4.0));
@@ -449,7 +449,7 @@ impl Blender {
 
         // Table.
         let hy = py + 86.0;
-        for (tx, t) in [(12.0, "Polygons"), (168.0, "FPS"), (206.0, "ms"), (244.0, "1% low"), (292.0, "GPU ms"), (344.0, "CPU ms")] {
+        for (tx, t) in [(12.0, "Polygons"), (184.0, "FPS"), (230.0, "ms"), (276.0, "1% low"), (332.0, "GPU ms"), (392.0, "CPU ms")] {
             d.text(px + tx, hy, t, 9.0, c(0x8a8a8a), 0);
         }
         d.line([px + 8.0, hy + 8.0], [px + PANEL_W - 8.0, hy + 8.0], 1.0, c(0x333333));
@@ -461,36 +461,47 @@ impl Blender {
             }
             d.text(px + 12.0, cy, &compact(if r.polys > 0 { r.polys } else { r.want }), 10.0, c(0xe4e4e4), 0);
             match r.step {
-                Step::Waiting => d.text(px + 168.0, cy, "-", 10.0, c(0x5a5a5a), 0),
-                Step::Building => d.text(px + 168.0, cy, "building the mesh ...", 10.0, c(0xbdbdbd), 0),
+                Step::Waiting => d.text(px + 184.0, cy, "-", 10.0, c(0x5a5a5a), 0),
+                Step::Building => d.text(px + 184.0, cy, "building the mesh ...", 10.0, c(0xbdbdbd), 0),
                 Step::Running | Step::Done => {
                     let (f, col) = bar(r.fps);
-                    d.rect([px + 60.0, cy - 4.5, 100.0, 9.0], 2.0, c(0x2a2a2a));
+                    d.rect([px + 60.0, cy - 4.5, 112.0, 9.0], 2.0, c(0x2a2a2a));
                     if r.fps > 0.0 {
-                        d.rect([px + 60.0, cy - 4.5, 100.0 * f, 9.0], 2.0, c(col));
+                        d.rect([px + 60.0, cy - 4.5, 112.0 * f, 9.0], 2.0, c(col));
                     }
                     let live = r.step == Step::Running;
                     let txt = if r.fps > 0.0 { format!("{:.1}", r.fps) } else { "...".to_string() };
-                    d.text(px + 168.0, cy, &txt, 10.0, if live { c(0xffffff) } else { c(col) }, 0);
+                    d.text(px + 184.0, cy, &txt, 10.0, if live { c(0xffffff) } else { c(col) }, 0);
                     if r.fps > 0.0 {
-                        d.text(px + 206.0, cy, &format!("{:.1}", r.ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 230.0, cy, &format!("{:.1}", r.ms), 10.0, c(0xe4e4e4), 0);
                     }
                     if !live {
-                        d.text(px + 244.0, cy, &format!("{:.1}", r.low_fps), 10.0, c(0xe4e4e4), 0);
-                        d.text(px + 292.0, cy, &format!("{:.1}", r.gpu_ms), 10.0, c(0xe4e4e4), 0);
-                        d.text(px + 344.0, cy, &format!("{:.1}", r.cpu_ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 276.0, cy, &format!("{:.1}", r.low_fps), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 332.0, cy, &format!("{:.1}", r.gpu_ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 392.0, cy, &format!("{:.1}", r.cpu_ms), 10.0, c(0xe4e4e4), 0);
                     }
                 }
             }
         }
         let fy = py + 96.0 + rows.len() as f32 * ROW_H + 10.0;
         d.text(px + 12.0, fy, if running { "Esc or Stop ends it. The row in blue is live (last 20 frames)." } else { "Your scene is put back when it ends. Close the panel with F9." }, 9.0, c(0x8a8a8a), 0);
-        d.text(px + 12.0, fy + 14.0, "ms = a whole frame; GPU = solid render + read-back; CPU = the app's render() call. ms - CPU = paint + present.", 9.0, c(0x8a8a8a), 0);
+        d.text(px + 12.0, fy + 14.0, "ms = whole frame; GPU = solid render + read-back; CPU = the render() call.", 9.0, c(0x8a8a8a), 0);
+        d.text(px + 12.0, fy + 28.0, "ms - CPU = paint + present. 60 Hz vsync rounds a frame up in 16.7 ms steps.", 9.0, c(0x8a8a8a), 0);
         // The slowest stages of the last finished row (they nest, so they do not add up).
         if let Some(r) = rows.iter().rev().find(|r| r.step == Step::Done && !r.stages.is_empty()) {
             let top: Vec<String> = r.stages.iter().take(4).map(|(k, v)| format!("{k} {v:.1}")).collect();
-            d.text(px + 12.0, fy + 28.0, &format!("{}: {}", compact(r.polys), top.join("  |  ")), 9.0, c(0xbdbdbd), 0);
-            d.text(px + 12.0, fy + 42.0, "The report file is also saved in the Sage config folder (livebench_report.txt).", 9.0, c(0x8a8a8a), 0);
+            d.text(px + 12.0, fy + 42.0, &fit(&format!("{}: {}", compact(r.polys), top.join("  |  ")), 92), 9.0, c(0xbdbdbd), 0);
+            d.text(px + 12.0, fy + 56.0, "Report file: livebench_report.txt in the Sage config folder.", 9.0, c(0x8a8a8a), 0);
         }
     }
+}
+
+/// `t` cut to at most `max` characters (with "..."), so a line never runs past the panel edge.
+fn fit(t: &str, max: usize) -> String {
+    if t.chars().count() <= max {
+        return t.to_string();
+    }
+    let mut o: String = t.chars().take(max.saturating_sub(3)).collect();
+    o.push_str("...");
+    o
 }

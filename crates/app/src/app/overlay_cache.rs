@@ -470,6 +470,9 @@ impl Blender {
         let build = || {
             let _s = super::bench::span("outline");
             let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
+            if let Some(segs) = self.outline_overlapped(pr, &verts) {
+                return clip_segments(segs, self.vp);
+            }
             let occ = self.occluder_scene(pr);
             clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, Some(self.edit_mesh_fp().1), occ.as_deref()), self.vp)
         };
