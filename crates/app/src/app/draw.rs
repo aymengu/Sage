@@ -50,16 +50,13 @@ impl Blender {
             obs.push((if self.editing() { -1e9 } else { pr.q(self.obj_wpos(self.mesh_slot))[2] }, 1));
         }
         // Every other mesh of the scene (read from the document); kinds 0 / 1 / 2 are camera / active mesh / light.
-        if !self.world() {
-            for i in self.others() {
-                obs.push((pr.q(self.obj_wpos(i))[2], OTHER_MESH + i));
-            }
+        for i in self.others() {
+            obs.push((pr.q(self.obj_wpos(i))[2], OTHER_MESH + i));
         }
-        // The Test world hides the camera and light: they are not part of it.
-        if v.overlays && !v.cam && !self.world() && self.visible(0) {
+        if v.overlays && !v.cam && self.visible(0) {
             obs.push((pr.q(self.obj_pos(0))[2], 0));
         }
-        if v.overlays && !self.world() && self.visible(2) {
+        if v.overlays && self.visible(2) {
             obs.push((pr.q(self.obj_pos(2))[2], 2));
         }
         obs.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -120,10 +117,6 @@ impl Blender {
 
     pub(crate) fn draw_cube(&self, d: &mut Dl, pr: &Proj) {
         let v = &self.view;
-        // The test world's 1500+ cage quads would only cover the surface with black lines.
-        if self.world() && v.shading != 0 && !self.editing() {
-            return;
-        }
         // Overlays off: the cage's wire is an overlay in solid / material view. (Wireframe shading IS the wire.)
         if !v.overlays && v.shading != 0 {
             return;

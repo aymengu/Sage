@@ -1,13 +1,11 @@
 use crate::app::SelOp;
 
-/// `TestWorld` has no menu entry or button any more (the Test world is not part of the everyday UI);
-/// the command and `load_test_world` stay for README item 1a.
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Cmd {
     New, Save, SaveAs, Open, OpenRecent(usize), Quit, UiUp, UiDown, UiReset, Undo, Redo, HideSel, HideUns, Deselect, UnhideAll, Restore, Render, Start, End, Play,
     Wire, Xray, Overlays, Gizmo, ResetView, Frame, Help, ModeObject, ModeEdit, ModeSculpt, Del, ClearLoc,
-    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Duplicate, Fill, MakeRound, Inset, Bevel, LoopCut, PatchSurface, PatchFast, TestWorld, SelMode(u8), CopyDetail, PasteDetail, Clipboard, SelectCopies, ReplaceCopies, SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeMenu, MergeCenter, MergeCursor, MergeCollapse, MergeFirst, MergeLast, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
+    ClearRot, ClearScl, Snap, SelObj(usize), AddObj(usize), SelNext, ImportObj, ClearImport, EditImported, Extrude, Duplicate, Fill, MakeRound, Inset, Bevel, LoopCut, PatchSurface, PatchFast, SelMode(u8), CopyDetail, PasteDetail, Clipboard, SelectCopies, ReplaceCopies, SelLoop, SelLinked, SelMore, SelLess, SelRing, SelFaceLoop, MergeMenu, MergeCenter, MergeCursor, MergeCollapse, MergeFirst, MergeLast, MergeDist, EdgeSlide, VertexSlide, CreaseUp, CreaseDown,
 }
 
 #[derive(Clone, Copy)]

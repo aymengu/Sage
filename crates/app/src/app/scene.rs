@@ -1,5 +1,5 @@
 //! Scene state, the single undo timeline and save/load. Object transforms, keyframes, visibility and
-//! existence (delete / add) and the Test world flag (`ObjectRole`) are document state; `Snap` keeps the
+//! existence (delete / add) are document state; `Snap` keeps the
 //! object selection and which document object each slot names (README What next 0b).
 //!
 //! **Undo has one timeline** (`Blender.tl`, `forge_core::Timeline`): a step is app state (`Snap`),
@@ -221,17 +221,6 @@ impl Blender {
         }
     }
 
-    /// Give slot `i` a role inside the open group (`Timeline::begin`); the Test world is the cube
-    /// slot's `ObjectRole::EndlessWorld`. A deleted slot has no object to change.
-    pub(crate) fn live_role(&mut self, i: usize, role: ObjectRole) {
-        if !self.exists(i) {
-            return;
-        }
-        if let Err(e) = self.tl.live(&mut self.proj, Box::new(SetRole { id: self.objs[i], role })) {
-            self.say(format!("Role: {e}"));
-        }
-    }
-
     /// Start an undoable object change whose ops follow often (a drag): see `Timeline::begin`.
     pub(crate) fn begin_xf(&mut self, label: &str) {
         let before = self.snapshot();
@@ -261,17 +250,6 @@ impl Blender {
     // ── undo / redo / scene ──
     pub(crate) fn snapshot(&self) -> Snap {
         Snap { objs: self.objs.clone(), sel: self.sel, mesh_slot: self.mesh_slot }
-    }
-
-    /// Leaving the Test world (undo, open): its camera sits at walking height, which would be inside the
-    /// restored object, so the view from before the world comes back. `was` is `world()` from BEFORE the
-    /// history moved: the flag is the document's now, so it is already the new value when this runs.
-    fn leave_world_view(&mut self, was: bool) {
-        if was && !self.world() {
-            if let Some(v) = self.wld.view_before.clone() {
-                self.view = v;
-            }
-        }
     }
 
     pub(crate) fn apply_snap(&mut self, s: Snap) {
@@ -347,8 +325,8 @@ impl Blender {
         added
     }
 
-    /// Inside an open group (`Timeline::begin`): give slot `i` an object when it has none (Test world
-    /// and import work on the cube, which may have been deleted).
+    /// Inside an open group (`Timeline::begin`): give slot `i` an object when it has none (import works
+    /// on the cube, which may have been deleted).
     pub(crate) fn live_add(&mut self, i: usize) {
         if self.exists(i) {
             return;
@@ -407,13 +385,12 @@ impl Blender {
     }
 
     pub(crate) fn undo_step(&mut self) {
-        let (now, was) = (self.snapshot(), self.world());
+        let now = self.snapshot();
         match self.tl.undo(&mut self.proj, &mut self.ed, move || now) {
             Some(m) => {
                 if let Some(s) = m.restore {
                     self.apply_snap(s);
                 }
-                self.leave_world_view(was);
                 self.follow_project(m.mesh);
                 self.say("Undo");
             }
@@ -422,13 +399,12 @@ impl Blender {
     }
 
     pub(crate) fn redo_step(&mut self) {
-        let (now, was) = (self.snapshot(), self.world());
+        let now = self.snapshot();
         match self.tl.redo(&mut self.proj, &mut self.ed, move || now) {
             Some(m) => {
                 if let Some(s) = m.restore {
                     self.apply_snap(s);
                 }
-                self.leave_world_view(was);
                 self.follow_project(m.mesh);
                 self.say("Redo");
             }

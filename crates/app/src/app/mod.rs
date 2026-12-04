@@ -18,7 +18,6 @@ mod multi;
 mod outliner;
 mod regionsel;
 mod files;
-mod test_world;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
 pub(crate) use regionsel::SelOp;
@@ -31,8 +30,7 @@ use crate::prelude::*;
 // ───────────────────────── app state ─────────────────────────
 /// App state that does not live in the `Project` yet (README, What next 0b-app): the object
 /// selection and which document object each slot names. Transforms, keyframes, visibility (step 4a),
-/// existence (step 4b: a deleted slot has no object in the document) and the Test world flag (step 5:
-/// the cube object's `ObjectRole`) are in the `Project`. The mesh and its edit selection are NOT here: they are the `Project` mesh and
+/// existence (step 4b: a deleted slot has no object in the document) are in the `Project`. The mesh and its edit selection are NOT here: they are the `Project` mesh and
 /// `Blender.ed`, and undo reaches them through `Blender.tl` (see `scene.rs`).
 #[derive(Clone)]
 pub(crate) struct Snap {
@@ -40,7 +38,7 @@ pub(crate) struct Snap {
     /// again names a NEW object (ids are never reused), so the ids travel with undo / redo.
     pub(crate) objs: Vec<ObjectId>,
     pub(crate) sel: Option<usize>,
-    /// Which slot the edit session / Test world work on (`Blender.mesh_slot`), so undo and redo put it back.
+    /// Which slot the edit session works on (`Blender.mesh_slot`), so undo and redo put it back.
     pub(crate) mesh_slot: usize,
 }
 #[derive(Clone)]
@@ -151,7 +149,7 @@ pub(crate) struct Blender {
     proj: Project,
     /// The document objects of the three fixed slots (camera, cube, light).
     objs: Vec<ObjectId>,
-    /// Which slot holds the object the edit session, sculpt, import and the Test world work on (it was
+    /// Which slot holds the object the edit session, sculpt and import work on (it was
     /// the constant `SLOT_CUBE`). Still always `SLOT_CUBE`; 6f lets the user pick another mesh object.
     pub(crate) mesh_slot: usize,
     /// The editable object: the working copy (`ed.mesh`), the edit-mode selection (`ed.select`) and
@@ -169,8 +167,6 @@ pub(crate) struct Blender {
     ann: Vec<Vec<[f32; 2]>>,
     meas: Vec<V3>,
     snap: bool,
-    /// The endless world's window and player (see `test_world.rs`).
-    wld: test_world::WorldState,
     /// UI scale: the whole interface is laid out in units and painted `ui` times larger.
     pub(crate) ui: f32,
     toast: Option<(String, Instant)>,
@@ -243,7 +239,6 @@ impl Blender {
             ann: vec![],
             meas: vec![],
             snap: false,
-            wld: test_world::WorldState::new(),
             ui: UI_SCALE_DEFAULT,
             toast: Some(("Welcome — press F1 for shortcuts".to_string(), Instant::now())),
             help: false,
@@ -280,13 +275,6 @@ impl Blender {
 
     pub(crate) fn visible(&self, i: usize) -> bool {
         self.exists(i) && !self.is_hidden(i)
-    }
-
-    /// Is the editable object the endless Test world? The flag is the cube object's role in the
-    /// document (`SetRole`), so it undoes with the mesh it describes. It hides the cage wireframe and
-    /// enables fly keys and a deeper zoom. A deleted cube is not a world.
-    pub(crate) fn world(&self) -> bool {
-        self.proj.doc().object(self.objs[self.mesh_slot]).is_some_and(|o| o.role == ObjectRole::EndlessWorld)
     }
 
     pub(crate) fn editing(&self) -> bool {
