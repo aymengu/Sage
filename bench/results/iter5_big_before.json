@@ -1,0 +1,4 @@
+[
+{"target":"5m","polygons":5001414,"objects":1,"verts":5001416,"reps":3,"key_ms":36.504,"occlude_ms":165.801,"outline_ms":145.096,"canvas_ms":26.741,"orbit_frame_ms":380.696,"orbit_frame_min_ms":378.610,"orbit_fps":2.63,"orbit_1pct_low_fps":2.60,"hover_fps":27.4,"cpu_pct":130,"peak_rss_mib":817,"bench_seconds":3.88,"gpu_pct":null,"vram_mib":null},
+{"target":"10m","polygons":10000086,"objects":1,"verts":10000088,"reps":3,"key_ms":75.834,"occlude_ms":382.011,"outline_ms":350.596,"canvas_ms":26.539,"orbit_frame_ms":921.532,"orbit_frame_min_ms":907.888,"orbit_fps":1.09,"orbit_1pct_low_fps":1.07,"hover_fps":13.2,"cpu_pct":126,"peak_rss_mib":1528,"bench_seconds":8.85,"gpu_pct":null,"vram_mib":null}
+]
