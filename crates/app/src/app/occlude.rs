@@ -182,9 +182,8 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
 pub(crate) fn silhouette_segments(pr: &Proj, verts: &[V3], faces: &[Vec<usize>], occ: Option<&Occluder>) -> Vec<[f32; 4]> {
     // Normals and centres are cached per mesh (an orbit frame is one flat pass); same flags as computing them here.
     let eye = if pr.ortho { forge_geometry::normals::Eye::Dir(pr.b.ph) } else { forge_geometry::normals::Eye::Point(pr.e) };
-    let front = forge_geometry::normals::front_flags_cached(verts, faces, eye);
     let mut out = vec![];
-    for (a, b) in forge_geometry::fast::silhouette_edges_cached(faces, &front, verts.len()) {
+    for (a, b) in forge_geometry::normals::outline_edges_cached(verts, faces, eye) {
         match occ {
             Some(o) => o.segments_into(pr, verts[a], verts[b], &mut out),
             None => out.extend(pr.line(verts[a], verts[b])),

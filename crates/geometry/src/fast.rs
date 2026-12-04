@@ -315,6 +315,24 @@ impl SilhouetteTopo {
 /// every frame (a drag) never pays the build and costs the same as `silhouette_edges` plus one fingerprint.
 /// Same result as `silhouette_edges`.
 pub fn silhouette_edges_cached(faces: &[Vec<usize>], front: &[bool], vert_count: usize) -> Vec<(usize, usize)> {
+    // Small meshes never use the cache: skip the fingerprint for them.
+    let key = if faces.len() < 20_000 { 0 } else { faces_key(faces) };
+    silhouette_edges_cached_keyed(faces, front, vert_count, key)
+}
+
+/// Fingerprint of a face list alone (what `silhouette_edges_cached_keyed` and the normals cache are keyed on).
+pub fn faces_key(faces: &[Vec<usize>]) -> u64 {
+    Fp::new().faces(faces).finish()
+}
+
+/// Fingerprint of a point list alone.
+pub fn points_key(points: &[[f32; 3]]) -> u64 {
+    Fp::new().points(points).finish()
+}
+
+/// `silhouette_edges_cached` with the face fingerprint (`faces_key(faces)`) already computed by the caller, so a
+/// caller that also needs it for something else walks the faces once. `faces_key` is ignored below 20 000 faces.
+pub fn silhouette_edges_cached_keyed(faces: &[Vec<usize>], front: &[bool], vert_count: usize, faces_key: u64) -> Vec<(usize, usize)> {
     use std::cell::RefCell;
     use std::rc::Rc;
     struct Cache {
@@ -328,7 +346,7 @@ pub fn silhouette_edges_cached(faces: &[Vec<usize>], front: &[bool], vert_count:
     if faces.len() < 20_000 {
         return silhouette_edges(faces, front, vert_count);
     }
-    let key = Fp::new().usize(vert_count).faces(faces).finish();
+    let key = Fp::new().u64(faces_key).usize(vert_count).finish();
     let hit = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let i = c.topos.iter().position(|(k, _)| *k == key)?;

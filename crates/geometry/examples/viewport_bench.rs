@@ -168,6 +168,18 @@ fn outline(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], topo: &SilhouetteTopo, b
     let tt = std::env::var("SUB").is_ok().then(Instant::now);
     // REF_FRONT=1 = the old per-frame normals + centroid gather (same flags); default = cached frame data.
     let eye = forge_geometry::normals::Eye::Point(cam.e);
+    // OUTLINE=old / new: time the whole app path (normals + adjacency, fingerprints included) as the app calls it.
+    if let Ok(mode) = std::env::var("OUTLINE") {
+        let t = Instant::now();
+        let edges = if mode == "old" {
+            let front = forge_geometry::normals::front_flags_cached(pos, faces, eye);
+            forge_geometry::fast::silhouette_edges_cached(faces, &front, pos.len())
+        } else {
+            forge_geometry::normals::outline_edges_cached(pos, faces, eye)
+        };
+        if std::env::var("SUB").is_ok() { eprintln!("  outline_full {:.1}ms ({} edges)", t.elapsed().as_secs_f64()*1e3, edges.len()); }
+        return edges.len();
+    }
     let front: Vec<bool> = if std::env::var("REF_FRONT").is_ok() {
         forge_geometry::normals::front_flags(pos, faces, eye)
     } else {
