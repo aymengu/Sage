@@ -385,17 +385,13 @@ impl Project {
         Ok((ops, new_id))
     }
 
-    /// Duplicate every selected object as one undo step (Shift+D on a selection). Each copy is made
-    /// like [`Project::duplicate_object`]; names stay unique inside the batch; when an object and its
-    /// parent are both selected the copy hangs under the parent's COPY (the group keeps its shape),
-    /// otherwise under the original parent. The copies become the selection. An empty selection is
-    /// `Ok(vec![])` and no step. All-or-nothing.
-    pub fn duplicate_selected(&mut self) -> Result<Vec<ObjectId>, OpError> {
-        let mut ids: Vec<ObjectId> = self.doc.selection().to_vec();
+    /// The ops that copy every object in `ids` (as [`Project::duplicate_selected`] does, without the
+    /// selection change) and the (original, copy) pairs, parents before children. Names stay unique inside
+    /// the batch; a copy hangs under its parent's COPY when that parent is copied too, otherwise under the
+    /// original parent. Nothing changes until the caller runs the ops.
+    pub fn duplicate_ops_many(&mut self, ids: &[ObjectId]) -> Result<(Vec<Box<dyn Op>>, Vec<(ObjectId, ObjectId)>), OpError> {
+        let mut ids: Vec<ObjectId> = ids.to_vec();
         ids.dedup();
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
         for id in &ids {
             self.doc.object(*id).ok_or(OpError::MissingObject(*id))?;
         }
@@ -412,7 +408,7 @@ impl Project {
         let mut copy_of = std::collections::HashMap::new();
         let mut names: Vec<String> = Vec::new();
         let mut ops: Vec<Box<dyn Op>> = Vec::new();
-        let mut made = Vec::new();
+        let mut made: Vec<(ObjectId, ObjectId)> = Vec::new();
         for id in ids {
             let mut object = self.doc.object(id).expect("checked above").clone();
             let animation = self.doc.animation(id).cloned();
@@ -436,8 +432,27 @@ impl Project {
                 ops.push(Box::new(SetAnimation { id: new_id, animation }));
             }
             copy_of.insert(id, new_id);
-            made.push(new_id);
+            made.push((id, new_id));
         }
+        Ok((ops, made))
+    }
+
+    /// Duplicate every selected object as one undo step (Shift+D on a selection). Each copy is made
+    /// like [`Project::duplicate_object`]; names stay unique inside the batch; when an object and its
+    /// parent are both selected the copy hangs under the parent's COPY (the group keeps its shape),
+    /// otherwise under the original parent. The copies become the selection. An empty selection is
+    /// `Ok(vec![])` and no step. All-or-nothing.
+    pub fn duplicate_selected(&mut self) -> Result<Vec<ObjectId>, OpError> {
+        let mut ids: Vec<ObjectId> = self.doc.selection().to_vec();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        for id in &ids {
+            self.doc.object(*id).ok_or(OpError::MissingObject(*id))?;
+        }
+        let (mut ops, pairs) = self.duplicate_ops_many(&ids)?;
+        let made: Vec<ObjectId> = pairs.iter().map(|(_, copy)| *copy).collect();
         ops.push(Box::new(SetSelection { ids: made.clone() }));
         self.execute("Duplicate", Batch::new(ops))?;
         Ok(made)
