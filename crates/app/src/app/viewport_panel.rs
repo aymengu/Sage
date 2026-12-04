@@ -43,16 +43,16 @@ impl Blender {
         d.clip = None;
         // text overlay
         let ox = x + tbw + 8.0;
-        d.text(ox, y + hh + 12.0, &self.view.name(), 10.0, c(0xe4e4e4), 0);
+        d.text_outlined(ox, y + hh + 12.0, &self.view.name(), 10.0, c(0xe4e4e4), 0);
         if self.gpu.on {
             let (gw, gh) = self.gpu.size;
             let imp = self.gpu.import_name().map(|n| format!("  |  {n}")).unwrap_or_default();
             let patch = if self.gpu.patch_on && !self.gpu.patch_info.is_empty() { format!("  |  Patch  {}", self.gpu.patch_info) } else { String::new() };
-            d.text(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}{patch}", self.gpu.ms), 10.0, c(0x8cc63e), 0);
+            d.text_outlined(ox, y + hh + 48.0, &format!("GPU solid  {gw}x{gh}  {:.1} ms{imp}{patch}", self.gpu.ms), 10.0, c(0x8cc63e), 0);
         }
-        d.text(ox, y + hh + if self.gpu.on { 60.0 } else { 48.0 }, &self.polygon_stats(), 10.0, c(0xcccccc), 0);
+        d.text_outlined(ox, y + hh + if self.gpu.on { 60.0 } else { 48.0 }, &self.polygon_stats(), 10.0, c(0xcccccc), 0);
         let sn = self.sel.map(|i| self.obj_name(i)).unwrap_or_default();
-        d.text(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);
+        d.text_outlined(ox, y + hh + 24.0, &format!("(1) Collection | {sn}"), 10.0, c(0xe8a04c), 0);
         if self.edit {
             let s = &self.ed.select;
             // The crease of the picked edges stays on screen: one value when they agree, "mixed" when not.
@@ -65,9 +65,9 @@ impl Blender {
                     None => "    Crease  mixed".to_string(),
                 }
             };
-            d.text(ox, y + hh + 36.0, &format!("Vertices  {}/{}    Edges  {}    Faces  {}/{}{crease}", s.vert_count(), self.ed.mesh.pos.len(), s.edges.len(), s.faces.len(), self.ed.mesh.faces.len()), 10.0, c(0xcccccc), 0);
+            d.text_outlined(ox, y + hh + 36.0, &format!("Vertices  {}/{}    Edges  {}    Faces  {}/{}{crease}", s.vert_count(), self.ed.mesh.pos.len(), s.edges.len(), s.faces.len(), self.ed.mesh.faces.len()), 10.0, c(0xcccccc), 0);
         } else if self.sculpt {
-            d.text(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
+            d.text_outlined(ox, y + hh + 36.0, "Vertices  8    Faces  6", 10.0, c(0xcccccc), 0);
         }
         // The rectangle of a box select that is being dragged (a press that has moved a little).
         if let Some(Drag::Box(a, _)) = self.drag {
