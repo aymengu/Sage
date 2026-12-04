@@ -156,20 +156,39 @@ impl Blender {
         d.text(x + 10.0, y + 14.0, "Outliner", 10.0, c(0x9a9a9a), 0);
         d.rect([x + 8.0, y + 31.0, 10.0, 8.0], 1.0, c(0xf0d070));
         d.text(x + 24.0, y + 35.0, "Collection", 11.0, c(0xd6d6d6), 0);
+        if matches!(self.drag, Some(Drag::Row(i)) if self.mv >= 4.0 && self.drop_target(i, self.mouse) == Some(None)) {
+            d.frame([x + 2.0, y + 24.0, w - 4.0, 18.0], 2.0, 1.2, c(0x3d6fe0));
+        }
+        self.out_rect = Some(r);
         let rows = self.outliner_rows();
-        for (k, i) in rows.into_iter().enumerate() {
+        self.out_scroll = self.out_scroll.min(rows.len().saturating_sub(self.out_capacity().max(1)));
+        let dragging = match self.drag {
+            Some(Drag::Row(i)) if self.mv >= 4.0 => Some((i, self.drop_target(i, self.mouse))),
+            _ => None,
+        };
+        for (k, (i, depth)) in rows.into_iter().skip(self.out_scroll).enumerate() {
             let yy = y + 52.0 + 18.0 * k as f32;
             if yy + 9.0 > y + h {
-                break; // no scrolling yet: rows below the panel are not drawn
+                break;
             }
+            let ind = 12.0 * depth as f32;
             let row = [x + 2.0, yy - 9.0, w - 4.0, 18.0];
+            if dragging.is_some_and(|(_, t)| t == Some(Some(i))) {
+                d.frame(row, 2.0, 1.2, c(0x3d6fe0));
+            }
             if self.sel == Some(i) {
                 d.rect(row, 2.0, c(0x4a3b2f));
             } else if self.hov(row) {
                 d.rect(row, 2.0, c(0x252525));
             }
             d.hit(row, Act::Sel(i));
-            let ic = [x + 24.0, yy];
+            if self.has_children(i) {
+                let folded = self.collapsed.contains(&self.objs[i]);
+                let fr = [x + 6.0 + ind, yy - 8.0, 14.0, 16.0];
+                d.tri([fr[0] + 7.0, yy], 3.0, if folded { 0.0 } else { 1.0 }, c(0xb0b0b0));
+                d.hit(fr, Act::Fold(i));
+            }
+            let ic = [x + 24.0 + ind, yy];
             let oc = c(0xe8a04c);
             // The icon follows what the document says the object IS, not which slot it sits in.
             match self.proj.doc().object(self.objs[i]).map(|o| &o.kind) {
@@ -194,8 +213,9 @@ impl Blender {
                 Some((s, buf)) if *s == i => format!("{buf}|"),
                 _ => self.obj_name(i),
             };
-            d.text(x + 38.0, yy, &label, 11.0, col, 0);
+            d.text(x + 38.0 + ind, yy, &label, 11.0, col, 0);
             let ex = x + w - 20.0;
+
             let ec = if self.is_hidden(i) { c(0x5a5a5a) } else { c(0xd0d0d0) };
             icon_eye(d, [ex, yy], !self.is_hidden(i), ec);
             let er = [ex - 9.0, yy - 9.0, 18.0, 18.0];

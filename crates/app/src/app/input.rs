@@ -32,6 +32,14 @@ impl Blender {
             Act::Sel(i) => {
                 self.set_visible("Show", |k| (k == i).then_some(true));
                 self.select_slot(Some(i));
+                self.drag = Some(Drag::Row(i));
+            }
+            Act::Fold(i) => {
+                let id = self.objs[i];
+                match self.collapsed.iter().position(|c| *c == id) {
+                    Some(k) => drop(self.collapsed.remove(k)),
+                    None => self.collapsed.push(id),
+                }
             }
             Act::Eye(i) => {
                 let hide = !self.is_hidden(i);
@@ -253,7 +261,7 @@ impl Blender {
                 self.num_set(kind, ax as usize, v0 + (p[0] - x0) * speed);
             }
             Some(Drag::Scrub(tr, ppf)) => self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32),
-            Some(Drag::Box(..)) | None => {}
+            Some(Drag::Box(..)) | Some(Drag::Row(_)) | None => {}
         }
     }
 
@@ -277,6 +285,13 @@ impl Blender {
             }
             return;
         }
+        if let Some(Drag::Row(i)) = self.drag {
+            self.drag = None;
+            if self.mv >= 4.0 {
+                self.outliner_drop(i, self.mouse);
+            }
+            return;
+        }
         if let Some(Drag::Giz) = self.drag {
             if self.mv < 4.0 {
                 if let Some(d) = self.gz_axis.take() {
@@ -297,6 +312,12 @@ impl Blender {
         if self.modal.as_ref().is_some_and(|m| m.pre.is_some()) {
             if dy != 0.0 {
                 self.modal_step(if dy > 0.0 { 1 } else { -1 });
+            }
+            return;
+        }
+        if self.out_rect.is_some_and(|r| inr(r, p)) {
+            if dy != 0.0 {
+                self.outliner_scroll(dy > 0.0);
             }
             return;
         }

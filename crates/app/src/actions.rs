@@ -15,6 +15,8 @@ pub(crate) enum Act {
     Cmd(Cmd),
     Tab(usize),
     Sel(usize),
+    /// Outliner: fold / unfold the children of slot i.
+    Fold(usize),
     Eye(usize),
     Tool(usize),
     Brush(usize),

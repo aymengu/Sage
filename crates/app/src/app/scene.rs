@@ -156,13 +156,6 @@ impl Blender {
         }
     }
 
-    /// The slots to list in the outliner, in the document's order (creation order: ids only grow), so a
-    /// camera or light added after a delete shows up at the end like in Blender. Slots without an object
-    /// are not listed.
-    pub(crate) fn outliner_rows(&self) -> Vec<usize> {
-        self.proj.doc().objects().filter_map(|(id, _)| self.objs.iter().position(|o| *o == id)).collect()
-    }
-
     /// Is slot `i` hidden (the document's `visible` flag is off)?
     pub(crate) fn is_hidden(&self, i: usize) -> bool {
         !self.proj.doc().object(self.objs[i]).is_none_or(|o| o.visible)
@@ -338,7 +331,18 @@ impl Blender {
     pub(crate) fn delete_slot(&mut self, i: usize) {
         let before = self.snapshot();
         let name = self.obj_name(i); // read before the object leaves the document
-        match self.tl.execute(&mut self.proj, "Delete", Box::new(RemoveObject { id: self.objs[i] }), Some(before)) {
+        // Children move up to the deleted object's parent without moving in the world (RemoveObject refuses a parent).
+        let id = self.objs[i];
+        let up = self.proj.doc().object(id).and_then(|o| o.parent);
+        let mut ops: Vec<Box<dyn Op>> = vec![];
+        for k in self.proj.doc().children_of(id) {
+            match self.proj.reparent_ops(k, up) {
+                Ok(o) => ops.extend(o),
+                Err(e) => return self.say(format!("Delete: {e}")),
+            }
+        }
+        ops.push(Box::new(RemoveObject { id }));
+        match self.tl.execute(&mut self.proj, "Delete", Box::new(Batch::new(ops)), Some(before)) {
             Ok(()) => {
                 self.sel = None;
                 self.follow_project(true);

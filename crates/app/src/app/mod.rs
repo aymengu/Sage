@@ -15,6 +15,7 @@ mod modeling;
 mod clipboard;
 mod occlude;
 mod multi;
+mod outliner;
 mod test_world;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;
@@ -89,6 +90,8 @@ pub(crate) enum Drag {
     /// Edit Mode press in the viewport: where it started and whether Shift was held. A release after
     /// a click (little movement) is the old click select, after a drag it is a box select.
     Box([f32; 2], bool),
+    /// Outliner row pressed: a release after a real drag reparents it onto the row under the mouse.
+    Row(usize),
 }
 pub(crate) struct GAx {
     pub(crate) x: f32,
@@ -121,6 +124,10 @@ pub(crate) struct Blender {
     pub(crate) clipboard: Clipboard,
     /// Outliner rename in progress (F2): slot and the text typed so far. Enter = one `SetName` step, Esc = nothing.
     pub(crate) rename: Option<(usize, String)>,
+    /// Outliner: objects whose children are folded away, first visible row, and where the panel is (for the wheel and drops).
+    pub(crate) collapsed: Vec<ObjectId>,
+    pub(crate) out_scroll: usize,
+    pub(crate) out_rect: Option<R4>,
     saved: Option<Saved>,
     edit: bool,
     /// The document: today it holds the editable object as one mesh object (more in What next 0b).
@@ -182,6 +189,9 @@ impl Blender {
             slide_alt: false,
             clipboard: Clipboard::load(),
             rename: None,
+            collapsed: vec![],
+            out_scroll: 0,
+            out_rect: None,
             saved: None,
             edit: false,
             ed,
