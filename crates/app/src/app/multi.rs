@@ -81,6 +81,20 @@ impl Blender {
         doc.object(self.objs[i]).and_then(|o| o.parent).and_then(|p| doc.world_matrix_at(p, self.frame))
     }
 
+    /// Is an ancestor of slot `i` selected too? Such an object follows its parent when the selection moves.
+    pub(crate) fn ancestor_selected(&self, i: usize) -> bool {
+        let doc = self.proj.doc();
+        let sel: Vec<ObjectId> = self.sel_slots().into_iter().filter(|k| self.exists(*k)).map(|k| self.objs[k]).collect();
+        let mut cur = doc.object(self.objs[i]).and_then(|o| o.parent);
+        while let Some(p) = cur {
+            if sel.contains(&p) {
+                return true;
+            }
+            cur = doc.object(p).and_then(|o| o.parent);
+        }
+        false
+    }
+
     /// A step (direction) in world space as the same step in the space slot `i`'s own position is
     /// measured in, i.e. through its parent (G / R on a child of a moved or turned parent).
     pub(crate) fn dir_to_parent(&self, i: usize, w: V3) -> V3 {

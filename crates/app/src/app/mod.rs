@@ -55,6 +55,8 @@ pub(crate) struct Modal {
     pub(crate) scl: V3,
     pub(crate) cv: Vec<V3>,
     pub(crate) sel: Vec<usize>,
+    /// Object G: the other selected objects that move with the active one, with their own start positions.
+    pub(crate) others: Vec<(usize, V3)>,
     /// Set while an inset / bevel / loop cut runs (it rebuilds its result from this).
     pub(crate) pre: Option<Box<EditPre>>,
     /// Esc puts this back instead of only undoing the move: the mesh, selection and select mode from

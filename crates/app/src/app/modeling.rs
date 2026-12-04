@@ -338,6 +338,7 @@ impl Blender {
             scl: self.cube_scl(),
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
+            others: vec![],
             pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, even: false, flip: false, guide: None, sticky: None })),
             back: None,
             label: "",
