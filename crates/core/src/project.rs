@@ -478,6 +478,9 @@ impl Project {
             for ((a, b), c) in &other.creases {
                 edit.creases.insert((a + offset, b + offset), *c);
             }
+            for (a, b) in &other.loose {
+                edit.loose.insert((a + offset, b + offset));
+            }
         }
         let mesh = edit.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?;
         // Children that are being joined go first (RemoveObject refuses a parent that still has children).
@@ -665,6 +668,7 @@ impl Project {
             out.pos.clear();
             out.faces.clear();
             out.creases.clear();
+            out.loose.clear();
             let faces: Vec<&Vec<usize>> = edit.faces.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(_, f)| f).collect();
             for f in &faces {
                 for &v in f.iter() {
@@ -687,16 +691,30 @@ impl Project {
                     out.creases.insert((map[*a].min(map[*b]), map[*a].max(map[*b])), *c);
                 }
             }
+            // A loose edge goes with the piece that holds both its ends.
+            for (a, b) in &edit.loose {
+                if map[*a] < usize::MAX - 1 && map[*b] < usize::MAX - 1 {
+                    out.loose.insert((map[*a].min(map[*b]), map[*a].max(map[*b])));
+                }
+            }
             out
         };
         // The original keeps piece 0 plus every vertex no face uses.
         let used: std::collections::BTreeSet<usize> = edit.faces.iter().flatten().copied().collect();
         let mut first = build(&|i| face_piece[i] == 0);
+        // Where each old point sits in `first` (the points of piece 0 in order, then the ones no face uses).
+        let in_first: std::collections::BTreeSet<usize> = edit.faces.iter().enumerate().filter(|(i, _)| face_piece[*i] == 0).flat_map(|(_, f)| f.iter().copied()).collect();
+        let mut map0 = vec![usize::MAX; n];
+        for (k, v) in in_first.iter().enumerate() {
+            map0[*v] = k;
+        }
         for v in 0..n {
             if !used.contains(&v) {
                 first.pos.push(edit.pos[v]);
+                map0[v] = first.pos.len() - 1;
             }
         }
+        first.loose = edit.loose.iter().filter(|(a, b)| map0[*a] != usize::MAX && map0[*b] != usize::MAX).map(|(a, b)| (map0[*a].min(map0[*b]), map0[*a].max(map0[*b]))).collect();
         let animation = self.doc.animation(id).cloned();
         let mut ops: Vec<Box<dyn Op>> = vec![Box::new(SetMesh { id: mesh_id, mesh: Arc::new(first.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?) })];
         let mut made: Vec<ObjectId> = Vec::new();

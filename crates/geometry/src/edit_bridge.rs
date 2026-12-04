@@ -16,6 +16,7 @@ impl EditMesh {
             pos: m.positions().iter().map(|p| p.to_array()).collect(),
             faces: m.iter_faces().map(|f| f.iter().map(|v| *v as usize).collect()).collect(),
             creases: m.creases().iter().map(|((a, b), v)| ((*a as usize, *b as usize), *v)).collect(),
+            loose: m.loose_edges().iter().map(|(a, b)| (*a as usize, *b as usize)).collect(),
         }
     }
 
@@ -36,6 +37,7 @@ impl EditMesh {
                 out.set_crease(a, b, 0.0);
             }
             self.write_creases(&mut out);
+            self.write_loose(&mut out)?;
             return Ok(out);
         }
         let n = self.pos.len();
@@ -52,13 +54,28 @@ impl EditMesh {
         let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
         let mut out = Mesh::from_polygons(self.pos.iter().map(|p| Vec3::from_array(*p)).collect(), &refs)?;
         self.write_creases(&mut out);
+        self.write_loose(&mut out)?;
         Ok(out)
     }
 
     fn same_topology(&self, m: &Mesh) -> bool {
         self.pos.len() == m.point_count()
             && self.faces.len() == m.face_count()
+            && self.loose.len() == m.loose_edges().len()
+            && m.loose_edges().iter().all(|(a, b)| self.loose.contains(&(*a as usize, *b as usize)))
             && self.faces.iter().zip(m.iter_faces()).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| *x == *y as usize))
+    }
+
+    /// The loose edges that are not an edge of a face (one that became a face edge is just that).
+    fn write_loose(&self, out: &mut Mesh) -> Result<(), MeshError> {
+        let mut edges = vec![];
+        for (a, b) in &self.loose {
+            let (Ok(a), Ok(b)) = (u32::try_from(*a), u32::try_from(*b)) else { continue };
+            if !self.has_edge(a as usize, b as usize) {
+                edges.push((a, b));
+            }
+        }
+        out.set_loose_edges(&edges)
     }
 
     /// Creases on edges the mesh has; entries for edges that no longer exist are dropped.

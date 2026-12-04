@@ -80,6 +80,7 @@ impl Blender {
         self.ed.mesh.pos = cv;
         self.ed.mesh.faces = cf;
         self.ed.mesh.creases.clear();
+        self.ed.mesh.loose.clear();
         // The mesh and the world role (a document op in the same group) undo together. Walking only re-centres the working copy
         // (see `world_step`): that is session state and is never committed.
         if let Err(e) = self.tl.commit_joined(&mut self.ed, &mut self.proj, "Test world") {
