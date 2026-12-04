@@ -427,6 +427,7 @@ impl Blender {
                 "l" if !rep && over_vp && self.edit && m.shift => self.select_rings(false),
                 "l" if !rep && over_vp && self.edit => self.select_linked(),
                 "x" if !rep && over_vp && self.edit => self.dissolve_selected(),
+                "f" if !rep && !m.shift && over_vp && self.edit => self.fill_selected(),
                 "c" if !rep && m.shift && over_vp && self.edit => self.select_copies_selected(),
                 "c" if !rep && over_vp && self.edit => self.copy_detail_selected(),
                 "v" if !rep && m.shift && self.edit => self.toggle_clipboard(),
