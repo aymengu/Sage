@@ -199,7 +199,7 @@ impl Blender {
             }
             if self.is_mesh(i) {
                 let hit = if i == self.mesh_slot {
-                    let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+                    let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
                     mesh_in_region(&pr, occ.as_ref(), region, &verts, &self.ed.mesh.faces)
                 } else {
                     self.world_mesh(i).is_some_and(|wm| mesh_in_region(&pr, occ.as_ref(), region, &wm.verts, &wm.faces))

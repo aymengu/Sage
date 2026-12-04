@@ -113,7 +113,7 @@ fn hash_pairs<'a>(n: usize, it: impl Iterator<Item = &'a (usize, usize)>) -> u64
 impl EditOverlay {
     /// The edit mesh's points in world space (the object transform applied), once per view.
     pub(crate) fn verts(&self, b: &Blender) -> &[V3] {
-        self.verts.get_or_init(|| b.ed.mesh.pos.iter().map(|q| b.cube_t(*q)).collect())
+        self.verts.get_or_init(|| b.cube_world(&b.ed.mesh.pos))
     }
 
     /// The visible points (flag per point) and visible edges, as `edit_topo_with` finds them.
@@ -421,7 +421,7 @@ impl Blender {
     /// to be in the key).
     pub(crate) fn outline_segments(&self, pr: &Proj) -> (Segs, Rc<PathCache>) {
         let build = || {
-            let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+            let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
             let occ = self.occluder_scene(pr);
             clip_segments(super::occlude::silhouette_segments(pr, &verts, &self.ed.mesh.faces, occ.as_ref()), self.vp)
         };

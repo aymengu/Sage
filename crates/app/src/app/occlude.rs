@@ -213,7 +213,7 @@ impl Blender {
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
         if self.visible(self.mesh_slot) {
-            let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+            let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
             fill_faces(&mut buf, pr, &verts, &self.ed.mesh.faces);
         }
         for i in self.others() {
@@ -231,7 +231,7 @@ impl Blender {
             return None;
         }
         let r = self.vp?;
-        let verts: Vec<V3> = mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.cube_world(&mesh.pos);
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let mut buf = DepthBuffer::new(r[0], r[1], r[2], r[3], cell);
         fill_faces(&mut buf, pr, &verts, &mesh.faces);

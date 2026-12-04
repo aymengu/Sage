@@ -53,7 +53,7 @@ impl Blender {
     /// The vertices and edges of the faces that face the camera. With an occluder (solid view) anything
     /// hidden behind another face is left out, so picking and drawing agree with what is on screen.
     pub(crate) fn edit_topo_with(&self, pr: &Proj, occ: Option<&Occluder>) -> (Vec<bool>, Vec<(usize, usize)>) {
-        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
         let mut vis = vec![false; self.ed.mesh.pos.len()];
         let wn = self.world_normals(&verts);
         let see = |p: V3| occ.is_none_or(|o| o.point_visible(pr, p));
@@ -324,7 +324,7 @@ impl Blender {
 
     /// The faces that face the camera (all of them in X-ray), as vertex lists in world space.
     pub(crate) fn front_faces(&self, pr: &Proj) -> Vec<(usize, Vec<V3>)> {
-        let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+        let verts: Vec<V3> = self.cube_world(&self.ed.mesh.pos);
         let wn = self.world_normals(&verts);
         let mut out = vec![];
         for (i, f) in self.ed.mesh.faces.iter().enumerate() {
@@ -708,9 +708,17 @@ impl Blender {
             cen = add(cen, *v);
         }
         cen = mul(cen, 1.0 / self.ed.mesh.pos.len().max(1) as f32);
-        let mut nv = self.ed.mesh.pos.clone();
-        for i in 0..self.ed.mesh.pos.len() {
-            let q = pr.q(self.cube_t(self.ed.mesh.pos[i]));
+        // Everything that does not change per point is worked out once: the object's pose (it used to be looked up
+        // in the document for EVERY point), the grab brushes' rotation and scale. Points are edited in place:
+        // each new position depends only on that point's own old one and `cen`.
+        let xf = self.slot_xf(self.mesh_slot);
+        let (rot, scl, par) = (self.cube_rot(), self.cube_scl(), self.parent_world(self.mesh_slot));
+        let grab = matches!(self.brush, 2 | 6);
+        let brush = self.brush;
+        let mut pos = std::mem::take(&mut self.ed.mesh.pos);
+        for p in pos.iter_mut() {
+            let old = *p;
+            let q = pr.q(xf.apply(old));
             if !pr.ok(q) {
                 continue;
             }
@@ -721,29 +729,30 @@ impl Blender {
             }
             let t = 1.0 - dd / rad;
             let f = t * t * (3.0 - 2.0 * t);
-            let o = sub(self.ed.mesh.pos[i], cen);
+            let o = sub(old, cen);
             let l = dot(o, o).sqrt().max(1e-4);
-            match self.brush {
+            let mut new = old;
+            match brush {
                 0 | 1 | 8 => {
                     if sg < 0.0 && l < 0.3 {
                         continue;
                     }
-                    nv[i] = add(self.ed.mesh.pos[i], mul(o, f * k * sg * 1.5 / l));
+                    new = add(old, mul(o, f * k * sg * 1.5 / l));
                 }
-                3 => nv[i] = add(self.ed.mesh.pos[i], mul(sub(cen, self.ed.mesh.pos[i]), (f * k * 2.0).min(1.0))),
-                2 | 6 => {
+                3 => new = add(old, mul(sub(cen, old), (f * k * 2.0).min(1.0))),
+                2 | 6 if grab => {
                     let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
                     let kk = depth / pr.fp;
                     let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
-                    let l0 = rotinv(self.dir_to_parent(self.mesh_slot, w), self.cube_rot());
-                    let lv = [l0[0] / self.cube_scl()[0], l0[1] / self.cube_scl()[1], l0[2] / self.cube_scl()[2]];
-                    nv[i] = add(self.ed.mesh.pos[i], mul(lv, f));
+                    let l0 = rotinv(Transform::world_dir_to_parent(par, Vec3::from(w)).to_array(), rot);
+                    let lv = [l0[0] / scl[0], l0[1] / scl[1], l0[2] / scl[2]];
+                    new = add(old, mul(lv, f));
                 }
                 _ => {}
             }
-            nv[i] = nv[i].map(|x| x.clamp(-4.0, 4.0));
+            *p = new.map(|x| x.clamp(-4.0, 4.0));
         }
-        self.ed.mesh.pos = nv;
+        self.ed.mesh.pos = pos;
     }
 
     // ── gizmo ──
