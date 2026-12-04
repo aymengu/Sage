@@ -149,12 +149,21 @@ impl Blender {
         }
     }
 
-    /// Ctrl X in Edit Mode: dissolve the selected edges (merge the faces on both sides), or in vertex mode the selected two-edge vertices. One undo step.
+    /// Ctrl X in Edit Mode: dissolve the selected edges (merge the faces on both sides), or in vertex mode the selected two-edge vertices.
+    /// Loose geometry in the selection is deleted first: picked loose edges (edge mode), or in vertex mode the loose edges leaving picked
+    /// vertices and picked lone points. One undo step.
     pub(crate) fn dissolve_selected(&mut self) {
         if !self.edit {
             return self.say("Dissolve works in Edit Mode");
         }
         let mut m = self.edit_mesh();
+        // Loose edges and lone points go first (no renumbering, so the picked indices stay valid for the dissolve below).
+        let (verts, edges) = match self.ed.mode {
+            SelectMode::Vertex => (self.ed.select.verts.clone(), BTreeSet::new()),
+            SelectMode::Edge => (vec![], self.ed.select.edges.clone()),
+            SelectMode::Face => (vec![], BTreeSet::new()),
+        };
+        let gone = m.remove_loose(&verts, &edges);
         // Vertex mode dissolves the two-edge vertices (what dissolving a loop leaves behind), edge mode the edges,
         // face mode merges the picked faces (only the edges between two picked faces go).
         let res = match self.ed.mode {
@@ -162,13 +171,22 @@ impl Blender {
             SelectMode::Edge => m.dissolve_edges(&self.ed.select),
             SelectMode::Face => m.dissolve_faces(&self.ed.select.faces),
         };
+        // Nothing to dissolve is fine when loose geometry went: free points are dropped and the rest stays picked.
+        let res = match res {
+            Err(_) if gone > 0 => Ok(m.compact(&[])),
+            other => other,
+        };
         match res {
             Err(e) => self.say(e),
             Ok(new) => {
                 self.ed.checkpoint();
                 self.put_edit_mesh(m, &new, &BTreeSet::new());
-                self.commit_edit("Dissolve", None);
-                self.say("Dissolved the selection");
+                self.commit_edit(if gone > 0 { "Delete" } else { "Dissolve" }, None);
+                if gone > 0 {
+                    self.say(format!("Deleted {gone} loose edge(s) / point(s)"));
+                } else {
+                    self.say("Dissolved the selection");
+                }
             }
         }
     }
