@@ -45,6 +45,10 @@ impl Render for Blender {
                 this.on_down(e, cx);
                 cx.notify();
             }))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, e: &MouseDownEvent, _w, cx| {
+                this.on_mouse4(e);
+                cx.notify();
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _w, cx| {
                 this.on_up(e);
                 cx.notify();

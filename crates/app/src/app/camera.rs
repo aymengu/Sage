@@ -56,9 +56,60 @@ impl Blender {
         forge_geometry::normals::outward_face_normals(verts, &self.ed.mesh.faces)
     }
 
+    /// `.` / View > Frame Selected / mouse 4: in Edit Mode with something picked, centre on the picked points and zoom
+    /// so they fit (a lone point gets the zoom of a half-unit shape); otherwise centre on the selected object.
     pub(crate) fn frame_selected(&mut self) {
+        if let Some((c, r)) = self.edit_selection_bounds() {
+            self.view.t = c;
+            self.view.zoom = (2.9 / r.max(0.5)).clamp(0.05, 80.0);
+            return;
+        }
         self.view.t = self.sel.map(|i| self.obj_pos(i)).unwrap_or([0.0; 3]);
         self.view.zoom = if self.sel.is_some() { 2.9 } else { 1.0 };
+    }
+
+    /// Centre and radius (world space) of everything picked in Edit Mode: picked points plus the corners of picked
+    /// edges and faces. None when not editing or nothing is picked.
+    fn edit_selection_bounds(&self) -> Option<(V3, f32)> {
+        if !self.editing() {
+            return None;
+        }
+        let (s, m) = (&self.ed.select, &self.ed.mesh);
+        let mut on = vec![false; m.pos.len()];
+        let mut mark = |v: usize| {
+            if let Some(f) = on.get_mut(v) {
+                *f = true;
+            }
+        };
+        for (v, p) in s.verts.iter().enumerate() {
+            if *p {
+                mark(v);
+            }
+        }
+        for (a, b) in &s.edges {
+            mark(*a);
+            mark(*b);
+        }
+        for f in &s.faces {
+            for v in m.faces.get(*f).into_iter().flatten() {
+                mark(*v);
+            }
+        }
+        let world = self.proj.doc().pose_at(self.objs[self.mesh_slot], self.frame).map_or(Mat4::IDENTITY, |t| t.matrix());
+        let pts: Vec<V3> = on.iter().enumerate().filter(|(_, p)| **p).map(|(v, _)| world.transform_point3(Vec3::from(m.pos[v])).to_array()).filter(|p| p.iter().all(|c| c.is_finite())).collect();
+        if pts.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in &pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        let r = pts.iter().map(|p| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt()).fold(0.0, f32::max);
+        Some((c, r))
     }
 
     pub(crate) fn snap_view(&mut self, d: V3) {

@@ -272,7 +272,7 @@ impl Blender {
             let rows = [
                 ("G / R / S", "Grab / rotate / scale (X Y Z axis)"), ("Tab", "Toggle Edit Mode / next object"), ("A · Alt A", "Select all / none (edit)"), ("1 · 2 · 3", "Vertex / edge / face select (edit)"),
                 ("O", "Proportional editing (edit)"), ("X / Del", "Delete"), ("H · Alt H · Shift H", "Hide · unhide · hide unselected"),
-                ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera (1 3: not in edit)"), (". · Home", "Frame selected · reset view"),
+                ("1 3 7 (Ctrl) · 5 · 0", "Front / right / top · ortho · camera (1 3: not in edit)"), (". · Mouse 4 · Home", "Frame selected (the picked points in edit) · reset view"),
                 ("Shift Z · Alt Z", "Wireframe · X-Ray"), ("Space · Shift Space", "Play · play reverse"), ("[ ]  ·  Up / Down", "Step 1 · jump 10 frames"),
                 ("I", "Insert / remove keyframe"), ("Q", "Cycle tool"), ("Shift Tab", "Toggle snap"), ("Ctrl Z · Ctrl Shift Z", "Undo · redo"), ("Shift E", "Crease selected edges (edit)"), ("E · I · Ctrl B · Ctrl R", "Extrude · inset · bevel · loop cut (edit)"), ("Shift D", "Duplicate selection and move it (edit)"), ("M · Shift M", "Merge menu (center, cursor, collapse, first, last) · merge by distance (edit)"), ("F", "Fill a face from 3+ picked points or a loop of edges, or join two points (edit)"), ("Ctrl click · Ctrl drag", "Take items out of the selection (edit)"), ("Shift L · Ctrl L", "Select edge loop · select linked (edit)"), ("Ctrl C · Ctrl V · Ctrl Shift V", "Copy · paste a detail · clipboard (edit)"), ("Ctrl Shift C · Ctrl Shift R", "Select copies of a piece · replace them (edit)"),
                 ("Ctrl S / O / N", "Save / open / new"), ("F12", "Render image"), ("Ctrl Alt + / - / 0", "UI larger / smaller / default"), ("Ctrl PgUp / PgDn", "Switch workspace"), ("F1 · ?", "This window"),
@@ -317,7 +317,7 @@ pub(crate) fn menu_items(id: usize) -> Vec<(&'static str, &'static str, Cmd)> {
         3 => vec![("UI Larger", "Ctrl Alt +", Cmd::UiUp), ("UI Smaller", "Ctrl Alt -", Cmd::UiDown), ("UI Default Size", "Ctrl Alt 0", Cmd::UiReset)],
         4 => vec![("Keyboard Shortcuts", "F1", Cmd::Help)],
         10 => vec![("Object Mode", "Tab", Cmd::ModeObject), ("Edit Mode", "Tab", Cmd::ModeEdit), ("Sculpt Mode", "", Cmd::ModeSculpt)],
-        11 => vec![("Solid / Wireframe", "Shift Z", Cmd::Wire), ("X-Ray", "Alt Z", Cmd::Xray), ("Overlays", "", Cmd::Overlays), ("Gizmo", "", Cmd::Gizmo), ("Patch Surface", "Shift P", Cmd::PatchSurface), ("Frame Selected", ".", Cmd::Frame), ("Reset View", "Home", Cmd::ResetView)],
+        11 => vec![("Solid / Wireframe", "Shift Z", Cmd::Wire), ("X-Ray", "Alt Z", Cmd::Xray), ("Overlays", "", Cmd::Overlays), ("Gizmo", "", Cmd::Gizmo), ("Patch Surface", "Shift P", Cmd::PatchSurface), ("Frame Selected", ". / Mouse 4", Cmd::Frame), ("Reset View", "Home", Cmd::ResetView)],
         12 => vec![("Camera", "", Cmd::SelObj(SLOT_CAMERA)), ("Sphere", "", Cmd::SelObj(SLOT_CUBE)), ("Light", "", Cmd::SelObj(SLOT_LIGHT)), ("Next", "Tab", Cmd::SelNext), ("None", "Alt A", Cmd::Deselect)],
         13 => vec![("Camera", "", Cmd::AddObj(SLOT_CAMERA)), ("Sphere", "", Cmd::AddObj(SLOT_CUBE)), ("Light", "", Cmd::AddObj(SLOT_LIGHT))],
         _ => vec![("Hide", "H", Cmd::HideSel), ("Unhide All", "Alt H", Cmd::UnhideAll), ("Delete", "X", Cmd::Del), ("Clear Location", "Alt G", Cmd::ClearLoc), ("Clear Rotation", "Alt R", Cmd::ClearRot), ("Clear Scale", "Alt S", Cmd::ClearScl), ("Snap On / Off", "Shift Tab", Cmd::Snap)],

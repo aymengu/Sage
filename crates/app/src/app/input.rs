@@ -111,6 +111,15 @@ impl Blender {
         }
     }
 
+    /// Mouse 4 (the thumb "back" button) over the viewport: frame what is selected, like `.`.
+    pub(crate) fn on_mouse4(&mut self, e: &MouseDownEvent) {
+        let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
+        self.mouse = p;
+        if self.modal.is_none() && self.menu.is_none() && !self.help && self.vp.is_some_and(|v| inr(v, p)) {
+            self.frame_selected();
+        }
+    }
+
     pub(crate) fn on_down(&mut self, e: &MouseDownEvent, cx: &mut App) {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         self.mouse = p;
