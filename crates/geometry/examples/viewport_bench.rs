@@ -12,7 +12,7 @@
 //! Frames: `hover` = key only (cache hit), `orbit` = key + occlude + outline + canvas (cache miss).
 
 use forge_geometry::canvas::Canvas;
-use forge_geometry::fast::{silhouette_edges, Fp};
+use forge_geometry::fast::{Fp, SilhouetteTopo};
 use forge_geometry::normals::outward_face_normals;
 use forge_geometry::raster::DepthBuffer;
 use std::time::Instant;
@@ -163,7 +163,7 @@ fn occlude(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], w: f32, h: f32) -> Depth
     buf
 }
 
-fn outline(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], buf: &DepthBuffer) -> usize {
+fn outline(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], topo: &SilhouetteTopo, buf: &DepthBuffer) -> usize {
     let tt = std::env::var("SUB").is_ok().then(Instant::now);
     let normals = outward_face_normals(pos, faces);
     let front: Vec<bool> = faces
@@ -183,7 +183,7 @@ fn outline(cam: &Cam, pos: &[V3], faces: &[Vec<usize>], buf: &DepthBuffer) -> us
         .collect();
     if let Some(t) = tt { eprintln!("  normals+front {:.1}ms", t.elapsed().as_secs_f64()*1e3); }
     let t2 = Instant::now();
-    let edges = silhouette_edges(faces, &front, pos.len());
+    let edges = topo.edges(&front);
     if tt.is_some() { eprintln!("  silhouette_edges {:.1}ms ({} edges)", t2.elapsed().as_secs_f64()*1e3, edges.len()); }
     let t3 = Instant::now();
     // visibility sampling like `Occluder::segments_into` (one sample per 2 px)
@@ -296,13 +296,17 @@ fn main() {
         let k = time(reps, || key(&pos, &faces));
         let o = time(reps, || occlude(&cam, &pos, &faces, w, h));
         let buf = occlude(&cam, &pos, &faces, w, h);
-        let l = time(reps, || outline(&cam, &pos, &faces, &buf));
+        let tb = Instant::now();
+        let topo = SilhouetteTopo::build(&faces, pos.len()).expect("topology");
+        let topo_ms = tb.elapsed().as_secs_f64() * 1e3; // once per mesh change, not per frame
+        eprintln!("  silhouette topology build {topo_ms:.1} ms (once per mesh change)");
+        let l = time(reps, || outline(&cam, &pos, &faces, &topo, &buf));
         let c = time(reps, || canvas_pass(w as u32, h as u32));
         // full orbit frame, measured end to end
         let orbit = time(reps, || {
             let kk = key(&pos, &faces);
             let b = occlude(&cam, &pos, &faces, w, h);
-            let kept = outline(&cam, &pos, &faces, &b);
+            let kept = outline(&cam, &pos, &faces, &topo, &b);
             (kk, kept, canvas_pass(w as u32, h as u32))
         });
         let wall = t0.elapsed().as_secs_f64();
