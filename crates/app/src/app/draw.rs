@@ -120,6 +120,11 @@ impl Blender {
         if !v.overlays && v.shading != 0 {
             return;
         }
+        // In Edit Mode the edit overlay draws the edges (dark, with the picked ones orange); the object's own
+        // orange cage wire underneath only made them look pale.
+        if self.editing() && v.overlays {
+            return;
+        }
         let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
         let sel = self.sel == Some(self.mesh_slot);
         let wn = self.world_normals(&verts);
@@ -128,7 +133,9 @@ impl Blender {
             let cen = mul(f.iter().fold([0.0_f32; 3], |a, k| add(a, verts[*k])), 1.0 / f.len().max(1) as f32);
             let n = wn[i];
             let front = if pr.ortho { dot(n, pr.b.ph) > 0.0 } else { dot(n, sub(pr.e, cen)) > 0.0 };
-            if front || v.xray {
+            // Hidden by depth (the occluder), not by facing, so the back of a wall keeps its edges.
+            let _ = front;
+            {
                 faces.push((i, f.iter().map(|k| pr.q(verts[*k])[2]).sum::<f32>()));
             }
         }
@@ -219,7 +226,8 @@ impl Blender {
                 }
             }
         }
-        d.lines(&segs, 1.0, c(0xf2f2f2));
+        // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
+        d.lines(&segs, 1.0, if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) });
         let chosen: Vec<[f32; 4]> = edges.iter().filter(|(a, b)| self.ed.select.edges.contains(&((*a).min(*b), (*a).max(*b)))).flat_map(|(a, b)| segs_of(*a, *b)).collect();
         d.lines(&chosen, 2.0, c(0xffa028));
         for (s, on) in face_dots {
