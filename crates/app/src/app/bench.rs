@@ -173,13 +173,14 @@ impl Blender {
         let stages = SPANS.with(|s| s.borrow().iter().map(|(k, v)| format!("\"{k}\":{:.2}", v / n)).collect::<Vec<_>>().join(","));
         let objects = (0..self.objs.len()).filter(|i| self.visible(*i)).count();
         println!(
-            "{{\"scenario\":\"{name}\",\"polygons\":{},\"objects\":{objects},\"frames\":{},\"seconds\":{wall:.2},\"fps\":{:.2},\"frame_ms\":{:.2},\"median_ms\":{median:.2},\"low1_fps\":{:.2},\"cpu_pct\":{:.0},\"gpu_pct\":null,\"vram_mib\":null,\"rss_mib\":{:.0},\"peak_rss_mib\":{:.0},\"stages_ms\":{{{stages}}}}}",
+            "{{\"scenario\":\"{name}\",\"polygons\":{},\"objects\":{objects},\"frames\":{},\"seconds\":{wall:.2},\"fps\":{:.2},\"frame_ms\":{:.2},\"median_ms\":{median:.2},\"low1_fps\":{:.2},\"cpu_pct\":{:.0},\"gpu_pct\":null,\"vram_mib\":null,\"mesh_buffers_mib\":{:.0},\"rss_mib\":{:.0},\"peak_rss_mib\":{:.0},\"stages_ms\":{{{stages}}}}}",
             self.ed.mesh.faces.len(),
             b.frames.len(),
             1000.0 * n / total.max(1e-9),
             total / n,
             1000.0 / low.max(1e-9),
             100.0 * (cpu_secs() - b.cpu0) / wall.max(1e-9),
+            self.gpu.mesh_bytes() as f64 / 1048576.0,
             mem_mib("VmRSS"),
             mem_mib("VmHWM"),
         );
