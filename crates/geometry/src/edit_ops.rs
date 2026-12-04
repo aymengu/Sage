@@ -1313,6 +1313,21 @@ impl EditMesh {
                     }
                 }
             }
+            // Two separate picked edges (a-b and c-d) bridge into one quad: a, b, then whichever of c / d is
+            // nearer b, so the picked edges stay sides and never become the crossing diagonals.
+            if ring.len() != verts.len() && verts.len() == 4 {
+                let picked: Vec<(usize, usize)> = all.iter().copied().filter(|(a, b)| verts.contains(a) && verts.contains(b)).collect();
+                if picked.len() == 2 && picked[0].0 != picked[1].0 && picked[0].0 != picked[1].1 && picked[0].1 != picked[1].0 && picked[0].1 != picked[1].1 {
+                    let ((a, b), (c, d)) = (picked[0], picked[1]);
+                    let dist = |x: usize, y: usize| {
+                        let e = sub(self.pos[x], self.pos[y]);
+                        dot(e, e)
+                    };
+                    let straight = dist(b, c) + dist(d, a);
+                    let crossed = dist(b, d) + dist(c, a);
+                    ring = if straight <= crossed { vec![a, b, c, d] } else { vec![a, b, d, c] };
+                }
+            }
             if ring.len() != verts.len() {
                 let pts: Vec<V3> = verts.iter().map(|v| self.pos[*v]).collect();
                 let c = mul(pts.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / pts.len() as f32);
@@ -2110,6 +2125,18 @@ mod tests {
         let pos = |v: usize| f.iter().position(|x| *x == v).unwrap();
         let d = (pos(0) as i32 - pos(1) as i32).rem_euclid(4);
         assert_eq!(d, 2, "0 and 1 are opposite corners, so they sit two places apart in the ring");
+        // Two separate edges bridge into a quad that keeps both as sides, even when the picked order of the
+        // far edge is the "crossed" one.
+        let mut m = EditMesh::new(vec![[0., 0., 0.], [1., 1., 0.], [1., 0., 0.], [0., 1., 0.]], vec![]);
+        m.loose.insert(key(0, 2));
+        m.loose.insert(key(1, 3));
+        m.fill(&flags(4, &[0, 1, 2, 3])).unwrap();
+        let f = &m.faces[0];
+        let side = |a: usize, b: usize| {
+            let (i, j) = (f.iter().position(|x| *x == a).unwrap(), f.iter().position(|x| *x == b).unwrap());
+            (i + 1) % 4 == j || (j + 1) % 4 == i
+        };
+        assert!(side(0, 2) && side(1, 3), "{f:?}");
         // The same points again: a face already exists there.
         assert!(m.fill(&flags(4, &[0, 1, 2, 3])).is_err());
         // Points on one line cannot make a face.
