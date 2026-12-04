@@ -13,6 +13,7 @@ pub(crate) enum SelOp {
     Set,
     Extend,
     Subtract,
+    Intersect,
 }
 
 impl Blender {
@@ -135,6 +136,10 @@ impl Blender {
                     Some(i)
                 }
             }
+            (SelOp::Intersect, Some(i)) => {
+                cur.retain(|k| *k == i);
+                cur.iter().next().copied()
+            }
             (SelOp::Subtract, Some(i)) => {
                 cur.remove(&i);
                 if self.sel == Some(i) { cur.iter().next().copied() } else { self.sel }
@@ -158,6 +163,7 @@ impl Blender {
                         cur.remove(h);
                     }
                 }
+                SelOp::Intersect => cur = cur.intersection(&hits).copied().collect(),
             }
             let active = self.sel.filter(|s| cur.contains(s)).or_else(|| cur.iter().next().copied());
             self.set_objects(active, cur);
