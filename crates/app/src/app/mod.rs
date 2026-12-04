@@ -14,6 +14,7 @@ mod gpu_view;
 mod modeling;
 mod clipboard;
 mod occlude;
+mod multi;
 mod test_world;
 use modeling::EditPre;
 pub(crate) use clipboard::Clipboard;

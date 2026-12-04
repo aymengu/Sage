@@ -152,13 +152,16 @@ impl Blender {
     }
 
     pub(crate) fn outliner(&mut self, d: &mut Dl, r: R4) {
-        let [x, y, w, _] = r;
+        let [x, y, w, h] = r;
         d.text(x + 10.0, y + 14.0, "Outliner", 10.0, c(0x9a9a9a), 0);
         d.rect([x + 8.0, y + 31.0, 10.0, 8.0], 1.0, c(0xf0d070));
         d.text(x + 24.0, y + 35.0, "Collection", 11.0, c(0xd6d6d6), 0);
         let rows = self.outliner_rows();
         for (k, i) in rows.into_iter().enumerate() {
             let yy = y + 52.0 + 18.0 * k as f32;
+            if yy + 9.0 > y + h {
+                break; // no scrolling yet: rows below the panel are not drawn
+            }
             let row = [x + 2.0, yy - 9.0, w - 4.0, 18.0];
             if self.sel == Some(i) {
                 d.rect(row, 2.0, c(0x4a3b2f));

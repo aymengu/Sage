@@ -77,6 +77,8 @@ pub(crate) struct GpuView {
     imp_gen: u32,
     imp_gpu: Option<(u32, GpuMesh)>,
     cube_gpu: Option<(Vec<u32>, GpuMesh)>,
+    /// The other mesh objects of the scene, uploaded once per change of their world points (keyed by object).
+    others_gpu: BTreeMap<ObjectId, (Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
     /// Patch-surface mode (Shift+P) and its renderer, created on first use.
     pub(crate) patch_on: bool,
@@ -116,6 +118,7 @@ impl GpuView {
             imp_gen: 0,
             imp_gpu: None,
             cube_gpu: None,
+            others_gpu: BTreeMap::new(),
             pending: None,
             patch_on: false,
             patch: None,
@@ -344,7 +347,7 @@ impl Blender {
         self.live_show(1);
         // Importing into the Test world makes it an ordinary mesh again.
         self.live_role(self.mesh_slot, ObjectRole::Normal);
-        self.sel = Some(1);
+        self.sel = Some(self.mesh_slot);
         self.edit = false;
         self.modal = None;
         self.ed.select = Selection::none(cv.len());
@@ -432,7 +435,9 @@ impl Blender {
     pub(crate) fn update_gpu_solid(&mut self, area: R4) {
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
-        if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import()) || area[2] < 2.0 || area[3] < 2.0 {
+        // The other mesh objects of the scene, read from the document (the Test world is alone in its scene).
+        let others: Vec<(ObjectId, Vec<Vec3>, Vec<Vec<u32>>, Vec<u32>)> = if self.world() { vec![] } else { self.others().into_iter().filter_map(|i| self.gpu_geometry(i)).collect() };
+        if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import() && others.is_empty()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
             }
@@ -507,7 +512,8 @@ impl Blender {
             && cube_vis
             && !pr.ortho
             && !self.view.xray
-            && !self.gpu.has_import();
+            && !self.gpu.has_import()
+            && others.is_empty(); // the patch surface draws one mesh; with more in the scene the plain solid shows them all
         let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
@@ -517,6 +523,10 @@ impl Blender {
             k.push(f.to_bits());
         }
         k.extend_from_slice(&gk);
+        for (id, _, _, key) in &others {
+            k.push(id.0 as u32);
+            k.extend_from_slice(key);
+        }
         self.gpu.area = area;
         // A quick preview is on screen and the cage has been still long enough: build the exact surface now.
         let same_cage = self.gpu.patch_gpu.as_ref().is_some_and(|(key, _)| key == &gk);
@@ -643,6 +653,17 @@ impl Blender {
                 self.gpu.imp_gpu = Some((self.gpu.imp_gen, renderer.upload(&imp.mesh)));
             }
         }
+        // The other meshes: upload what changed, forget what left the scene.
+        self.gpu.others_gpu.retain(|id, _| others.iter().any(|o| o.0 == *id));
+        for (id, verts, polys, key) in others {
+            if self.gpu.others_gpu.get(&id).is_some_and(|(old, _)| *old == key) {
+                continue;
+            }
+            let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
+            if let Ok(m) = Mesh::from_polygons(verts, &refs) {
+                self.gpu.others_gpu.insert(id, (key, renderer.upload(&m)));
+            }
+        }
         let mut meshes: Vec<&GpuMesh> = vec![];
         if cube_vis {
             if let Some((_, m)) = &self.gpu.cube_gpu {
@@ -652,6 +673,7 @@ impl Blender {
         if let Some((_, m)) = &self.gpu.imp_gpu {
             meshes.push(m);
         }
+        meshes.extend(self.gpu.others_gpu.values().map(|(_, m)| m));
 
         let mut pixels = renderer.render_view_uploaded(&meshes, &view, &params, w, h);
         // gpui wants premultiplied BGRA; the renderer outputs premultiplied RGBA.
@@ -675,7 +697,8 @@ impl Blender {
     pub(crate) fn polygon_stats(&self) -> String {
         let cage = if self.visible(self.mesh_slot) { self.ed.mesh.faces.len() } else { 0 };
         let imported = self.gpu.imported.as_ref().map(|i| i.mesh.face_count()).unwrap_or(0);
-        let mut t = format!("Polygons  {}", short_count((cage + imported) as f64));
+        let rest: usize = if self.world() { 0 } else { self.others().into_iter().filter_map(|i| self.world_mesh(i)).map(|m| m.faces.len()).sum() };
+        let mut t = format!("Polygons  {}", short_count((cage + imported + rest) as f64));
         if self.gpu.patch_on {
             if let Some((drawn, full)) = self.gpu.patch_polys {
                 t.push_str(&format!("  |  Patch drawn {}  |  full detail {}", short_count(drawn), short_count(full)));

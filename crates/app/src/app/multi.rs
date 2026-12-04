@@ -1,0 +1,193 @@
+//! Several meshes in one viewport (README What next 0, steps i and ii). The scene is a list of
+//! document objects (`Blender.objs`); ONE mesh at a time is the **active** one (`mesh_slot`, the one
+//! the edit session, the gizmo and G / R / S work on, and it follows the selection). Every other
+//! visible mesh is read straight from the document each frame: drawn (the GPU image holds the faces,
+//! `draw_other_mesh` adds the edges) and picked here.
+
+use crate::prelude::*;
+
+/// `Blender::draw_scene` sorts objects by depth with a kind number: 0 camera, 1 active mesh, 2 light,
+/// `OTHER_MESH + slot` for every other mesh.
+pub(crate) const OTHER_MESH: usize = 1000;
+
+/// Where slot `i`'s local points land in the world: scale, then the euler rotation, then the pose
+/// position at the current frame, then the parent chain (identity when the object has no parent).
+/// The same formula the active mesh always used (`rotv`), so an object does not change its look when
+/// it becomes the active one.
+pub(crate) struct SlotXf {
+    scl: V3,
+    rot: V3,
+    pos: V3,
+    par: Option<Mat4>,
+}
+
+impl SlotXf {
+    pub(crate) fn apply(&self, a: V3) -> V3 {
+        let s = [a[0] * self.scl[0], a[1] * self.scl[1], a[2] * self.scl[2]];
+        let p = add(rotv(s, self.rot), self.pos);
+        match &self.par {
+            Some(m) => m.transform_point3(Vec3::from(p)).to_array(),
+            None => p,
+        }
+    }
+}
+
+/// A mesh object of the document with its points already in world space.
+pub(crate) struct WorldMesh {
+    pub(crate) verts: Vec<V3>,
+    pub(crate) faces: Vec<Vec<usize>>,
+    pub(crate) loose: Vec<(usize, usize)>,
+}
+
+fn in_tri(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let s = |p1: [f32; 2], p2: [f32; 2], p3: [f32; 2]| (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1]);
+    let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
+    !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+}
+
+/// The nearest depth at which screen point `p` is inside a face of the mesh (`verts` in world space),
+/// or `None` when the point misses the mesh.
+pub(crate) fn mesh_hit(pr: &Proj, p: [f32; 2], verts: &[V3], faces: &[Vec<usize>]) -> Option<f32> {
+    let qs: Vec<V3> = verts.iter().map(|v| pr.q(*v)).collect();
+    let mut best: Option<f32> = None;
+    for f in faces {
+        if f.len() < 3 || f.iter().any(|k| *k >= qs.len() || !pr.ok(qs[*k])) {
+            continue;
+        }
+        let sp: Vec<[f32; 2]> = f.iter().map(|k| pr.s(qs[*k])).collect();
+        for t in 1..f.len() - 1 {
+            if in_tri(p, sp[0], sp[t], sp[t + 1]) {
+                let z = (qs[f[0]][2] + qs[f[t]][2] + qs[f[t + 1]][2]) / 3.0;
+                best = Some(best.map_or(z, |b| b.min(z)));
+            }
+        }
+    }
+    best
+}
+
+impl Blender {
+    /// The world transform of slot `i` (see `SlotXf`).
+    pub(crate) fn slot_xf(&self, i: usize) -> SlotXf {
+        let doc = self.proj.doc();
+        let id = self.objs[i];
+        let t = doc.pose_at(id, self.frame).unwrap_or_default();
+        let par = doc.object(id).and_then(|o| o.parent).and_then(|p| doc.world_matrix_at(p, self.frame));
+        SlotXf { scl: t.scale.to_array(), rot: t.euler_xyz().to_array(), pos: t.translation.to_array(), par }
+    }
+
+    /// Where slot `i`'s origin is in the world (differs from `obj_pos` only for a child).
+    pub(crate) fn obj_wpos(&self, i: usize) -> V3 {
+        self.slot_xf(i).apply([0.0; 3])
+    }
+
+    /// The visible mesh slots other than the active one: what the viewport reads from the document.
+    pub(crate) fn others(&self) -> Vec<usize> {
+        (0..self.nslots()).filter(|i| *i != self.mesh_slot && self.is_mesh(*i) && self.visible(*i)).collect()
+    }
+
+    /// Mesh slot `i` from the document (NOT the working copy), points in world space.
+    pub(crate) fn world_mesh(&self, i: usize) -> Option<WorldMesh> {
+        let doc = self.proj.doc();
+        let ObjectKind::Mesh(mid) = &doc.object(self.objs[i])?.kind else { return None };
+        let mesh = doc.mesh(*mid)?;
+        let xf = self.slot_xf(i);
+        Some(WorldMesh {
+            verts: mesh.positions().iter().map(|p| xf.apply(p.to_array())).collect(),
+            faces: mesh.iter_faces().map(|f| f.iter().map(|k| *k as usize).collect()).collect(),
+            loose: mesh.loose_edges().iter().map(|(a, b)| (*a as usize, *b as usize)).collect(),
+        })
+    }
+
+    /// The edges of a non-active mesh (its faces come from the GPU image). In solid view an edge is
+    /// drawn when a face it borders looks at the camera; X-ray and Wire + X-ray show all of them.
+    pub(crate) fn draw_other_mesh(&self, d: &mut Dl, pr: &Proj, i: usize) {
+        let v = &self.view;
+        if !v.overlays && v.shading != 0 {
+            return;
+        }
+        let Some(wm) = self.world_mesh(i) else { return };
+        let normals = forge_geometry::normals::outward_face_normals(&wm.verts, &wm.faces);
+        let see_through = v.xray || self.wire_only();
+        let mut front: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        for (k, f) in wm.faces.iter().enumerate() {
+            let cen = mul(f.iter().fold([0.0_f32; 3], |a, q| add(a, wm.verts[*q])), 1.0 / f.len().max(1) as f32);
+            let facing = if pr.ortho { dot(normals[k], pr.b.ph) > 0.0 } else { dot(normals[k], sub(pr.e, cen)) > 0.0 };
+            for j in 0..f.len() {
+                let (a, b) = (f[j], f[(j + 1) % f.len()]);
+                *front.entry((a.min(b), a.max(b))).or_insert(false) |= facing;
+            }
+        }
+        let mut segs: Vec<[f32; 4]> = vec![];
+        for ((a, b), seen) in &front {
+            if *seen || see_through {
+                segs.extend(pr.line(wm.verts[*a], wm.verts[*b]));
+            }
+        }
+        for (a, b) in &wm.loose {
+            if *a < wm.verts.len() && *b < wm.verts.len() && !front.contains_key(&(*a.min(b), *a.max(b))) {
+                segs.extend(pr.line(wm.verts[*a], wm.verts[*b]));
+            }
+        }
+        let sel = self.sel == Some(i);
+        let orange = c(0xf5792a);
+        let (w, col) = if self.wire_only() {
+            (if sel { 1.4 } else { 1.0 }, if sel { orange } else { c(0xc8c8c8) })
+        } else if v.xray {
+            (if sel { 1.2 } else { 0.9 }, if sel && v.overlays { orange } else { c(0xd0d0d0) })
+        } else {
+            (if sel { 1.6 } else { 0.8 }, if sel && v.overlays { orange } else { c(0x0a0a0a) })
+        };
+        d.lines(&segs, w, col);
+        if sel && v.overlays {
+            if let Some(s) = pr.pt(self.obj_wpos(i)) {
+                d.ring(s, 5.0, 1.2, c(0xff9a8a));
+                d.circle(s, 1.5, c(0xffffff));
+            }
+        }
+    }
+
+    /// Mesh slot `i` for the GPU: world points, polygons and a key that changes whenever either does.
+    pub(crate) fn gpu_geometry(&self, i: usize) -> Option<(ObjectId, Vec<Vec3>, Vec<Vec<u32>>, Vec<u32>)> {
+        let wm = self.world_mesh(i)?;
+        let verts: Vec<Vec3> = wm.verts.iter().map(|p| Vec3::from(*p)).collect();
+        let polys: Vec<Vec<u32>> = wm.faces.iter().map(|f| f.iter().map(|k| *k as u32).collect()).collect();
+        let mut key: Vec<u32> = vec![];
+        for p in &verts {
+            key.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+        }
+        let mut topo: u32 = 0x811c_9dc5;
+        for f in &polys {
+            for v in f {
+                topo = (topo ^ *v).wrapping_mul(16_777_619);
+            }
+            topo = (topo ^ 0xffff).wrapping_mul(16_777_619);
+        }
+        key.push(topo);
+        Some((self.objs[i], verts, polys, key))
+    }
+
+    /// Object-mode pick: the nearest mesh under `p` (the active one from its working copy, the others
+    /// from the document), as `(slot, depth)`.
+    pub(crate) fn pick_mesh(&self, pr: &Proj, p: [f32; 2]) -> Option<(usize, f32)> {
+        let mut best: Option<(usize, f32)> = None;
+        let mut offer = |i: usize, z: f32| {
+            if best.is_none_or(|b| z < b.1) {
+                best = Some((i, z));
+            }
+        };
+        if self.visible(self.mesh_slot) {
+            let verts: Vec<V3> = self.ed.mesh.pos.iter().map(|q| self.cube_t(*q)).collect();
+            if let Some(z) = mesh_hit(pr, p, &verts, &self.ed.mesh.faces) {
+                offer(self.mesh_slot, z);
+            }
+        }
+        for i in self.others() {
+            if let Some(wm) = self.world_mesh(i) {
+                if let Some(z) = mesh_hit(pr, p, &wm.verts, &wm.faces) {
+                    offer(i, z);
+                }
+            }
+        }
+        best
+    }
+}

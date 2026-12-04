@@ -103,6 +103,59 @@ impl Blender {
         self.objs.len()
     }
 
+    /// Is slot `i` a mesh object of the document right now (not a camera, a light, or deleted)?
+    pub(crate) fn is_mesh(&self, i: usize) -> bool {
+        self.objs.get(i).and_then(|id| self.proj.doc().object(*id)).is_some_and(|o| matches!(o.kind, ObjectKind::Mesh(_)))
+    }
+
+    /// The slot that names document object `id`, if the list has it.
+    pub(crate) fn slot_of(&self, id: ObjectId) -> Option<usize> {
+        self.objs.iter().position(|o| *o == id)
+    }
+
+    /// Select slot `s` (or nothing). Selecting a mesh makes it the ACTIVE mesh (`mesh_slot`): the edit
+    /// session, the gizmo, G / R / S and the Properties editor all work on it. Every place that picks
+    /// an object goes through here so the active mesh always follows the selection.
+    pub(crate) fn select_slot(&mut self, s: Option<usize>) {
+        if let Some(i) = s {
+            if self.is_mesh(i) && i != self.mesh_slot {
+                self.activate_mesh(i);
+            }
+        }
+        self.sel = s;
+    }
+
+    /// Make mesh slot `i` the one the edit session works on. A running tool is finished and an
+    /// uncommitted working copy becomes its own undo step first, so nothing of the old mesh is lost.
+    fn activate_mesh(&mut self, i: usize) {
+        self.modal_end(true);
+        if self.exists(self.mesh_slot) && self.ed.is_dirty(&self.proj) {
+            self.commit_edit("Edit", None);
+        }
+        self.mesh_slot = i;
+        self.retarget_edit();
+    }
+
+    /// Add Cube: a NEW mesh object at `at`, appended to the list (any number of them), named `Cube`,
+    /// `Cube.001`, ..., selected and made the active mesh. ONE undo step; undo removes it again.
+    pub(crate) fn add_mesh(&mut self, at: V3) {
+        let (id, mid) = (self.proj.new_object_id(), self.proj.new_mesh_id());
+        let name = self.proj.doc().unique_name("Cube");
+        let mut object = Object::new(&name, ObjectKind::Mesh(mid));
+        object.transform.translation = Vec3::from(at);
+        let ops: Vec<Box<dyn Op>> = vec![Box::new(AddMesh { id: mid, mesh: Arc::new(forge_geometry::Mesh::cube(1.0)) }), Box::new(AddObject { id, object })];
+        let before = self.snapshot();
+        match self.tl.execute(&mut self.proj, "Add Cube", Box::new(Batch::new(ops)), Some(before)) {
+            Ok(()) => {
+                self.objs.push(id);
+                let i = self.objs.len() - 1;
+                self.select_slot(Some(i));
+                self.say(format!("{name} added"));
+            }
+            Err(e) => self.say(format!("Add Cube: {e}")),
+        }
+    }
+
     /// The slots to list in the outliner, in the document's order (creation order: ids only grow), so a
     /// camera or light added after a delete shows up at the end like in Blender. Slots without an object
     /// are not listed.
@@ -242,7 +295,7 @@ impl Blender {
         let mut added = vec![];
         let missing: Vec<usize> = (0..self.nslots()).filter(|i| want(*i) && !self.exists(*i)).collect();
         for i in missing {
-            let (o, id) = self.new_slot_ops(i, if i == 1 { at } else { None });
+            let (o, id) = self.new_slot_ops(i, if i == SLOT_CUBE { at } else { None });
             ops.extend(o);
             ids[i] = id;
             added.push(i);
@@ -350,7 +403,8 @@ impl Blender {
         self.sculpt = false;
         self.edit = false;
         self.modal = None;
-        self.sel = Some(1);
+        self.mesh_slot = SLOT_CUBE;
+        self.sel = Some(SLOT_CUBE);
         self.cursor = [0.0; 3];
         self.view = View::new();
         self.frame = 1;
@@ -380,18 +434,19 @@ impl Blender {
                 self.ed.checkpoint();
                 // App state, objects, transforms, keyframes and the mesh are ONE undo step.
                 self.tl.begin(&mut self.proj, "Open scene", before);
-                for i in 0..self.nslots().min(s.present.len()) {
+                for i in 0..self.nslots() {
                     let id = self.objs[i];
                     let mut added = None;
                     // The cube slot is the Test world or not, as saved.
                     let role = if s.world { ObjectRole::EndlessWorld } else { ObjectRole::Normal };
-                    let ops: Vec<Box<dyn Op>> = match (self.exists(i), s.present[i]) {
+                    // Objects added after the save (slots the saved scene does not know) are removed again.
+                    let ops: Vec<Box<dyn Op>> = match (self.exists(i), s.present.get(i).copied().unwrap_or(false)) {
                         (true, true) => {
                             let mut ops: Vec<Box<dyn Op>> = vec![
                                 Box::new(SetTransform { id, transform: s.xf[i] }),
                                 Box::new(SetAnimation { id, animation: s.anim[i].clone() }),
                             ];
-                            if i == 1 {
+                            if i == SLOT_CUBE {
                                 ops.push(Box::new(SetRole { id, role }));
                             }
                             ops
@@ -401,7 +456,7 @@ impl Blender {
                             let (mut ops, new) = self.new_slot_ops(i, None);
                             ops.push(Box::new(SetTransform { id: new, transform: s.xf[i] }));
                             ops.push(Box::new(SetAnimation { id: new, animation: s.anim[i].clone() }));
-                            if i == 1 {
+                            if i == SLOT_CUBE {
                                 ops.push(Box::new(SetRole { id: new, role }));
                             }
                             added = Some(new);

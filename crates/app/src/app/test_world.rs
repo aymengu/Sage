@@ -72,7 +72,7 @@ impl Blender {
         self.live_xf(self.mesh_slot, Some([0.0; 3]), Some([0.0; 3]), Some([1.0; 3]));
         self.live_show(1);
         self.live_role(self.mesh_slot, ObjectRole::EndlessWorld);
-        self.sel = Some(1);
+        self.sel = Some(self.mesh_slot);
         self.edit = false;
         self.sculpt = false;
         self.modal = None;
