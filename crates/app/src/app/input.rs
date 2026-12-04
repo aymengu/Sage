@@ -14,6 +14,7 @@ impl Blender {
 
     pub(crate) fn do_act(&mut self, a: Act, p: [f32; 2], cx: &mut App) {
         let om = self.menu.take();
+        let fly_open = std::mem::replace(&mut self.fly, false);
         if self.help {
             self.help = false;
             if matches!(a, Act::CloseMenu) {
@@ -49,6 +50,15 @@ impl Blender {
                 }
             }
             Act::Tool(i) => self.tool = i,
+            Act::SelGrp => {
+                // A press uses the select tool the button shows; holding it opens the list (`tick`), a press while it is open closes it.
+                self.tool = self.sel_grp;
+                if !fly_open {
+                    self.hold = Some(Instant::now());
+                }
+            }
+            Act::SelPick(id) => self.pick_sel_tool(id),
+            Act::SelOp(op) => self.sel_op = op,
             Act::Brush(i) => {
                 self.brush = i;
                 self.say(BRUSHES[i]);
@@ -138,6 +148,10 @@ impl Blender {
         self.vx = p[0];
         self.mv = 0.0;
         let m = e.modifiers;
+        let fly_was = self.fly;
+        if e.button != MouseButton::Left {
+            self.fly = false;
+        }
         if self.modal.is_some() {
             if e.button == MouseButton::Left {
                 self.modal_confirm(false);
@@ -151,6 +165,11 @@ impl Blender {
             let found = self.hits.iter().rev().find(|(r, _)| inr(*r, p)).map(|h| h.1);
             if let Some(a) = found {
                 self.do_act(a, p, cx);
+                return;
+            }
+            // A click anywhere else only closes the select tool list.
+            if fly_was {
+                self.fly = false;
                 return;
             }
             let Some(area) = vp else { return };
@@ -169,7 +188,10 @@ impl Blender {
                     return;
                 }
             }
-            if self.editing() {
+            if matches!(self.tool, 9..=11) && !self.sculpt {
+                // Select Box / Circle / Lasso: in Object Mode and in Edit Mode (`regionsel.rs`).
+                self.region_down(area, p, m.shift, m.control || m.platform);
+            } else if self.editing() {
                 self.drag = Some(Drag::Box(p, m.shift));
             } else if self.sculpt {
                 if self.sculpt_ok() {
@@ -270,6 +292,12 @@ impl Blender {
                 self.num_set(kind, ax as usize, v0 + (self.vx - x0) * speed);
             }
             Some(Drag::Scrub(tr, ppf)) => self.set_frame(((p[0] - tr) / ppf - 18.5).round() as i32),
+            Some(Drag::Circle(sub)) => {
+                if let Some(a) = self.vp {
+                    self.circle_drag(a, p, sub);
+                }
+            }
+            Some(Drag::Lasso) => self.lasso_drag(p),
             Some(Drag::Box(..)) | Some(Drag::Row(_)) | None => {}
         }
     }
@@ -283,15 +311,34 @@ impl Blender {
     }
 
     pub(crate) fn on_up(&mut self, e: &MouseUpEvent) {
+        self.hold = None;
+        // The select tool list was opened by holding the button: letting go over one of its rows picks it.
+        if self.fly {
+            if let Some(Act::SelPick(id)) = self.hits.iter().rev().find(|(r, _)| inr(*r, self.mouse)).map(|h| h.1) {
+                self.fly = false;
+                self.pick_sel_tool(id);
+                return;
+            }
+        }
+        let ctrl = e.modifiers.control || e.modifiers.platform;
         if let Some(Drag::Box(start, shift)) = self.drag {
             self.drag = None;
             if let Some(area) = self.vp {
-                if self.mv < 4.0 {
-                    self.edit_click(area, start, shift, e.modifiers.control || e.modifiers.platform);
-                } else {
-                    self.box_select_edit(area, start, self.mouse, shift, e.modifiers.control || e.modifiers.platform);
-                }
+                self.region_release(area, Drag::Box(start, shift), start, shift, ctrl);
             }
+            return;
+        }
+        if matches!(self.drag, Some(Drag::Lasso)) {
+            self.drag = None;
+            if let Some(area) = self.vp {
+                let start = self.lasso.first().copied().unwrap_or(self.mouse);
+                self.region_release(area, Drag::Lasso, start, e.modifiers.shift, ctrl);
+            }
+            self.lasso.clear();
+            return;
+        }
+        if matches!(self.drag, Some(Drag::Circle(_))) {
+            self.drag = None;
             return;
         }
         if let Some(Drag::Row(i)) = self.drag {
@@ -318,6 +365,13 @@ impl Blender {
         let p = [f32::from(e.position.x) / self.ui, f32::from(e.position.y) / self.ui];
         let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
         let m = e.modifiers;
+        // Wheel while Select Circle is held down: change its radius.
+        if matches!(self.drag, Some(Drag::Circle(_))) {
+            if dy != 0.0 {
+                self.circle_wheel(dy > 0.0);
+            }
+            return;
+        }
         if self.modal.as_ref().is_some_and(|m| m.pre.is_some()) {
             if dy != 0.0 {
                 self.modal_step(if dy > 0.0 { 1 } else { -1 });
@@ -442,7 +496,13 @@ impl Blender {
         }
         if k == "escape" {
             self.wld.keys_clear();
-            if self.menu.is_some() || self.help {
+            if matches!(self.drag, Some(Drag::Lasso | Drag::Circle(_))) {
+                self.drag = None;
+                self.lasso.clear();
+            }
+            if self.fly {
+                self.fly = false;
+            } else if self.menu.is_some() || self.help {
                 self.menu = None;
                 self.help = false;
             } else if self.playing != 0 {
@@ -511,8 +571,19 @@ impl Blender {
             "m" if !rep && self.edit && over_vp && m.shift && !ctrl => self.merge_by_distance_selected(),
             "i" if !rep && !self.edit => self.toggle_key(),
             "q" if !rep => {
-                let k = TOOLS.iter().position(|t| t.0 == self.tool).unwrap_or(0);
-                self.tool = TOOLS[(k + 1) % TOOLS.len()].0;
+                // The select button counts as one tool: from any select tool Q goes on to the next row, and coming round it shows the one used last.
+                let cur = if is_sel_tool(self.tool) { 0 } else { self.tool };
+                let k = TOOLS.iter().position(|t| t.0 == cur).unwrap_or(0);
+                let next = TOOLS[(k + 1) % TOOLS.len()].0;
+                self.tool = if next == 0 { self.sel_grp } else { next };
+            }
+            // W: Select -> Select Box -> Select Circle -> Select Lasso (Blender's W).
+            "w" if !rep && over_vp && !m.shift && !m.alt && !self.sculpt => {
+                let next = match SEL_TOOLS.iter().position(|t| t.0 == self.tool) {
+                    Some(k) => SEL_TOOLS[(k + 1) % SEL_TOOLS.len()].0,
+                    None => self.sel_grp,
+                };
+                self.pick_sel_tool(next);
             }
             "tab" if m.shift => self.exec(Cmd::Snap, cx),
             "tab" if !rep => {
@@ -524,7 +595,10 @@ impl Blender {
                     self.sel_next();
                 }
             }
-            "a" if m.alt && !self.edit && !rep => self.sel = None,
+            "a" if m.alt && !self.edit && !rep => {
+                self.sel = None;
+                self.sel_more.clear();
+            }
             "h" if !rep => {
                 if m.alt {
                     self.set_visible("Unhide All", |_| Some(true));

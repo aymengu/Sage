@@ -1,3 +1,5 @@
+use crate::app::SelOp;
+
 /// `TestWorld` has no menu entry or button any more (the Test world is not part of the everyday UI);
 /// the command and `load_test_world` stay for README item 1a.
 #[allow(dead_code)]
@@ -19,6 +21,12 @@ pub(crate) enum Act {
     Fold(usize),
     Eye(usize),
     Tool(usize),
+    /// The select button of the toolbar (press = use the shown select tool, hold = open the list).
+    SelGrp,
+    /// A row of that list.
+    SelPick(usize),
+    /// Select Box / Circle / Lasso mode: Set, Extend or Subtract.
+    SelOp(SelOp),
     Brush(usize),
     Shade(usize),
     Vtog(u8),

@@ -120,7 +120,7 @@ impl Blender {
         let Some(wm) = self.world_mesh(i) else { return };
         // Solid / material view: no wireframe, only the selected object's orange outline (see `draw_cube`).
         if v.shading != 0 && !v.xray && !self.wire_only() {
-            if self.sel == Some(i) {
+            if self.is_sel(i) {
                 let occ = self.occluder_scene(pr);
                 d.lines(&super::occlude::silhouette_segments(pr, &wm.verts, &wm.faces, occ.as_ref()), 2.0, c(0xffa028));
                 if let Some(s) = pr.pt(self.obj_wpos(i)) {
@@ -152,7 +152,7 @@ impl Blender {
                 segs.extend(pr.line(wm.verts[*a], wm.verts[*b]));
             }
         }
-        let sel = self.sel == Some(i);
+        let sel = self.is_sel(i);
         let orange = c(0xf5792a);
         let (w, col) = if self.wire_only() {
             (if sel { 1.4 } else { 1.0 }, if sel { orange } else { c(0xc8c8c8) })

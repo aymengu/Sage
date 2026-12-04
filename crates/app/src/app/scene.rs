@@ -123,6 +123,7 @@ impl Blender {
             }
         }
         self.sel = s;
+        self.sel_more.clear();
     }
 
     /// Make mesh slot `i` the one the edit session works on. A running tool is finished and an
@@ -269,6 +270,7 @@ impl Blender {
     pub(crate) fn apply_snap(&mut self, s: Snap) {
         self.objs = s.objs;
         self.sel = s.sel;
+        self.sel_more.clear();
         self.mesh_slot = s.mesh_slot;
         // Undo / redo of a delete + add moves the cube slot to another object: edit that one.
         self.retarget_edit();

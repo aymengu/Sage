@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::edit_ops::EditMesh;
+use crate::region::Region;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelectMode {
@@ -151,7 +152,12 @@ impl Selection {
     /// Ctrl-box: everything the box would pick in `mode` is taken out of the current selection; the rest
     /// stays picked.
     pub fn box_subtract(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, min: [f32; 2], max: [f32; 2], mode: SelectMode) -> Self {
-        let hit = self.box_select(m, project, min, max, mode, false);
+        self.region_subtract(m, project, &Region::rect(min, max), mode)
+    }
+
+    /// The same for any `Region`: what it would pick in `mode` is taken out, the rest stays picked.
+    pub fn region_subtract(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, region: &Region, mode: SelectMode) -> Self {
+        let hit = self.region_select(m, project, region, mode, false);
         match mode {
             SelectMode::Vertex => {
                 let mut verts = self.verts.clone();
@@ -334,17 +340,23 @@ impl Selection {
     /// corners must project). With `extend` the result is added to this selection, otherwise it
     /// replaces it. NaN corners or positions are never inside.
     pub fn box_select(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, min: [f32; 2], max: [f32; 2], mode: SelectMode, extend: bool) -> Self {
+        self.region_select(m, project, &Region::rect(min, max), mode, extend)
+    }
+
+    /// The same for any `Region` (Select Box, Select Circle, Select Lasso): vertices inside; edges with
+    /// any part inside; faces by `Region::picks_face` (a box takes a face it overlaps, a circle or lasso
+    /// the faces whose middle is inside). A region that cannot hold anything (NaN, empty lasso, no
+    /// radius) picks nothing: with `extend` the selection stays as it was, otherwise it is emptied.
+    pub fn region_select(&self, m: &EditMesh, project: impl Fn(usize) -> Option<[f32; 2]>, region: &Region, mode: SelectMode, extend: bool) -> Self {
         let n = m.pos.len();
-        if min.iter().chain(max.iter()).any(|c| c.is_nan()) {
+        if !region.is_valid() {
             return if extend { self.clone() } else { Self::none(n) };
         }
-        let (lo, hi) = ([min[0].min(max[0]), min[1].min(max[1])], [min[0].max(max[0]), min[1].max(max[1])]);
-        let inside = |p: [f32; 2]| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
         let screen: Vec<Option<[f32; 2]>> = (0..n).map(|v| project(v).filter(|p| p[0].is_finite() && p[1].is_finite())).collect();
-        let vin = |v: usize| screen.get(v).copied().flatten().is_some_and(inside);
-        // Blender's solid-mode box: an edge counts when any part of it is inside the rectangle, not only when both ends are.
+        let vin = |v: usize| screen.get(v).copied().flatten().is_some_and(|p| region.contains(p));
+        // Blender's solid-mode box: an edge counts when any part of it is inside the region, not only when both ends are.
         let edge_touches = |e: (usize, usize)| match (screen.get(e.0).copied().flatten(), screen.get(e.1).copied().flatten()) {
-            (Some(a), Some(b)) => crate::polygon2d::segment_hits_rect(a, b, lo, hi),
+            (Some(a), Some(b)) => region.hits_segment(a, b),
             _ => false,
         };
         let valid = |f: &Vec<usize>| f.len() >= 3 && f.iter().all(|v| *v < n);
@@ -378,12 +390,8 @@ impl Selection {
                 let mut picked: BTreeSet<usize> = if extend { self.faces.clone() } else { BTreeSet::new() };
                 for (i, f) in m.faces.iter().enumerate().filter(|(_, f)| valid(f)) {
                     let pts: Option<Vec<[f32; 2]>> = f.iter().map(|v| screen[*v]).collect();
-                    if let Some(pts) = pts {
-                        let k = pts.len() as f32;
-                        let c = [pts.iter().map(|p| p[0]).sum::<f32>() / k, pts.iter().map(|p| p[1]).sum::<f32>() / k];
-                        if inside(c) || crate::polygon2d::polygon_hits_rect(&pts, lo, hi) {
-                            picked.insert(i);
-                        }
+                    if pts.is_some_and(|pts| region.picks_face(&pts)) {
+                        picked.insert(i);
                     }
                 }
                 Self::from_faces(m, &picked)
@@ -906,6 +914,52 @@ mod tests {
         let fa = none.box_select(&m, top(&m), [0.4, 0.4], [0.6, 0.6], SelectMode::Face, false);
         let fb = fa.box_select(&m, top(&m), [2.4, 2.4], [2.6, 2.6], SelectMode::Face, true);
         assert_eq!(fb.faces.len(), 2);
+    }
+
+    #[test]
+    fn circle_select_picks_vertices_edges_and_faces_by_their_middle() {
+        let m = grid();
+        let none = Selection::none(16);
+        // Radius 0.6 round vertex 5 (1, 1): that vertex only.
+        let c = Region::Circle { c: [1.0, 1.0], r: 0.6 };
+        let v = none.region_select(&m, top(&m), &c, SelectMode::Vertex, false);
+        assert_eq!(v.verts.iter().filter(|b| **b).count(), 1);
+        assert!(v.verts[5]);
+        // Edge mode: every edge the circle reaches (the four edges meeting at vertex 5).
+        let e = none.region_select(&m, top(&m), &c, SelectMode::Edge, false);
+        assert_eq!(e.edges.len(), 4);
+        // Face mode takes faces by middle: the circle is 0.7 from the middle (0.5, 0.5) of face 0, 0.6 radius misses it ...
+        assert!(none.region_select(&m, top(&m), &c, SelectMode::Face, false).faces.is_empty());
+        // ... a bigger one reaches the middles of all four faces round the vertex.
+        let big = Region::Circle { c: [1.0, 1.0], r: 0.8 };
+        assert_eq!(none.region_select(&m, top(&m), &big, SelectMode::Face, false).faces.len(), 4);
+    }
+
+    #[test]
+    fn lasso_select_picks_what_is_inside_and_ignores_a_degenerate_lasso() {
+        let m = grid();
+        let none = Selection::none(16);
+        let l = Region::Lasso(vec![[-0.1, -0.1], [1.1, -0.1], [1.1, 1.1], [-0.1, 1.1]]);
+        assert_eq!(none.region_select(&m, top(&m), &l, SelectMode::Vertex, false).vert_count(), 4);
+        // an L-shaped lasso: vertex 5 (1, 1) is inside the notch, so it is NOT picked
+        let l2 = Region::Lasso(vec![[-0.1, -0.1], [2.1, -0.1], [2.1, 0.5], [0.5, 0.5], [0.5, 2.1], [-0.1, 2.1]]);
+        let v = none.region_select(&m, top(&m), &l2, SelectMode::Vertex, false);
+        assert!(v.verts[0] && v.verts[1] && v.verts[2] && v.verts[4] && v.verts[8] && !v.verts[5]);
+        // two points make no lasso: nothing is picked and extend keeps what was there
+        let bad = Region::Lasso(vec![[0.0, 0.0], [1.0, 1.0]]);
+        let keep = v.region_select(&m, top(&m), &bad, SelectMode::Vertex, true);
+        assert_eq!(keep.vert_count(), v.vert_count());
+        assert_eq!(v.region_select(&m, top(&m), &bad, SelectMode::Vertex, false).vert_count(), 0);
+    }
+
+    #[test]
+    fn region_subtract_takes_out_only_what_the_region_picks() {
+        let m = grid();
+        let all = Selection::from_verts(&m, vec![true; 16]);
+        let c = Region::Circle { c: [1.0, 1.0], r: 0.6 };
+        let out = all.region_subtract(&m, top(&m), &c, SelectMode::Vertex);
+        assert_eq!(out.vert_count(), 15);
+        assert!(!out.verts[5]);
     }
 
     #[test]

@@ -19,6 +19,16 @@ pub(crate) const BRUSHES: [&str; 4] = ["Draw", "Clay Strips", "Grab", "Smooth"];
 /// The tools of the left toolbar: (tool id the input code knows, name shown next to the icon).
 /// Move / Rotate / Scale / Transform used to be here too, but they only selected; G / R / S do the work.
 pub(crate) const TOOLS: [(usize, &str); 5] = [(0, "Select"), (1, "3D Cursor"), (6, "Annotate"), (7, "Measure"), (8, "Add Cube")];
+/// The select tools that share ONE toolbar button (press and hold it, or click its corner mark, to pick one):
+/// (tool id, name). 0 is the plain click select; 9 / 10 / 11 are Select Box / Circle / Lasso.
+pub(crate) const SEL_TOOLS: [(usize, &str); 4] = [(0, "Select"), (9, "Select Box"), (10, "Select Circle"), (11, "Select Lasso")];
+pub(crate) fn is_sel_tool(t: usize) -> bool {
+    SEL_TOOLS.iter().any(|s| s.0 == t)
+}
+/// Select Circle radius in UI units: (smallest, largest, default). The value lives in `Blender.pv["circle_r"]`.
+pub(crate) const CIRCLE_R: (f32, f32, f32) = (3.0, 250.0, 25.0);
+/// How long the select button has to be held before its tool list opens.
+pub(crate) const HOLD_SECS: f32 = 0.35;
 /// UI scale (every coordinate in the display list is multiplied by it when painted).
 pub(crate) const UI_SCALE_DEFAULT: f32 = 1.3;
 pub(crate) const UI_SCALE_MIN: f32 = 0.8;
