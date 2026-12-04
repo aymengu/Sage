@@ -257,3 +257,37 @@ mod tests {
         assert!(interior_point_3d(&[[f32::NAN; 3]; 3]).is_none());
     }
 }
+
+/// Does the segment `a`-`b` touch the rectangle `lo`..`hi` (corners in any case already ordered)?
+/// An end inside counts; otherwise the segment must cross the rectangle (Liang-Barsky clipping).
+pub fn segment_hits_rect(a: [f32; 2], b: [f32; 2], lo: [f32; 2], hi: [f32; 2]) -> bool {
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    for (p, q) in [(-d[0], a[0] - lo[0]), (d[0], hi[0] - a[0]), (-d[1], a[1] - lo[1]), (d[1], hi[1] - a[1])] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Does the polygon overlap the rectangle `lo`..`hi` at all: a corner inside, an edge crossing it, or
+/// the rectangle lying wholly inside the polygon.
+pub fn polygon_hits_rect(p: &[[f32; 2]], lo: [f32; 2], hi: [f32; 2]) -> bool {
+    if p.len() < 3 {
+        return false;
+    }
+    (0..p.len()).any(|k| segment_hits_rect(p[k], p[(k + 1) % p.len()], lo, hi)) || contains(p, lo)
+}
