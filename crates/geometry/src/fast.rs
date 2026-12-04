@@ -114,18 +114,51 @@ impl Fp {
 /// back-facing face, and an open border edge of a front-facing face. `front[k]` says whether face `k`
 /// looks at the camera. Each edge is `(low, high)`; the order is the order edges are first met.
 pub fn silhouette_edges(faces: &[Vec<usize>], front: &[bool], vert_count: usize) -> Vec<(usize, usize)> {
-    // Open-addressing table keyed on the packed (low, high) edge: one slot array, one flag byte per slot, no
-    // per-edge allocation and no second lookup. Flags: 1 touches a front face, 2 touches a back face,
-    // 4 seen once, 8 seen more than once. `order` keeps the slots in the order edges are first met.
+    // Open-addressing tables keyed on the packed (low, high) edge, one flag byte per slot, no per-edge allocation
+    // and no second lookup. Big meshes are split by edge hash into one part per thread: every thread walks the
+    // faces and keeps only the edges of its part, so the random memory traffic is shared out. Each result carries
+    // the (face, corner) where the edge was first met; sorting by that gives the same order as one thread.
     let total: usize = faces.iter().filter(|f| f.len() >= 3).map(|f| f.len()).sum();
     if total == 0 || vert_count >= 1 << 31 {
         return silhouette_edges_slow(faces, front, vert_count);
     }
-    let cap = (total + total / 2).next_power_of_two().max(16);
+    let parts = if total < 200_000 { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8) };
+    let mut found: Vec<(u64, usize, usize)> = if parts == 1 {
+        silhouette_part(faces, front, vert_count, total, 0, 1)
+    } else {
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..parts).map(|k| sc.spawn(move || silhouette_part(faces, front, vert_count, total, k, parts))).collect();
+            hs.into_iter().flat_map(|h| h.join().expect("silhouette thread")).collect()
+        })
+    };
+    if parts > 1 {
+        found.sort_unstable_by_key(|e| e.0);
+    }
+    found.into_iter().map(|(_, a, b)| (a, b)).collect()
+}
+
+/// The silhouette edges whose hash falls in part `part` of `parts`, with their first-met sequence number.
+fn silhouette_part(faces: &[Vec<usize>], front: &[bool], vert_count: usize, total: usize, part: usize, parts: usize) -> Vec<(u64, usize, usize)> {
+    // The table starts sized for a closed mesh (each edge met twice, so total / 2 / parts unique edges) and doubles
+    // if an open mesh fills it past three quarters; zeroed memory is free until touched, so no fill pass.
+    let mine = total / parts;
+    let mut cap = (mine * 3 / 4 + 1024).next_power_of_two();
+    loop {
+        if let Some(r) = silhouette_try(faces, front, vert_count, part, parts, cap) {
+            return r;
+        }
+        cap *= 2;
+    }
+}
+
+fn silhouette_try(faces: &[Vec<usize>], front: &[bool], vert_count: usize, part: usize, parts: usize, cap: usize) -> Option<Vec<(u64, usize, usize)>> {
+    // Flags: 1 touches a front face, 2 touches a back face, 4 seen once, 8 seen more than once.
+    // Keys are stored as packed + 1 so that 0 means an empty slot.
     let mask = cap - 1;
-    let mut keys: Vec<u64> = vec![u64::MAX; cap];
+    let limit = cap / 4 * 3;
+    let mut keys: Vec<u64> = vec![0; cap];
     let mut flags: Vec<u8> = vec![0; cap];
-    let mut order: Vec<u32> = Vec::with_capacity(total / 2 + 8);
+    let mut order: Vec<(u32, u64)> = Vec::new();
     for (k, f) in faces.iter().enumerate() {
         if f.len() < 3 || f.iter().any(|v| *v >= vert_count) {
             continue;
@@ -134,36 +167,45 @@ pub fn silhouette_edges(faces: &[Vec<usize>], front: &[bool], vert_count: usize)
         for j in 0..f.len() {
             let (a, b) = (f[j], f[if j + 1 == f.len() { 0 } else { j + 1 }]);
             let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-            let key = (lo as u64) << 32 | hi as u64;
-            // multiplicative hash, top bits (the low bits of a vertex index pair are far from random)
-            let mut i = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 20) as usize & mask;
+            let key = ((lo as u64) << 32 | hi as u64) + 1;
+            let h = key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            // top 16 bits choose the part, bits 16.. the slot (no overlap below 2^32 slots)
+            if (((h >> 48) * parts as u64) >> 16) as usize != part {
+                continue;
+            }
+            let mut i = (h >> 16) as usize & mask;
             loop {
                 let slot = keys[i];
                 if slot == key {
                     flags[i] |= side | 8;
                     break;
                 }
-                if slot == u64::MAX {
+                if slot == 0 {
+                    if order.len() >= limit {
+                        return None;
+                    }
                     keys[i] = key;
                     flags[i] = side | 4;
-                    order.push(i as u32);
+                    order.push((i as u32, (k as u64) << 8 | j as u64));
                     break;
                 }
                 i = (i + 1) & mask;
             }
         }
     }
-    order
-        .into_iter()
-        .filter(|&i| {
-            let fl = flags[i as usize];
-            (fl & 3 == 3) || (fl & 8 == 0 && fl & 1 != 0)
-        })
-        .map(|i| {
-            let key = keys[i as usize];
-            ((key >> 32) as usize, (key & 0xffff_ffff) as usize)
-        })
-        .collect()
+    Some(
+        order
+            .into_iter()
+            .filter(|&(i, _)| {
+                let fl = flags[i as usize];
+                (fl & 3 == 3) || (fl & 8 == 0 && fl & 1 != 0)
+            })
+            .map(|(i, sq)| {
+                let key = keys[i as usize] - 1;
+                (sq, (key >> 32) as usize, (key & 0xffff_ffff) as usize)
+            })
+            .collect(),
+    )
 }
 
 /// The plain hash-map version (used only for meshes too big for the packed key); same result.
@@ -263,7 +305,7 @@ mod tests {
     #[test]
     fn packed_table_matches_the_hash_map_version() {
         // a grid of quads with a hole, mixed triangles / n-gons, and a pseudo-random front flag
-        let n = 40;
+        for n in [40, 320] {
         let mut faces: Vec<Vec<usize>> = vec![];
         for y in 0..n {
             for x in 0..n {
@@ -291,6 +333,16 @@ mod tests {
         b.sort();
         assert_eq!(a, b, "{} vs {}", f1.len(), f2.len());
         assert_eq!(f1, f2);
+        }
+    }
+
+    #[test]
+    fn a_soup_of_loose_triangles_grows_the_table_and_still_matches() {
+        // every edge unique: the table starts sized for a closed mesh and must double
+        let faces: Vec<Vec<usize>> = (0..70_000).map(|i| vec![3 * i, 3 * i + 1, 3 * i + 2]).collect();
+        let front: Vec<bool> = (0..faces.len()).map(|i| i % 3 != 0).collect();
+        let vc = 210_000;
+        assert_eq!(silhouette_edges(&faces, &front, vc), silhouette_edges_slow(&faces, &front, vc));
     }
 
     #[test]
