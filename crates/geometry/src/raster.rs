@@ -4,6 +4,18 @@
 //! Values are **nearness** (bigger = closer to the eye) that is linear in screen space: `1 / z` for a
 //! perspective view, `-z` for an orthographic one. Interpolating that linearly across a triangle is exact.
 
+/// `f32::ceil` for screen coordinates: truncate through an integer convert, add one when something was cut off.
+/// Same value as `ceil` (for |v| beyond the i32 range it calls `ceil`; `-0.0` vs `0.0` never matters to callers).
+#[inline(always)]
+fn ceil_fast(v: f32) -> f32 {
+    if v.abs() < 2.0e9 {
+        let t = (v as i32) as f32;
+        if t < v { t + 1.0 } else { t }
+    } else {
+        v.ceil()
+    }
+}
+
 pub struct DepthBuffer {
     x0: f32,
     y0: f32,
@@ -35,10 +47,21 @@ impl DepthBuffer {
         if area.abs() < 1e-9 {
             return;
         }
-        let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
-        let max_x = (a[0].max(b[0]).max(c[0]).ceil().min(self.w as f32 - 1.0)).max(-1.0);
-        let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
-        let max_y = (a[1].max(b[1]).max(c[1]).ceil().min(self.h as f32 - 1.0)).max(-1.0);
+        // `x.max(0.0) as usize` truncates, which is `floor` for x >= 0 and 0 below: the same cell as
+        // `x.floor().max(0.0) as usize` without a libm call per bound (#159).
+        // A triangle smaller than a cell usually holds no cell centre (cell `k` is sampled at `k + 0.5`), and then it
+        // writes nothing: skip its setup. The margin is wider than the `eps` tolerance below can reach (a corner
+        // weight of -1e-4 is at most ~3e-4 diagonals outside), so only triangles that never wrote are dropped (#159).
+        let (lo_x, hi_x) = (a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]));
+        let (lo_y, hi_y) = (a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1]));
+        let m = 1e-3 * ((hi_x - lo_x) + (hi_y - lo_y)) + 1e-5;
+        if ceil_fast(lo_x - 0.5 - m) + ceil_fast(0.5 - m - hi_x) > 0.0 || ceil_fast(lo_y - 0.5 - m) + ceil_fast(0.5 - m - hi_y) > 0.0 {
+            return;
+        }
+        let min_x = a[0].min(b[0]).min(c[0]).max(0.0) as usize;
+        let max_x = (ceil_fast(a[0].max(b[0]).max(c[0])).min(self.w as f32 - 1.0)).max(-1.0);
+        let min_y = a[1].min(b[1]).min(c[1]).max(0.0) as usize;
+        let max_y = (ceil_fast(a[1].max(b[1]).max(c[1])).min(self.h as f32 - 1.0)).max(-1.0);
         if max_x < 0.0 || max_y < 0.0 {
             return;
         }
@@ -393,5 +416,85 @@ mod tests {
         assert!(vis([0.5, 0.0, 2.0]), "a point on the column's top shows");
         assert!(vis([1.0, -1.0, 2.0]), "the column's top front corner shows");
         assert!(vis([2.0, 0.0, 0.0]), "plate beside the column shows");
+    }
+
+    /// The original `triangle` (before #159), kept verbatim as the reference for the equivalence test below.
+    fn triangle_reference(buf: &mut DepthBuffer, a: [f32; 3], b: [f32; 3], c: [f32; 3]) {
+        if [a, b, c].iter().any(|p| p.iter().any(|v| !v.is_finite())) {
+            return;
+        }
+        let to = |p: [f32; 3]| [(p[0] - buf.x0) / buf.cell, (p[1] - buf.y0) / buf.cell, p[2]];
+        let (a, b, c) = (to(a), to(b), to(c));
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area.abs() < 1e-9 {
+            return;
+        }
+        let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+        let max_x = (a[0].max(b[0]).max(c[0]).ceil().min(buf.w as f32 - 1.0)).max(-1.0);
+        let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+        let max_y = (a[1].max(b[1]).max(c[1]).ceil().min(buf.h as f32 - 1.0)).max(-1.0);
+        if max_x < 0.0 || max_y < 0.0 {
+            return;
+        }
+        let (max_x, max_y) = (max_x as usize, max_y as usize);
+        let inv = 1.0 / area;
+        let eps = -1e-4;
+        let gx = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) * inv;
+        let gy = ((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0])) * inv;
+        let tilt = gx.abs() + gy.abs();
+        let tilt = if tilt.is_finite() { tilt } else { 0.0 };
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let w0 = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) * inv;
+                let w1 = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) * inv;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= eps && w1 >= eps && w2 >= eps {
+                    let n = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                    let k = y * buf.w + x;
+                    if n > buf.d[k] {
+                        buf.d[k] = n;
+                        buf.slope[k] = tilt;
+                    }
+                }
+            }
+        }
+    }
+
+    /// #159: the faster `triangle` writes exactly the same depth and slope cells as the original, on random triangles of
+    /// every size (sub-cell to screen-wide), thin slivers, shared edges, off-screen and partly off-screen ones.
+    #[test]
+    fn triangle_matches_reference() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for cell in [1.0f32, 1.78, 0.5, 3.0] {
+            let mut fast = DepthBuffer::new(10.0, 20.0, 160.0, 90.0, cell);
+            let mut slow = fast.like();
+            for i in 0..60_000 {
+                let scale = [0.05f32, 0.3, 1.0, 3.0, 12.0, 80.0, 400.0][i % 7];
+                let (cx, cy) = (rnd() * 220.0 - 30.0, rnd() * 160.0 - 30.0);
+                let mut p = || [cx + (rnd() - 0.5) * scale, cy + (rnd() - 0.5) * scale, rnd() * 2.0 - 0.5];
+                let (a, b, c) = (p(), p(), p());
+                // Every 11th triangle is a sliver, every 13th sits on the cell grid's centres exactly.
+                let (b, c) = if i % 11 == 0 { ([a[0] + (b[0] - a[0]) * 20.0, a[1] + 0.01, b[2]], [a[0], a[1] + 0.02, c[2]]) } else { (b, c) };
+                let (a, b, c) = if i % 13 == 0 {
+                    let g = |v: f32| (v / cell).round() * cell + 0.5 * cell;
+                    ([g(a[0]) + 10.0, g(a[1]) + 20.0, a[2]], [g(b[0]) + 10.0, g(b[1]) + 20.0, b[2]], [g(c[0]) + 10.0, g(c[1]) + 20.0, c[2]])
+                } else {
+                    (a, b, c)
+                };
+                fast.triangle(a, b, c);
+                triangle_reference(&mut slow, a, b, c);
+            }
+            assert!(fast.d.iter().zip(&slow.d).all(|(x, y)| x.to_bits() == y.to_bits()), "depth differs at cell {cell}");
+            assert!(fast.slope.iter().zip(&slow.slope).all(|(x, y)| x.to_bits() == y.to_bits()), "slope differs at cell {cell}");
+            assert!(fast.d.iter().any(|v| v.is_finite()), "test drew nothing");
+        }
     }
 }
