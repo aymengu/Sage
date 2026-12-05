@@ -716,11 +716,45 @@ impl Blender {
         let rad = self.gv("brush_size", 100.0).max(4.0);
         let k = (self.gv("brush_str", 0.5) * 4.0 * 0.03).min(0.4);
         let sg = if self.gv("dir", 0.0) > 0.5 { -1.0_f32 } else { 1.0 };
-        let mut cen = [0.0_f32; 3];
-        for v in &self.ed.mesh.pos {
-            cen = add(cen, *v);
+        // Both passes below are O(points) and every point is independent, so above `PAR_MIN` they run on several
+        // threads (a 1M point stamp was ~7.5 ms on one core, so 50M would be ~400 ms per stamp).
+        const PAR_MIN: usize = 100_000;
+        // The centroid is summed in fixed blocks (f64) and the blocks added in order, so the result does not
+        // depend on how many threads ran.
+        const BLOCK: usize = 1 << 16;
+        let mut pos = std::mem::take(&mut self.ed.mesh.pos);
+        let n = pos.len();
+        let threads = if n < PAR_MIN { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(16) };
+        let block_sum = |c: &[V3]| {
+            let mut s = [0.0_f64; 3];
+            for v in c {
+                s[0] += v[0] as f64;
+                s[1] += v[1] as f64;
+                s[2] += v[2] as f64;
+            }
+            s
+        };
+        let mut sums = vec![[0.0_f64; 3]; n.div_ceil(BLOCK)];
+        if threads == 1 {
+            for (s, c) in sums.iter_mut().zip(pos.chunks(BLOCK)) {
+                *s = block_sum(c);
+            }
+        } else {
+            let per = sums.len().div_ceil(threads);
+            let bs = &block_sum;
+            std::thread::scope(|sc| {
+                for (ss, cs) in sums.chunks_mut(per).zip(pos.chunks(per * BLOCK)) {
+                    sc.spawn(move || {
+                        for (s, c) in ss.iter_mut().zip(cs.chunks(BLOCK)) {
+                            *s = bs(c);
+                        }
+                    });
+                }
+            });
         }
-        cen = mul(cen, 1.0 / self.ed.mesh.pos.len().max(1) as f32);
+        let tot = sums.iter().fold([0.0_f64; 3], |a, s| [a[0] + s[0], a[1] + s[1], a[2] + s[2]]);
+        let inv = 1.0 / n.max(1) as f64;
+        let cen = [(tot[0] * inv) as f32, (tot[1] * inv) as f32, (tot[2] * inv) as f32];
         // Everything that does not change per point is worked out once: the object's pose (it used to be looked up
         // in the document for EVERY point), the grab brushes' rotation and scale. Points are edited in place:
         // each new position depends only on that point's own old one and `cen`.
@@ -728,42 +762,54 @@ impl Blender {
         let (rot, scl, par) = (self.cube_rot(), self.cube_scl(), self.parent_world(self.mesh_slot));
         let grab = matches!(self.brush, 2 | 6);
         let brush = self.brush;
-        let mut pos = std::mem::take(&mut self.ed.mesh.pos);
-        for p in pos.iter_mut() {
-            let old = *p;
-            let q = pr.q(xf.apply(old));
-            if !pr.ok(q) {
-                continue;
-            }
-            let s = pr.s(q);
-            let dd = (s[0] - pt[0]).hypot(s[1] - pt[1]);
-            if dd > rad {
-                continue;
-            }
-            let t = 1.0 - dd / rad;
-            let f = t * t * (3.0 - 2.0 * t);
-            let o = sub(old, cen);
-            let l = dot(o, o).sqrt().max(1e-4);
-            let mut new = old;
-            match brush {
-                0 | 1 | 8 => {
-                    if sg < 0.0 && l < 0.3 {
-                        continue;
+        let stamp = |chunk: &mut [V3]| {
+            for p in chunk.iter_mut() {
+                let old = *p;
+                let q = pr.q(xf.apply(old));
+                if !pr.ok(q) {
+                    continue;
+                }
+                let s = pr.s(q);
+                let dd = (s[0] - pt[0]).hypot(s[1] - pt[1]);
+                if dd > rad {
+                    continue;
+                }
+                let t = 1.0 - dd / rad;
+                let f = t * t * (3.0 - 2.0 * t);
+                let o = sub(old, cen);
+                let l = dot(o, o).sqrt().max(1e-4);
+                let mut new = old;
+                match brush {
+                    0 | 1 | 8 => {
+                        if sg < 0.0 && l < 0.3 {
+                            continue;
+                        }
+                        new = add(old, mul(o, f * k * sg * 1.5 / l));
                     }
-                    new = add(old, mul(o, f * k * sg * 1.5 / l));
+                    3 => new = add(old, mul(sub(cen, old), (f * k * 2.0).min(1.0))),
+                    2 | 6 if grab => {
+                        let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
+                        let kk = depth / pr.fp;
+                        let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
+                        let l0 = rotinv(Transform::world_dir_to_parent(par, Vec3::from(w)).to_array(), rot);
+                        let lv = [l0[0] / scl[0], l0[1] / scl[1], l0[2] / scl[2]];
+                        new = add(old, mul(lv, f));
+                    }
+                    _ => {}
                 }
-                3 => new = add(old, mul(sub(cen, old), (f * k * 2.0).min(1.0))),
-                2 | 6 if grab => {
-                    let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
-                    let kk = depth / pr.fp;
-                    let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
-                    let l0 = rotinv(Transform::world_dir_to_parent(par, Vec3::from(w)).to_array(), rot);
-                    let lv = [l0[0] / scl[0], l0[1] / scl[1], l0[2] / scl[2]];
-                    new = add(old, mul(lv, f));
-                }
-                _ => {}
+                *p = new.map(|x| x.clamp(-4.0, 4.0));
             }
-            *p = new.map(|x| x.clamp(-4.0, 4.0));
+        };
+        if threads == 1 {
+            stamp(&mut pos);
+        } else {
+            let per = n.div_ceil(threads);
+            let st = &stamp;
+            std::thread::scope(|sc| {
+                for c in pos.chunks_mut(per) {
+                    sc.spawn(move || st(c));
+                }
+            });
         }
         self.ed.mesh.pos = pos;
     }
