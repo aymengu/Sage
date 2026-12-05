@@ -57,6 +57,15 @@ struct Globals {
     ground: [f32; 4],
     base: [f32; 4],
     wire: [f32; 4],
+    picked_wire: [f32; 4],
+    point: [f32; 4],
+    picked_point: [f32; 4],
+    /// width, height, point size in physical pixels, unused
+    screen: [f32; 4],
+}
+
+fn premul(c: [f32; 4]) -> [f32; 4] {
+    [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]]
 }
 
 /// Number of MSAA samples used by [`Renderer::new`].
@@ -565,6 +574,21 @@ pub struct GpuWire {
     indices: wgpu::Buffer,
     count: u32,
     npoints: usize,
+    /// One u32 per point: 0 = not drawn, 1 = point, 2 = picked point.
+    flags: wgpu::Buffer,
+    picked: Option<wgpu::Buffer>,
+    picked_count: u32,
+}
+
+/// Colours (straight RGBA, alpha 1 = solid) and size of the GPU edit overlay. An alpha of 0 switches a part off.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WireStyle {
+    pub edge: [f32; 4],
+    pub picked_edge: [f32; 4],
+    pub point: [f32; 4],
+    pub picked_point: [f32; 4],
+    /// Diameter of a point in physical pixels (0 = no points).
+    pub point_px: f32,
 }
 
 impl GpuWire {
@@ -580,6 +604,8 @@ pub struct Renderer {
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
+    picked_wire: wgpu::RenderPipeline,
+    points: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     samples: u32,
@@ -701,22 +727,79 @@ impl Renderer {
 
         // The wire: line list over plain points, drawn after the solid in the same pass, blended, never written to
         // depth. wgpu allows no depth bias on lines, so `vs_wire` pulls the line toward the camera itself (z-fighting).
-        let wire = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh_wire"),
+        let make_wire = |label: &'static str, fs: &'static str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_wire"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::LineList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let wire = make_wire("mesh_wire", "fs_wire");
+        let picked_wire = make_wire("mesh_picked_wire", "fs_picked_wire");
+
+        // Points: one instance per mesh point (position + flag), a screen-space quad of 6 vertices each, round in the
+        // fragment shader. Same depth rule as the wire.
+        let points = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh_points"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_wire"),
+                entry_point: Some("vs_point"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 12,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                })],
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 4,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![1 => Uint32],
+                    }),
+                ],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_wire"),
+                entry_point: Some("fs_point"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: COLOR_FORMAT,
@@ -724,7 +807,11 @@ impl Renderer {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, cull_mode: None, ..Default::default() },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
@@ -737,7 +824,20 @@ impl Renderer {
             cache: None,
         });
 
-        Ok(Self { device, queue, opaque, translucent, wire, globals, bind_group, samples, info, scratch: std::sync::Mutex::new(Vec::new()) })
+        Ok(Self {
+            device,
+            queue,
+            opaque,
+            translucent,
+            wire,
+            picked_wire,
+            points,
+            globals,
+            bind_group,
+            samples,
+            info,
+            scratch: std::sync::Mutex::new(Vec::new()),
+        })
     }
 
     /// Render with the simple orbit camera and default look. Returns tightly packed
@@ -745,13 +845,35 @@ impl Renderer {
     pub fn render_to_rgba(&self, mesh: &Mesh, camera: &Camera, width: u32, height: u32) -> Vec<u8> {
         let vp = camera.view_proj(width as f32 / height as f32);
         let params = RenderParams::default();
-        self.draw(&[&self.upload(mesh)], &[], [0.0; 4], vp, camera.eye(), camera.target - camera.eye(), true, &params, width, height)
+        self.draw(
+            &[&self.upload(mesh)],
+            &[],
+            &WireStyle::default(),
+            vp,
+            camera.eye(),
+            camera.target - camera.eye(),
+            true,
+            &params,
+            width,
+            height,
+        )
     }
 
     /// Render with the app's projection (`ScreenView`) and an explicit look.
     pub fn render_view(&self, mesh: &Mesh, view: &ScreenView, params: &RenderParams, width: u32, height: u32) -> Vec<u8> {
         let vp = view.view_proj(width as f32, height as f32);
-        self.draw(&[&self.upload(mesh)], &[], [0.0; 4], vp, view.eye, view.forward, !view.ortho, params, width, height)
+        self.draw(
+            &[&self.upload(mesh)],
+            &[],
+            &WireStyle::default(),
+            vp,
+            view.eye,
+            view.forward,
+            !view.ortho,
+            params,
+            width,
+            height,
+        )
     }
 
     /// Triangulate `mesh` and upload it once.
@@ -852,7 +974,18 @@ impl Renderer {
     /// Like [`Renderer::render_view`] but for a mesh uploaded earlier.
     pub fn render_view_uploaded(&self, meshes: &[&GpuMesh], view: &ScreenView, params: &RenderParams, width: u32, height: u32) -> Vec<u8> {
         let vp = view.view_proj(width as f32, height as f32);
-        self.draw(meshes, &[], [0.0; 4], vp, view.eye, view.forward, !view.ortho, params, width, height)
+        self.draw(
+            meshes,
+            &[],
+            &WireStyle::default(),
+            vp,
+            view.eye,
+            view.forward,
+            !view.ortho,
+            params,
+            width,
+            height,
+        )
     }
 
     /// Like [`Renderer::render_view_uploaded`] plus the edges of `wires` drawn as 1 px GPU lines of `wire_color`
@@ -860,9 +993,49 @@ impl Renderer {
     /// so an edge lying ON a face shows and one behind another face does not); with a translucent mesh
     /// (`params.opacity < 1`, X-ray) nothing hides them. This is how Blender draws the wire: no CPU depth buffer.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_view_wire(&self, meshes: &[&GpuMesh], wires: &[&GpuWire], wire_color: [f32; 4], view: &ScreenView, params: &RenderParams, width: u32, height: u32) -> Vec<u8> {
+    pub fn render_view_wire(
+        &self,
+        meshes: &[&GpuMesh],
+        wires: &[&GpuWire],
+        wire_color: [f32; 4],
+        view: &ScreenView,
+        params: &RenderParams,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let style = WireStyle {
+            edge: wire_color,
+            ..Default::default()
+        };
+        self.render_view_overlay(meshes, wires, &style, view, params, width, height)
+    }
+
+    /// Like [`Renderer::render_view_wire`] with the full GPU overlay: edges, picked edges (`set_picked_edges`), points
+    /// and picked points (`set_point_flags`), all depth-tested the same way and all drawn inside the same image.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_view_overlay(
+        &self,
+        meshes: &[&GpuMesh],
+        wires: &[&GpuWire],
+        style: &WireStyle,
+        view: &ScreenView,
+        params: &RenderParams,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
         let vp = view.view_proj(width as f32, height as f32);
-        self.draw(meshes, wires, wire_color, vp, view.eye, view.forward, !view.ortho, params, width, height)
+        self.draw(
+            meshes,
+            wires,
+            style,
+            vp,
+            view.eye,
+            view.forward,
+            !view.ortho,
+            params,
+            width,
+            height,
+        )
     }
 
     /// Uploads the unique edges of a mesh as line indices over its own points. `None` when the buffers would not fit
@@ -885,9 +1058,30 @@ impl Renderer {
             self.queue.write_buffer(&buf, 0, data);
             buf
         };
-        let points = make("wire_points", bytemuck::cast_slice(&pts), wgpu::BufferUsages::VERTEX);
-        let indices = make("wire_indices", bytemuck::cast_slice(&idx), wgpu::BufferUsages::INDEX);
-        Some(GpuWire { points, indices, count: idx.len() as u32, npoints: pos.len() })
+        let points = make(
+            "wire_points",
+            bytemuck::cast_slice(&pts),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let indices = make(
+            "wire_indices",
+            bytemuck::cast_slice(&idx),
+            wgpu::BufferUsages::INDEX,
+        );
+        let flags = make(
+            "wire_flags",
+            &vec![0u8; pos.len() * 4],
+            wgpu::BufferUsages::VERTEX,
+        );
+        Some(GpuWire {
+            points,
+            indices,
+            count: idx.len() as u32,
+            npoints: pos.len(),
+            flags,
+            picked: None,
+            picked_count: 0,
+        })
     }
 
     /// Rewrites the points of a wire made by `upload_wire` (a sculpt stamp, a drag). `false` when the point count
@@ -901,12 +1095,48 @@ impl Renderer {
         true
     }
 
+    /// Sets what is drawn at each point of a wire: 0 = nothing, 1 = a point, 2 = a picked point. `false` when
+    /// `flags` is not one entry per point.
+    pub fn set_point_flags(&self, wire: &GpuWire, flags: &[u32]) -> bool {
+        if flags.len() != wire.npoints {
+            return false;
+        }
+        self.queue
+            .write_buffer(&wire.flags, 0, bytemuck::cast_slice(flags));
+        true
+    }
+
+    /// Replaces the picked edges (index pairs into the wire's points) drawn in `WireStyle::picked_edge`.
+    /// An empty slice, or a list that would not fit this device, clears them.
+    pub fn set_picked_edges(&self, wire: &mut GpuWire, edges: &[(u32, u32)]) {
+        wire.picked = None;
+        wire.picked_count = 0;
+        let n = wire.npoints as u32;
+        let idx: Vec<u32> = edges
+            .iter()
+            .filter(|(a, b)| *a < n && *b < n)
+            .flat_map(|(a, b)| [*a, *b])
+            .collect();
+        if idx.is_empty() || (idx.len() * 4) as u64 > self.device.limits().max_buffer_size {
+            return;
+        }
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wire_picked"),
+            size: (idx.len() * 4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&idx));
+        wire.picked = Some(buf);
+        wire.picked_count = idx.len() as u32;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         meshes: &[&GpuMesh],
         wires: &[&GpuWire],
-        wire_color: [f32; 4],
+        style: &WireStyle,
         view_proj: Mat4,
         eye: Vec3,
         fwd: Vec3,
@@ -926,8 +1156,17 @@ impl Renderer {
             up: v4(p.world_up, p.key_strength),
             sky: c4(p.sky),
             ground: c4(p.ground),
-            base: [p.base_color[0], p.base_color[1], p.base_color[2], p.opacity.clamp(0.0, 1.0)],
-            wire: [wire_color[0] * wire_color[3], wire_color[1] * wire_color[3], wire_color[2] * wire_color[3], wire_color[3]],
+            base: [
+                p.base_color[0],
+                p.base_color[1],
+                p.base_color[2],
+                p.opacity.clamp(0.0, 1.0),
+            ],
+            wire: premul(style.edge),
+            picked_wire: premul(style.picked_edge),
+            point: premul(style.point),
+            picked_point: premul(style.picked_point),
+            screen: [width as f32, height as f32, style.point_px.max(0.0), 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -1012,12 +1251,32 @@ impl Renderer {
                 pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..part.count, 0, 0..1);
             }
-            if wire_color[3] > 0.0 && !wires.is_empty() {
-                pass.set_pipeline(&self.wire);
-                for w in wires {
-                    pass.set_vertex_buffer(0, w.points.slice(..));
-                    pass.set_index_buffer(w.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..w.count, 0, 0..1);
+            if !wires.is_empty() {
+                if style.edge[3] > 0.0 {
+                    pass.set_pipeline(&self.wire);
+                    for w in wires {
+                        pass.set_vertex_buffer(0, w.points.slice(..));
+                        pass.set_index_buffer(w.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..w.count, 0, 0..1);
+                    }
+                }
+                if style.picked_edge[3] > 0.0 {
+                    pass.set_pipeline(&self.picked_wire);
+                    for w in wires {
+                        if let (Some(ib), true) = (&w.picked, w.picked_count > 0) {
+                            pass.set_vertex_buffer(0, w.points.slice(..));
+                            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..w.picked_count, 0, 0..1);
+                        }
+                    }
+                }
+                if style.point_px > 0.0 && (style.point[3] > 0.0 || style.picked_point[3] > 0.0) {
+                    pass.set_pipeline(&self.points);
+                    for w in wires {
+                        pass.set_vertex_buffer(0, w.points.slice(..));
+                        pass.set_vertex_buffer(1, w.flags.slice(..));
+                        pass.draw(0..6, 0..w.npoints as u32);
+                    }
                 }
             }
         }
@@ -1512,5 +1771,63 @@ mod tests {
         // Rewriting the points in place works for the same count and is refused for another.
         assert!(r.update_wire_points(&wire, m.positions()));
         assert!(!r.update_wire_points(&wire, &m.positions()[..4]));
+    }
+
+    #[test]
+    fn gpu_points_and_picked_edges_are_depth_tested() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (200u32, 200u32);
+        let m = Mesh::cube(1.0);
+        let edges = cube_edges(&m);
+        let view = app_view(0.7, 0.5, 8.0, Vec3::ZERO, 500.0, [100.0, 100.0], false);
+        let solid = r.upload(&m);
+        let mut wire = r.upload_wire(m.positions(), &edges).expect("wire fits");
+        let n = m.positions().len();
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let style = WireStyle {
+            edge: [0.0; 4],
+            picked_edge: green,
+            point: [0.0; 4],
+            picked_point: blue,
+            point_px: 11.0,
+        };
+        let is_blue = |p: &[u8]| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
+        let is_green = |p: &[u8]| p[1] > 200 && p[0] < 60 && p[2] < 60 && p[3] > 200;
+        let count = |im: &[u8], f: &dyn Fn(&[u8]) -> bool| im.chunks(4).filter(|p| f(p)).count();
+        // Nothing flagged, nothing picked: nothing drawn.
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        assert_eq!(count(&img, &is_blue) + count(&img, &is_green), 0);
+        // Wrong length is refused.
+        assert!(!r.set_point_flags(&wire, &vec![2; n - 1]));
+        // All points picked: the front corners show, the far ones are hidden by the solid, X-ray shows all of them.
+        assert!(r.set_point_flags(&wire, &vec![2; n]));
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        let front = count(&img, &is_blue);
+        assert!(front > 100, "front points must show, got {front}");
+        let xray = RenderParams {
+            opacity: 0.3,
+            ..transparent()
+        };
+        let img_x = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &xray, w, h);
+        let all = count(&img_x, &is_blue);
+        assert!(
+            all > front + 100,
+            "X-ray shows the hidden points too: {all} vs {front}"
+        );
+        // Flag 0 hides a point.
+        assert!(r.set_point_flags(&wire, &vec![0; n]));
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        assert_eq!(count(&img, &is_blue), 0);
+        // Picked edges: all twelve in green show the front ones; none picked shows nothing.
+        r.set_picked_edges(&mut wire, &edges);
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        let g = count(&img, &is_green);
+        assert!(g > 100, "picked edges must show, got {g}");
+        let img_x = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &xray, w, h);
+        assert!(count(&img_x, &is_green) > g + 50);
+        r.set_picked_edges(&mut wire, &[]);
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        assert_eq!(count(&img, &is_green), 0);
     }
 }
