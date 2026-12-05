@@ -121,8 +121,39 @@ impl EditSession {
             *m = working;
             Ok(())
         })?;
-        let (Some(old), Some(new)) = (old, self.document_mesh(project)) else { return Ok(false) };
         let changed = project.revision() != rev;
+        Ok(self.after_commit(project, old, changed))
+    }
+
+    /// [`EditSession::commit`] for a tool that only MOVED points (a sculpt stroke): the same one undo step, but only
+    /// the positions are written ([`Project::set_mesh_positions`]), so a stroke on a big mesh does not clone the
+    /// working copy, rebuild every face or compare the whole mesh on release. The caller promises that faces, creases
+    /// and loose edges are as the document has them; when the session is stale or the counts do not match, this
+    /// falls back to the full commit.
+    pub fn commit_positions(&mut self, project: &mut Project, label: &str) -> Result<bool, OpError> {
+        let object = self.object.ok_or_else(|| OpError::EditRefused("this edit session is not attached to a document object".into()))?;
+        let old = self.document_mesh(project);
+        let fits = match (&old, &self.base) {
+            (Some(m), Some(b)) => {
+                Arc::ptr_eq(m, b)
+                    && m.point_count() == self.mesh.pos.len()
+                    && m.face_count() == self.mesh.faces.len()
+                    && m.creases().len() == self.mesh.creases.len()
+                    && m.loose_edges().len() == self.mesh.loose.len()
+            }
+            _ => false,
+        };
+        if !fits {
+            return self.commit(project, label);
+        }
+        debug_assert!(old.as_ref().is_some_and(|m| m.iter_faces().zip(&self.mesh.faces).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| *x as usize == *y))), "commit_positions with changed faces");
+        let changed = project.set_mesh_positions(object, label, &self.mesh.pos)?;
+        Ok(self.after_commit(project, old, changed))
+    }
+
+    /// Selection marks and the new base after a commit; returns `changed`.
+    fn after_commit(&mut self, project: &Project, old: Option<Arc<Mesh>>, changed: bool) -> bool {
+        let (Some(old), Some(new)) = (old, self.document_mesh(project)) else { return false };
         if changed {
             let before = self.before.take().unwrap_or_else(|| (self.select.clone(), self.mode));
             self.remember(old, before.0, before.1);
@@ -130,7 +161,7 @@ impl EditSession {
         }
         self.before = None;
         self.base = Some(new);
-        Ok(changed)
+        changed
     }
 
     fn document_mesh(&self, project: &Project) -> Option<Arc<Mesh>> {

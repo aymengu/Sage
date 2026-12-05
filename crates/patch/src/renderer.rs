@@ -35,6 +35,11 @@ const DISP_RES: f32 = 256.0;
 pub const DISP_TILE_SAMPLES: usize = (DISP_RES as usize + 1) * (DISP_RES as usize + 1);
 /// u32 words one tile takes in the `disp` buffer: its f16 samples, padded to an even count (the shader's `tile * stride`).
 const DISP_TILE_WORDS: usize = DISP_TILE_SAMPLES.div_ceil(2);
+/// Spare tile slots a full displacement upload leaves at least (more: half as many as there are tiles), so new
+/// patches reached by later dabs go in place.
+const DISP_SPARE_SLOTS: u64 = 16;
+#[cfg(test)]
+pub(crate) const DISP_SPARE_SLOTS_PUB: u64 = DISP_SPARE_SLOTS;
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -491,6 +496,12 @@ pub struct GpuCage {
     ptable: wgpu::Buffer,
     /// The displacement tiles of this cage (`PatchRenderer::set_displacement`); `None` = no tiles, the shared dummy is bound.
     disp: Option<wgpu::Buffer>,
+    /// CPU copy of what `ptable` / `dmax` hold, and how many tile slots `disp` has room for / has handed out, so
+    /// `update_displacement` can rewrite single tiles in place.
+    disp_ptable: Vec<u32>,
+    disp_dmax: Vec<u32>,
+    disp_cap: u32,
+    disp_used: u32,
     patch_count: u32,
     list_cap: u32,
     exact: bool,
@@ -982,21 +993,108 @@ impl PatchRenderer {
             // The cull pass pads a patch's bounds by this (times `patch_s`); from the stored f16 values, so it is exact.
             dmax[*pid as usize] = *peak;
         }
+        // Room for more tiles than there are, so the next dabs that reach new patches can be added in place
+        // (`update_displacement`) instead of repacking everything; never past the GPU's limit.
+        let slot_bytes = (DISP_TILE_WORDS * 4) as u64;
+        let max_slots = (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size) / slot_bytes;
+        let cap = (tiles.len() as u64 + (tiles.len() as u64 / 2).max(DISP_SPARE_SLOTS)).min(max_slots).max(tiles.len() as u64);
         if tiles.is_empty() {
             cage.disp = None;
+            cage.disp_cap = 0;
         } else {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("disp"),
-                size: bytes,
+                size: cap * slot_bytes,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&words));
             cage.disp = Some(buf);
+            cage.disp_cap = cap as u32;
         }
+        cage.disp_used = tiles.len() as u32;
         self.queue.write_buffer(&cage.ptable, 0, bytemuck::cast_slice(&ptable));
         self.queue.write_buffer(&cage.dmax, 0, bytemuck::cast_slice(&dmax));
+        cage.disp_ptable = ptable;
+        cage.disp_dmax = dmax;
         Ok(())
+    }
+
+    /// Brings this cage's tiles up to date by rewriting only the patches in `changes` (each with its tile now, `None`
+    /// = it has no tile any more): the per-dab path of a Multires stroke, so a dab costs the tiles it touched, not every
+    /// tile made so far. Returns `Ok(false)` with NOTHING changed when it cannot do it in place (no full
+    /// [`set_displacement`](Self::set_displacement) yet, or more new patches than spare slots): then call
+    /// `set_displacement` with all the tiles. Same checks as `set_displacement` on what it is given. A removed tile's
+    /// slot stays unused until the next full upload.
+    pub fn update_displacement(&self, cage: &mut GpuCage, changes: &[(u32, Option<&[f32]>)]) -> Result<bool, RenderError> {
+        let pc = cage.patch_count as usize;
+        if cage.disp_ptable.len() != pc {
+            return Ok(false);
+        }
+        let mut new_slots = 0u32;
+        let mut seen = std::collections::BTreeSet::new();
+        for (pid, h) in changes {
+            let p = *pid as usize;
+            if p >= pc {
+                return Err(RenderError::BadDisplacement(format!("patch {p} does not exist (cage has {pc})")));
+            }
+            if !seen.insert(p) {
+                return Err(RenderError::BadDisplacement(format!("patch {p} listed twice")));
+            }
+            if let Some(h) = h {
+                if h.len() != DISP_TILE_SAMPLES {
+                    return Err(RenderError::BadDisplacement(format!("tile of patch {p} has {} samples, needs {DISP_TILE_SAMPLES}", h.len())));
+                }
+                if cage.disp_ptable[p] == NO_TILE {
+                    new_slots += 1;
+                }
+            }
+        }
+        if new_slots > 0 && (cage.disp.is_none() || cage.disp_used + new_slots > cage.disp_cap) {
+            return Ok(false);
+        }
+        // Pack first, so a NaN refuses before anything is written.
+        let live: Vec<(u32, &[f32])> = changes.iter().filter_map(|(p, h)| h.map(|h| (*p, h))).collect();
+        let (words, peaks) = pack_tiles(&live, pack_threads(live.len()));
+        for ((pid, _), peak) in live.iter().zip(&peaks) {
+            if peak.is_none() {
+                return Err(RenderError::BadDisplacement(format!("tile of patch {pid} has a NaN or infinite height")));
+            }
+        }
+        let slot_bytes = (DISP_TILE_WORDS * 4) as u64;
+        let mut packed = live.iter().zip(words.chunks(DISP_TILE_WORDS)).zip(&peaks);
+        for (pid, h) in changes {
+            let p = *pid as usize;
+            if h.is_none() {
+                cage.disp_ptable[p] = NO_TILE;
+                cage.disp_dmax[p] = 0;
+                continue;
+            }
+            let Some(((_, w), peak)) = packed.next() else { break };
+            if cage.disp_ptable[p] == NO_TILE {
+                cage.disp_ptable[p] = cage.disp_used;
+                cage.disp_used += 1;
+            }
+            let slot = cage.disp_ptable[p] as u64;
+            if let Some(buf) = cage.disp.as_ref() {
+                self.queue.write_buffer(buf, slot * slot_bytes, bytemuck::cast_slice(w));
+            }
+            cage.disp_dmax[p] = peak.unwrap_or(0);
+        }
+        // Single entries of the two small tables (4 bytes each), or the whole table when many changed.
+        let write_entries = |buf: &wgpu::Buffer, table: &[u32]| {
+            if changes.len() * 8 > pc {
+                self.queue.write_buffer(buf, 0, bytemuck::cast_slice(table));
+            } else {
+                for (pid, _) in changes {
+                    let p = *pid as usize;
+                    self.queue.write_buffer(buf, (p * 4) as u64, bytemuck::cast_slice(&table[p..p + 1]));
+                }
+            }
+        };
+        write_entries(&cage.ptable, &cage.disp_ptable);
+        write_entries(&cage.dmax, &cage.disp_dmax);
+        Ok(true)
     }
 
     /// Upload a cage. Allocates the per-level tile lists the cull pass writes into.
@@ -1091,6 +1189,10 @@ impl PatchRenderer {
             caps,
             ptable,
             disp: None,
+            disp_ptable: vec![],
+            disp_dmax: vec![],
+            disp_cap: 0,
+            disp_used: 0,
             patch_count: pc,
             list_cap,
             exact: exact.is_some(),
