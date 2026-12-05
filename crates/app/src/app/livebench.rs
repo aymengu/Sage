@@ -274,6 +274,7 @@ impl Blender {
         self.ed.mode = s.mode;
         self.edit = s.edit;
         self.sculpt = s.sculpt;
+        self.stroke = None;
         self.view = s.view;
         self.sel = s.sel;
         self.mouse = s.mouse;
@@ -303,6 +304,8 @@ impl Blender {
             self.ed.mode = SelectMode::Vertex;
             self.edit = mode == 1;
             self.sculpt = mode == 2;
+            // A new row starts a new stroke (no spacing state from the row before).
+            self.stroke = None;
             self.sel = Some(self.mesh_slot);
             // No hover work in the viewport while measuring.
             self.mouse = [-1000.0; 2];
@@ -339,11 +342,14 @@ impl Blender {
         let done = run.frames.len() >= MAX_FRAMES || (run.frames.len() >= MIN_FRAMES && run.started.elapsed().as_secs_f32() > MAX_SECS);
         if !done {
             if mode == 2 {
-                // A short back-and-forth stroke over the middle of the object, like the automated run.
+                // A back-and-forth stroke over the middle of the object: one mouse event per frame, 4 units
+                // apart, going there and back (no jump at the turn). It goes through `sculpt_move` like a real
+                // drag, so dabs are spaced along the path and the dab count follows distance, not frames.
                 if let Some(a) = self.vp {
-                    let t = (run.seen % 20) as f32 - 10.0;
+                    let ph = (run.seen % 40) as f32;
+                    let t = if ph < 20.0 { ph } else { 40.0 - ph } - 10.0;
                     self.mouse = [a[0] + a[2] / 2.0 + t * 4.0, a[1] + a[3] / 2.0];
-                    self.sculpt_at(a, self.mouse, [4.0, 0.0]);
+                    self.sculpt_move(a, self.mouse, [4.0, 0.0]);
                 }
             } else {
                 self.view.yaw += 0.02;
