@@ -24,8 +24,54 @@ const MIN_FRAMES: usize = 5;
 const MAX_SECS: f32 = 3.0;
 /// The running row shows the speed over this many latest frames.
 const LIVE_WINDOW: usize = 20;
-const PANEL_W: f32 = 470.0;
+const PANEL_W: f32 = 520.0;
 const ROW_H: f32 = 20.0;
+
+/// What an earlier run measured: (polygons asked for, fps, frame ms), per mode. Kept in the config folder so the
+/// next run (also after a restart) can show how each size moved.
+type Mem = Vec<(usize, f32, f32)>;
+
+fn mem_file() -> Option<std::path::PathBuf> {
+    super::files::config_file("livebench_prev.txt")
+}
+
+/// One line per result: `mode,polygons,fps,ms`. Anything unreadable is skipped.
+fn load_mem() -> [Mem; 3] {
+    let mut m: [Mem; 3] = [vec![], vec![], vec![]];
+    let Some(text) = mem_file().and_then(|p| std::fs::read_to_string(p).ok()) else { return m };
+    for line in text.lines() {
+        let v: Vec<&str> = line.split(',').collect();
+        if let [a, b, c, d] = v[..] {
+            if let (Ok(a), Ok(b), Ok(c), Ok(d)) = (a.parse::<usize>(), b.parse::<usize>(), c.parse::<f32>(), d.parse::<f32>()) {
+                if a < 3 && c.is_finite() && d.is_finite() {
+                    m[a].push((b, c, d));
+                }
+            }
+        }
+    }
+    m
+}
+
+fn save_mem(m: &[Mem; 3]) {
+    let Some(p) = mem_file() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut o = String::new();
+    for (i, v) in m.iter().enumerate() {
+        for (want, fps, ms) in v {
+            o += &format!("{i},{want},{fps:.3},{ms:.3}\n");
+        }
+    }
+    let _ = std::fs::write(p, o);
+}
+
+/// The change of a result against the same size in the previous run: text and colour. `None` = nothing to compare with.
+fn delta(base: &Mem, want: usize, fps: f32) -> Option<(String, u32)> {
+    let (_, old, _) = *base.iter().find(|b| b.0 == want)?;
+    let d = fps - old;
+    Some(if d.abs() < 0.5 { ("same".to_string(), 0x8a8a8a) } else if d > 0.0 { (format!("+{d:.1}"), 0x4caf50) } else { (format!("{d:.1}"), 0xe05a4a) })
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Step {
@@ -96,6 +142,9 @@ pub(crate) struct LiveBench {
     /// Results per mode (empty = never run in that mode).
     rows: [Vec<Row>; 3],
     run: Option<Run>,
+    /// The latest finished result per mode and size (what is on disk), and the copy of it the running / last run is compared with.
+    last: [Mem; 3],
+    base: [Mem; 3],
     /// Where the panel was drawn last frame (the pointer only counts over it while a run locks the viewport).
     pub(crate) panel: R4,
     /// How long the previous `render()` took, in ms (set at its end by `render`, read by `live_step`).
@@ -104,7 +153,10 @@ pub(crate) struct LiveBench {
 
 impl Default for LiveBench {
     fn default() -> Self {
-        Self { open: false, mode: 0, heavy: false, rows: [vec![], vec![], vec![]], run: None, panel: [0.0; 4], last_cpu: 0.0 }
+        {
+        let last = load_mem();
+        Self { open: false, mode: 0, heavy: false, rows: [vec![], vec![], vec![]], run: None, last: last.clone(), base: last, panel: [0.0; 4], last_cpu: 0.0 }
+    }
     }
 }
 
@@ -182,6 +234,8 @@ impl Blender {
         self.help = false;
         let mode = self.live.mode;
         let sizes = self.live.sizes();
+        // This run is compared with what the run before it measured in this mode.
+        self.live.base[mode] = self.live.last[mode].clone();
         self.live.rows[mode] = sizes.iter().map(|n| Row::new(*n)).collect();
         self.live.rows[mode][0].step = Step::Building;
         super::bench::live_spans(true);
@@ -322,6 +376,12 @@ impl Blender {
         row.rss_mib = super::bench::rss_mib() as f32;
         row.stages = super::bench::take_spans().into_iter().map(|(k, v)| (k, (v / n) as f32)).collect();
         row.stages.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let (want, fps, ms) = (row.want, row.fps, row.ms);
+        match self.live.last[mode].iter_mut().find(|b| b.0 == want) {
+            Some(e) => *e = (want, fps, ms),
+            None => self.live.last[mode].push((want, fps, ms)),
+        }
+        save_mem(&self.live.last);
         run.at += 1;
         if run.at >= run.steps {
             self.live_restore(run);
@@ -356,6 +416,9 @@ impl Blender {
                     "{:>8} | {:5.1} fps | {:6.1} | {:6.1} | {:6.1} | {:6.1} | {:5.1} fps | gpu {:5.1} | cpu {:6.1} | other {:6.1} | {} frames | {:.0} MiB\n",
                     r.polys, r.fps, r.ms, r.median_ms, r.p95_ms, r.max_ms, r.low_fps, r.gpu_ms, r.cpu_ms, (r.ms - r.cpu_ms).max(0.0), r.frames, r.rss_mib
                 );
+                if let Some((t, _)) = delta(&self.live.base[m], r.want, r.fps) {
+                    o += &format!("         vs previous run: {t} fps\n");
+                }
                 if !r.stages.is_empty() {
                     let st: Vec<String> = r.stages.iter().map(|(k, v)| format!("{k}={v:.2}")).collect();
                     o += &format!("         stages: {}\n", st.join(" "));
@@ -449,7 +512,7 @@ impl Blender {
 
         // Table.
         let hy = py + 86.0;
-        for (tx, t) in [(12.0, "Polygons"), (184.0, "FPS"), (230.0, "ms"), (276.0, "1% low"), (332.0, "GPU ms"), (392.0, "CPU ms")] {
+        for (tx, t) in [(12.0, "Polygons"), (184.0, "FPS"), (230.0, "ms"), (276.0, "1% low"), (332.0, "GPU ms"), (390.0, "CPU ms"), (442.0, "vs last")] {
             d.text(px + tx, hy, t, 9.0, c(0x8a8a8a), 0);
         }
         d.line([px + 8.0, hy + 8.0], [px + PANEL_W - 8.0, hy + 8.0], 1.0, c(0x333333));
@@ -478,7 +541,11 @@ impl Blender {
                     if !live {
                         d.text(px + 276.0, cy, &format!("{:.1}", r.low_fps), 10.0, c(0xe4e4e4), 0);
                         d.text(px + 332.0, cy, &format!("{:.1}", r.gpu_ms), 10.0, c(0xe4e4e4), 0);
-                        d.text(px + 392.0, cy, &format!("{:.1}", r.cpu_ms), 10.0, c(0xe4e4e4), 0);
+                        d.text(px + 390.0, cy, &format!("{:.1}", r.cpu_ms), 10.0, c(0xe4e4e4), 0);
+                        match delta(&self.live.base[mode], r.want, r.fps) {
+                            Some((t, col)) => d.text(px + 442.0, cy, &t, 10.0, c(col), 0),
+                            None => d.text(px + 442.0, cy, "new", 10.0, c(0x6a6a6a), 0),
+                        }
                     }
                 }
             }
