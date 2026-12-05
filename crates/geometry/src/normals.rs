@@ -131,7 +131,32 @@ pub fn front_flags_cached_keyed(pos: &[V3], faces: &[Vec<usize>], eye: Eye, poin
         c.frames.insert(0, e);
         Some(t)
     });
-    let flags = |fr: &Frame| -> Vec<bool> { fr.n.iter().zip(&fr.cen).map(|(n, c)| is_front(*n, *c, eye)).collect() };
+    // One flat pass per orbit frame; on a million-face mesh it is split into runs over threads (same flags, same order).
+    let flags = |fr: &Frame| -> Vec<bool> {
+        let n = fr.n.len();
+        let one = |n: &[V3], c: &[V3]| -> Vec<bool> { n.iter().zip(c).map(|(n, c)| is_front(*n, *c, eye)).collect() };
+        let threads = if n < 200_000 { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(8) };
+        if threads <= 1 {
+            return one(&fr.n, &fr.cen);
+        }
+        let per = n.div_ceil(threads);
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = fr
+                .n
+                .chunks(per)
+                .zip(fr.cen.chunks(per))
+                .map(|(a, b)| {
+                    let one = &one;
+                    sc.spawn(move || one(a, b))
+                })
+                .collect();
+            let mut out = Vec::with_capacity(n);
+            for h in hs {
+                out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+            }
+            out
+        })
+    };
     if let Some(fr) = hit {
         return flags(&fr);
     }
