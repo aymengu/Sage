@@ -1,7 +1,7 @@
 //! Properties > Modifiers tab. Two kinds exist, Multiresolution and Subdivision Surface, and both are real for display. Their level shows the
 //! exact smooth surface of the active mesh through the GPU patch surface (`gpu_view.rs`, `multires_level`), live: level 0 is the plain cage.
 //! **Multiresolution works like ZBrush's:** an **SDiv** slider over the levels made so far, **Divide** (one more level, up to
-//! `drawable_sdiv` (what the renderer really draws: 10 for the default sphere, 100 million polygons; only what the camera sees is built), **Del Higher**, **Del Lower** (the current level
+//! `drawable_sdiv` (what the renderer really draws: SDiv 24, the shaders' limit, through the node queue; only what the camera sees is built), **Del Higher**, **Del Lower** (the current level
 //! becomes the cage) and **Apply** (the current level becomes the mesh, the modifier goes). No creases. Del Lower and Apply build the
 //! polygons on the CPU, so they refuse above `BAKE_MAX_FACES`. The stack itself is app state (not saved, not undoable).
 

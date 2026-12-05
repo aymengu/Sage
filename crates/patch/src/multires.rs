@@ -12,10 +12,10 @@ use std::fmt;
 use glam::Vec3;
 
 use crate::cage::subdivide_creased;
-use crate::renderer::{SHADER_MAX_LEVEL, TILE_LEVEL};
+use crate::renderer::SHADER_MAX_LEVEL;
 
-/// Deepest SDiv the shaders can resolve (24 quadtree levels). 4^24 is 2.8e14 polygons per patch. **Not what is drawn today:**
-/// the renderer's deep-LOD node queue is off, so a patch is one tile and nothing below [`TILE_LEVEL`] is drawn: see [`drawable_sdiv`].
+/// Deepest SDiv the shaders can resolve (24 quadtree levels). 4^24 is 2.8e14 polygons per patch. The renderer's quadtree node
+/// queue draws down to it (only the tiles the camera needs, so the count is a label, not a cost): see [`drawable_sdiv`].
 pub const MAX_SDIV: u32 = SHADER_MAX_LEVEL;
 
 /// Why a bake did not happen.
@@ -71,11 +71,11 @@ pub fn gpu_patches(faces: &[Vec<usize>]) -> usize {
     cage_steps(faces, 100).2
 }
 
-/// Deepest SDiv that is really drawn for this cage: the tiles go down to [`TILE_LEVEL`] (9) below the refined cage. A bigger
-/// level would only be counted, never drawn, so Divide stops here until the deep-LOD queue is switched on.
+/// Deepest SDiv that is really drawn for this cage: the refined cage plus the renderer's `SHADER_MAX_LEVEL` quadtree levels,
+/// which is always [`MAX_SDIV`] (the node queue draws every level the shaders resolve; before it, tiles stopped at `TILE_LEVEL`).
 pub fn drawable_sdiv(faces: &[Vec<usize>]) -> u32 {
     let (up_front, steps, _) = cage_steps(faces, 100);
-    (up_front + steps + TILE_LEVEL).min(MAX_SDIV)
+    (up_front + steps + SHADER_MAX_LEVEL).min(MAX_SDIV)
 }
 
 /// The `lmax` (tile splits per patch) that shows SDiv `sdiv` of a cage whose face list is `faces` when the GPU cage in use has
@@ -185,16 +185,18 @@ mod tests {
     }
 
     #[test]
-    fn divide_stops_where_the_surface_stops_drawing() {
-        // 96 quads are refined once (384 patches), then 9 tile levels: SDiv 10, 96 x 4^10 = 100 million polygons.
+    fn divide_goes_to_the_deepest_level_the_shaders_resolve() {
+        // 96 quads are refined once (384 patches); the node queue then draws every level up to the shaders' 24.
         let sphere = forge_geometry::quad_sphere(1.0, 2);
         assert_eq!(gpu_patches(&sphere.faces), 384);
-        assert_eq!(drawable_sdiv(&sphere.faces), 10);
+        assert_eq!(drawable_sdiv(&sphere.faces), MAX_SDIV);
         assert_eq!(polygons_at(&sphere.faces, 10), 96.0 * 4f64.powi(10));
-        // A cube is refined three times first.
+        // A cube is refined three times first; the same limit.
         let (_, c) = cube();
         assert_eq!(gpu_patches(&c), 384);
-        assert_eq!(drawable_sdiv(&c), 12);
+        assert_eq!(drawable_sdiv(&c), MAX_SDIV);
+        // The tiles make up whatever the cage did not: SDiv 24 of the sphere is 23 quadtree levels per patch, within the limit.
+        assert_eq!(lmax_for(&sphere.faces, 384, MAX_SDIV), MAX_SDIV - 1);
     }
 
     #[test]

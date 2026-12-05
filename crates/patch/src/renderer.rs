@@ -23,6 +23,8 @@ pub const SHADER_MAX_LEVEL: u32 = 24;
 pub const LIST_CAP_MIN: u32 = 262_144;
 /// Drawn quads per frame the budget controller aims for.
 pub const QUAD_BUDGET: f64 = 1_000_000.0;
+/// Most nodes one queue buffer holds (16 bytes each, two buffers): 64 MB each. Cut down to what the device can bind.
+const QUEUE_NODES_MAX: u32 = 1 << 22;
 const STAT_BASE: usize = 50;
 const ARGS_U32: usize = 56;
 const NO_TILE: u32 = 0xFFFF_FFFF;
@@ -431,6 +433,12 @@ pub struct PatchRenderer {
     bgl_hiz_mip: wgpu::BindGroupLayout,
     cs_reset: wgpu::ComputePipeline,
     cs_cull: wgpu::ComputePipeline,
+    // Quadtree node queue (used when `lmax` goes below `TILE_LEVEL`): see `ensure_queue` and the cull passes in `render_with`.
+    cs_qreset: wgpu::ComputePipeline,
+    cs_seed: wgpu::ComputePipeline,
+    cs_next: wgpu::ComputePipeline,
+    cs_expand: wgpu::ComputePipeline,
+    cs_drain: wgpu::ComputePipeline,
     cs_hiz_depth: wgpu::ComputePipeline,
     cs_hiz_mip: wgpu::ComputePipeline,
     pipe: wgpu::RenderPipeline,
@@ -440,7 +448,13 @@ pub struct PatchRenderer {
     index_bufs: Vec<wgpu::Buffer>,
     // Buffers the cull shader declares but this path does not use.
     q_nodes: [wgpu::Buffer; 2],
+    /// Nodes each `q_nodes` buffer holds (0 = still the 64-byte dummies, the queue is allocated on first use).
+    q_cap: u32,
     q_ctl: wgpu::Buffer,
+    /// Copy of `q_ctl`'s dispatch words: wgpu does not let one dispatch read a buffer as indirect arguments and write it as storage.
+    q_indirect: wgpu::Buffer,
+    /// Use the per-patch DFS for every `lmax`, with no clamp: the reference the node queue is checked against in the tests.
+    pub(crate) dfs_only: bool,
     args2: wgpu::Buffer,
     lists2: wgpu::Buffer,
     hz_rej: wgpu::Buffer,
@@ -618,6 +632,11 @@ impl PatchRenderer {
             };
         let cs_reset = mk_compute("reset", &bgl_cull, &cull_sm, "reset");
         let cs_cull = mk_compute("cull", &bgl_cull, &cull_sm, "cull");
+        let cs_qreset = mk_compute("qreset", &bgl_cull, &cull_sm, "qreset");
+        let cs_seed = mk_compute("seed", &bgl_cull, &cull_sm, "seed");
+        let cs_next = mk_compute("next_round", &bgl_cull, &cull_sm, "next_round");
+        let cs_expand = mk_compute("expand", &bgl_cull, &cull_sm, "expand");
+        let cs_drain = mk_compute("drain", &bgl_cull, &cull_sm, "drain");
         let cs_hiz_depth = mk_compute("hiz_depth", &bgl_hiz_depth, &hiz_sm, "from_depth");
         let cs_hiz_mip = mk_compute("hiz_mip", &bgl_hiz_mip, &hiz_sm, "from_mip");
 
@@ -750,6 +769,11 @@ impl PatchRenderer {
             bgl_hiz_mip,
             cs_reset,
             cs_cull,
+            cs_qreset,
+            cs_seed,
+            cs_next,
+            cs_expand,
+            cs_drain,
             cs_hiz_depth,
             cs_hiz_mip,
             pipe,
@@ -758,7 +782,18 @@ impl PatchRenderer {
             level_bg,
             index_bufs,
             q_nodes: [dummy("q_nodes0", 64), dummy("q_nodes1", 64)],
-            q_ctl: dummy("q_ctl", 32),
+            q_cap: 0,
+            dfs_only: false,
+            q_ctl: buf(
+                "q_ctl",
+                32,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            ),
+            q_indirect: buf(
+                "q_indirect",
+                16,
+                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            ),
             args2,
             lists2: dummy("lists2", 16),
             hz_rej: dummy("hz_rej", 16),
@@ -773,6 +808,30 @@ impl PatchRenderer {
             device,
             queue,
         }
+    }
+
+    /// Allocates the two node-queue buffers the first time a frame needs them (so a renderer that never goes below
+    /// `TILE_LEVEL` keeps its 64-byte dummies). The capacity is what the device can bind, at most `QUEUE_NODES_MAX`,
+    /// a multiple of 4 (a split pushes 4 children at once). Returns the capacity.
+    fn ensure_queue(&mut self) -> u32 {
+        if self.q_cap == 0 {
+            let lim = self.device.limits();
+            let bytes = lim.max_storage_buffer_binding_size.min(lim.max_buffer_size).min(u64::from(QUEUE_NODES_MAX) * 16);
+            let cap = ((bytes / 16) as u32) & !3;
+            if cap >= 4 {
+                let mk = |label: &str| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size: u64::from(cap) * 16,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    })
+                };
+                self.q_nodes = [mk("q_nodes0"), mk("q_nodes1")];
+                self.q_cap = cap;
+            }
+        }
+        self.q_cap
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -1027,8 +1086,6 @@ impl PatchRenderer {
             self.target = Some(self.make_target(width, height));
             self.have_prev = false;
         }
-        let t = self.target.as_ref().expect("target");
-
         let (w, h) = (width as f32, height as f32);
         let vp = view.view_proj;
         let (p00, p11) = (view.p00, view.p11);
@@ -1037,20 +1094,22 @@ impl PatchRenderer {
         for (i, p) in planes.iter().enumerate() {
             pl[i] = p.to_array();
         }
-        let use_hiz = params.occlusion
-            && self.have_prev
-            && (view.near - self.prev_near).abs() <= self.prev_near * 0.001;
         let pc = cage.patch_count;
-        // The cull shader's quadtree queue is not enabled in this port (`cfg3.z` = 0), so a patch
-        // is a single tile and nothing deeper than `TILE_LEVEL` can be drawn: a higher `lmax`
-        // would only be reported, never rendered.
+        // Down to `TILE_LEVEL` a patch is one tile and the cheap per-patch DFS finds it. Below that the quadtree node queue
+        // (cull.wgsl seed / expand / drain) spreads the splitting over many threads, up to `SHADER_MAX_LEVEL`.
         let lmax = if params.auto_lmax {
             auto_subdiv_level(params.lmax, pc, h, p11, view.focus_dist, params.target_px)
         } else {
             params.lmax
         }
-        .min(SHADER_MAX_LEVEL)
-        .min(TILE_LEVEL);
+        .min(SHADER_MAX_LEVEL);
+        let q_cap = if lmax > TILE_LEVEL && !self.dfs_only { self.ensure_queue() } else { 0 };
+        // No queue memory (a tiny device): fall back to the tile level, as before.
+        let lmax = if lmax > TILE_LEVEL && q_cap == 0 && !self.dfs_only { TILE_LEVEL } else { lmax };
+        let t = self.target.as_ref().expect("target");
+        let use_hiz = params.occlusion
+            && self.have_prev
+            && (view.near - self.prev_near).abs() <= self.prev_near * 0.001;
         let uni = Uniforms {
             view_proj: vp.to_cols_array_2d(),
             prev_vp: self.prev_vp.to_cols_array_2d(),
@@ -1077,7 +1136,7 @@ impl PatchRenderer {
             ],
             // No sculpt tiles, so no displacement padding in the cull bounds.
             cfg2: [params.shading as f32, t.hiz.mips as f32, 0.25, 0.0],
-            cfg3: [cage.list_cap as f32, TILE_LEVEL as f32, 0.0, 0.0],
+            cfg3: [cage.list_cap as f32, TILE_LEVEL as f32, q_cap as f32, 0.0],
             vpr: [0.0, 0.0, 1.0, 1.0],
             // eval_pos patch blend (0.75, see infinimesh `blend_for`).
             cfg4: [0.75, params.base_color[0], params.base_color[1], params.base_color[2]],
@@ -1105,7 +1164,9 @@ impl PatchRenderer {
                 be(5, &cage.ptable),
             ],
         );
-        let cull_bg = bg(
+        // `cull_bg(k)` reads the queue from `q_nodes[k]` and writes the next round into `q_nodes[1 - k]` (ping-pong).
+        let cull_bg = |k: usize| {
+            bg(
             "patch_cull_bg",
             &self.bgl_cull,
             &[
@@ -1121,15 +1182,17 @@ impl PatchRenderer {
                     resource: wgpu::BindingResource::TextureView(&t.hiz.all),
                 },
                 be(8, &cage.cbs),
-                be(9, &self.q_nodes[0]),
-                be(10, &self.q_nodes[1]),
+                be(9, &self.q_nodes[k]),
+                be(10, &self.q_nodes[1 - k]),
                 be(11, &self.q_ctl),
                 be(12, &self.hz_rej),
                 be(13, &self.lists2),
                 be(14, &self.args2),
                 be(15, &cage.caps),
             ],
-        );
+            )
+        };
+        let cull_bgs = [cull_bg(0), cull_bg(1)];
 
         let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let color_rb = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1147,17 +1210,53 @@ impl PatchRenderer {
         };
 
         let mut enc = self.device.create_command_encoder(&Default::default());
+        let seed_groups = pc.div_ceil(64);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cull"),
                 timestamp_writes: None,
             });
-            pass.set_bind_group(0, &cull_bg, &[]);
+            pass.set_bind_group(0, &cull_bgs[0], &[]);
             pass.set_pipeline(&self.cs_reset);
             pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&self.cs_cull);
-            let g = pc.div_ceil(64);
-            pass.dispatch_workgroups(g.min(32768), g.div_ceil(32768), 1);
+            if q_cap == 0 {
+                pass.set_pipeline(&self.cs_cull);
+                pass.dispatch_workgroups(seed_groups.min(32768), seed_groups.div_ceil(32768), 1);
+            } else {
+                pass.set_pipeline(&self.cs_qreset);
+                pass.dispatch_workgroups(1, 1, 1);
+                // Seed writes the first round's input into `q_nodes[0]`: it is the "out" side of bind group 1.
+                pass.set_bind_group(0, &cull_bgs[1], &[]);
+                pass.set_pipeline(&self.cs_seed);
+                pass.dispatch_workgroups(seed_groups.min(32768), seed_groups.div_ceil(32768), 1);
+            }
+        }
+        if q_cap != 0 {
+            // One expand per quadtree depth 0..=lmax - TILE_LEVEL (the deepest cannot split, it only emits its tiles, after the
+            // frustum test), then a drain for anything the queue could not take. Each round is next_round (publishes the node
+            // count and the indirect size), a copy of those words to the indirect buffer, and the indirect dispatch.
+            let rounds = lmax - TILE_LEVEL + 1;
+            for r in 0..=rounds {
+                let bg = &cull_bgs[(r % 2) as usize];
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("queue_next"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.set_pipeline(&self.cs_next);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+                // qctl[2..5] = Q_DISPATCH.
+                enc.copy_buffer_to_buffer(&self.q_ctl, 8, &self.q_indirect, 0, 12);
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(if r < rounds { "queue_expand" } else { "queue_drain" }),
+                    timestamp_writes: None,
+                });
+                pass.set_bind_group(0, bg, &[]);
+                pass.set_pipeline(if r < rounds { &self.cs_expand } else { &self.cs_drain });
+                pass.dispatch_workgroups_indirect(&self.q_indirect, 0);
+            }
         }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1643,7 +1742,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_lmax_never_exceeds_the_deepest_drawable_level() {
+    fn auto_lmax_goes_below_the_tile_level_through_the_node_queue() {
         let Some(mut r) = gpu() else { return };
         let gc = r.upload(&cube_cage()).unwrap();
         let params = PatchParams { auto_lmax: true, occlusion: false, ..Default::default() };
@@ -1652,8 +1751,89 @@ mod tests {
         let want = auto_subdiv_level(params.lmax, 6, 256.0, cam.p11, cam.focus_dist, params.target_px);
         assert!(want > TILE_LEVEL, "the formula alone asks for level {want}");
         let f = r.render(&gc, &view, &params, 256, 256);
-        assert_eq!(f.stats.lmax, TILE_LEVEL);
+        assert_eq!(f.stats.lmax, want, "the deep level is no longer clamped to the tile level");
+        // Tiles are still drawn at levels 0..=TILE_LEVEL (the quadtree depth is in the tile's own address).
         assert!(f.stats.tiles_per_level.iter().rposition(|&n| n > 0).unwrap_or(0) as u32 <= TILE_LEVEL);
+        assert_eq!(f.stats.raw_stats[4], 0, "queue full fallbacks");
+    }
+
+    /// Which pixels are not background.
+    fn mask(f: &Frame, bg: [f32; 4]) -> Vec<bool> {
+        (0..f.height).flat_map(|y| (0..f.width).map(move |x| (x, y))).map(|(x, y)| !is_bg(px(f, x, y), bg)).collect()
+    }
+
+    fn mask_diff(a: &[bool], b: &[bool]) -> f32 {
+        a.iter().zip(b).filter(|(x, y)| x != y).count() as f32 / a.len() as f32
+    }
+
+    /// The same frame through the per-patch DFS (the reference) and through the node queue. `lod_scale` is put back to 1 before each
+    /// (the renderer adapts it after every frame, which would make the two differ for a reason that has nothing to do with the cull).
+    fn dfs_and_queue(r: &mut PatchRenderer, gc: &GpuCage, view: &PatchView, params: &PatchParams) -> (Frame, Frame) {
+        r.dfs_only = true;
+        r.lod_scale = 1.0;
+        let dfs = r.render(gc, view, params, 128, 128);
+        r.dfs_only = false;
+        r.lod_scale = 1.0;
+        let queue = r.render(gc, view, params, 128, 128);
+        (dfs, queue)
+    }
+
+    /// A refined cube seen from just outside its surface, with a small `target_px` so that tiles are split (the plain 24-quad cube
+    /// at the default 3 px never asks for a split below the tile level at this size).
+    fn deep_scene(r: &mut PatchRenderer) -> (GpuCage, PatchView) {
+        let gc = r.upload(&cube_cage().refine_to(24).unwrap()).unwrap();
+        (gc, PatchView::looking_at(vec3(0.0, 0.0, 0.62), Vec3::ZERO))
+    }
+
+    #[test]
+    fn the_node_queue_draws_the_same_tiles_as_the_dfs() {
+        let Some(mut r) = gpu() else { return };
+        let (gc, view) = deep_scene(&mut r);
+        for (target_px, lmax) in [(1.0, 12), (0.25, 12), (0.25, 14)] {
+            let params = PatchParams { occlusion: false, lmax, target_px, ..Default::default() };
+            let (dfs, q) = dfs_and_queue(&mut r, &gc, &view, &params);
+            assert_eq!(q.stats.lmax, lmax, "the deep level is not clamped to the tile level any more");
+            assert!(q.stats.raw_stats[2] > 0);
+            assert_eq!(q.stats.raw_stats[3], 0, "list overflow");
+            assert_eq!(q.stats.raw_stats[4], 0, "queue overflow");
+            assert_eq!(q.stats.tiles_per_level, dfs.stats.tiles_per_level, "target {target_px} lmax {lmax}");
+            assert_eq!(q.stats.raw_stats[2], dfs.stats.raw_stats[2]);
+            let d = mask_diff(&mask(&q, params.background), &mask(&dfs, params.background));
+            assert!(d < 0.001, "{:.3} % of the pixels differ from the DFS picture", d * 100.0);
+        }
+    }
+
+    #[test]
+    fn the_node_queue_reaches_the_deepest_shader_level() {
+        let Some(mut r) = gpu() else { return };
+        let (gc, view) = deep_scene(&mut r);
+        let params = PatchParams { occlusion: false, lmax: SHADER_MAX_LEVEL, target_px: 1.0, ..Default::default() };
+        let (dfs, q) = dfs_and_queue(&mut r, &gc, &view, &params);
+        println!("deepest queue stats {:?} levels {:?}", q.stats.raw_stats, q.stats.tiles_per_level);
+        assert_eq!(q.stats.lmax, SHADER_MAX_LEVEL);
+        assert!(q.stats.raw_stats[2] > 0);
+        assert_eq!(q.stats.raw_stats[4], 0, "queue overflow");
+        assert_eq!(q.stats.tiles_per_level, dfs.stats.tiles_per_level);
+    }
+
+    #[test]
+    fn a_full_queue_still_draws_the_whole_surface() {
+        let Some(mut r) = gpu() else { return };
+        let (gc, view) = deep_scene(&mut r);
+        let params = PatchParams { occlusion: false, lmax: 12, target_px: 0.25, ..Default::default() };
+        let (dfs, _) = dfs_and_queue(&mut r, &gc, &view, &params);
+        // Squeeze the queue to 8 nodes (the buffers stay big, the shader only uses `cfg3.z`): the splits that do not fit are
+        // emitted as tiles instead, and are counted.
+        r.ensure_queue();
+        r.q_cap = 8;
+        r.dfs_only = false;
+        r.lod_scale = 1.0;
+        let q = r.render(&gc, &view, &params, 128, 128);
+        println!("tiny queue stats {:?}", q.stats.raw_stats);
+        assert!(q.stats.raw_stats[4] > 0, "the squeeze should have been hit: {:?}", q.stats.raw_stats);
+        // Coarser tiles where a split was refused, but nothing missing.
+        let d = mask_diff(&mask(&q, params.background), &mask(&dfs, params.background));
+        assert!(d < 0.01, "{:.2} % of the pixels differ", d * 100.0);
     }
 
     /// Camera orbiting close to an off-centre cube: patches keep entering and leaving the view, and
