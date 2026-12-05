@@ -111,8 +111,12 @@ fn clip_segments(segs: Vec<[f32; 4]>, vp: Option<R4>) -> Segs {
 /// Splits `0..n` into one range per thread (a single range below `PAR_MIN` items) and joins what `f` returns, in
 /// order, so the result equals the serial `f(0..n)`.
 fn par_ranges<T: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
-    const PAR_MIN: usize = 50_000;
-    let threads = if n < PAR_MIN { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(8) };
+    par_ranges_min(n, 50_000, f)
+}
+
+/// `par_ranges` with its own threshold (the item count from which threads are used).
+fn par_ranges_min<T: Send>(n: usize, par_min: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
+    let threads = if n < par_min { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(8) };
     if threads <= 1 {
         return f(0..n);
     }
@@ -195,14 +199,21 @@ impl EditOverlay {
             cand.truncate(MAX_DRAWN_EDGES);
             cand.sort_unstable_by_key(|c| c.1);
         }
-        let mut out: Vec<[f32; 4]> = Vec::with_capacity(cand.len());
-        for (_, i) in cand {
-            let (a, c) = edges[i as usize];
-            match &self.occ {
-                Some(o) => o.segments_into(pr, verts[a], verts[c], &mut out),
-                None => out.extend(pr.line(verts[a], verts[c])),
+        // The hidden-part cut of each chosen edge (a run of depth-buffer samples) is independent of the others, so the
+        // runs of `cand` go to threads and their segments are joined in order: the same list as the serial loop.
+        let occ = self.occ.as_ref();
+        let cand = &cand;
+        let out: Vec<[f32; 4]> = par_ranges_min(cand.len(), 20_000, |r| {
+            let mut out: Vec<[f32; 4]> = Vec::with_capacity(r.len());
+            for &(_, i) in &cand[r] {
+                let (a, c) = edges[i as usize];
+                match occ {
+                    Some(o) => o.segments_into(pr, verts[a], verts[c], &mut out),
+                    None => out.extend(pr.line(verts[a], verts[c])),
+                }
             }
-        }
+            out
+        });
         clip_segments(out, b.vp)
     }
 
