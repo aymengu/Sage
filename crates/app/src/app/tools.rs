@@ -262,7 +262,7 @@ impl Blender {
             // corners being visible (a corner on a silhouette or a wall edge often fails the depth test, which
             // made the box pick only a few faces).
             let ov = self.edit_overlay(&pr);
-            let occ = &ov.occ;
+            let occ = ov.occ(self, &pr);
             let all = |v: usize| -> Option<[f32; 2]> {
                 let q = pr.q(self.cube_t(self.ed.mesh.pos[v]));
                 pr.ok(q).then(|| pr.s(q))
@@ -271,7 +271,7 @@ impl Blender {
             let seen: BTreeSet<usize> = self
                 .front_faces(&pr)
                 .into_iter()
-                .filter(|(i, p)| hit.faces.contains(i) && occ.as_ref().is_none_or(|o| o.face_mostly_visible(&pr, p)))
+                .filter(|(i, p)| hit.faces.contains(i) && occ.is_none_or(|o| o.face_mostly_visible(&pr, p)))
                 .map(|(i, _)| i)
                 .collect();
             let faces: BTreeSet<usize> = if op == SelOp::Intersect {
