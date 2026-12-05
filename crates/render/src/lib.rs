@@ -343,9 +343,20 @@ fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[
 fn refresh_vertices_into<P: Point, I: Index>(out: &mut [Vertex], pos: &[P], faces: &[Vec<I>], sources: &[Source]) {
     debug_assert_eq!(out.len(), sources.len());
     let fill = |out: &mut [Vertex], src: &[Source]| {
+        // The corners of one face sit next to each other, so its normal is worked out once for the run instead of
+        // once per corner (four times for a quad). The values are the same whatever the order.
+        let (mut last_f, mut last_n) = (NONE, [0.0_f32; 3]);
         for (v, &(p, f)) in out.iter_mut().zip(src) {
             v.pos = pos[p as usize].xyz();
-            v.normal = if f != NONE { face_normal(pos, &faces[f as usize]).to_array() } else { [0.0; 3] };
+            v.normal = if f == NONE {
+                [0.0; 3]
+            } else {
+                if f != last_f {
+                    last_f = f;
+                    last_n = face_normal(pos, &faces[f as usize]).to_array();
+                }
+                last_n
+            };
         }
     };
     const PER_THREAD: usize = 50_000;
