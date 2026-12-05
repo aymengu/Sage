@@ -76,6 +76,59 @@ fn f16_to_f32(h: u16) -> f32 {
     }
 }
 
+/// One displacement tile as packed f16 pairs (sample `k` is the low half of word `k / 2` when `k` is even, the high half
+/// when odd; every word of `out` is written). Returns the bits of the largest stored `|height|` (what the cull pass pads a
+/// patch's bounds by), or `None` for a NaN / infinite height. One pass over the samples: f16 rounding never reorders
+/// values, so the largest rounded `|h|` is the rounding of the largest `|h|` and only that one value is converted back
+/// (the old loop converted every sample to f16 and back for it, and again to pack: ~4x the time, the same bits).
+fn pack_tile(h: &[f32], out: &mut [u32]) -> Option<u32> {
+    let (mut peak, mut finite) = (0.0_f32, true);
+    for (pair, o) in h.chunks(2).zip(out.iter_mut()) {
+        let a = pair[0];
+        finite &= a.is_finite();
+        peak = peak.max(a.abs());
+        let mut word = f32_to_f16(a) as u32;
+        if let Some(&b) = pair.get(1) {
+            finite &= b.is_finite();
+            peak = peak.max(b.abs());
+            word |= (f32_to_f16(b) as u32) << 16;
+        }
+        *o = word;
+    }
+    finite.then(|| f16_to_f32(f32_to_f16(peak)).abs().to_bits())
+}
+
+/// Packs every tile (`DISP_TILE_WORDS` words each, in the order given) and returns the words and, per tile, what
+/// `pack_tile` returned. Tiles are independent, so with `threads` > 1 they are split into runs, one thread each; the result
+/// does not depend on the thread count. Every tile must have `DISP_TILE_SAMPLES` heights (the caller checks).
+fn pack_tiles(tiles: &[(u32, &[f32])], threads: usize) -> (Vec<u32>, Vec<Option<u32>>) {
+    let mut words = vec![0u32; tiles.len() * DISP_TILE_WORDS];
+    let mut peaks: Vec<Option<u32>> = vec![None; tiles.len()];
+    let threads = threads.clamp(1, tiles.len().max(1));
+    let per = tiles.len().div_ceil(threads).max(1);
+    let run = |ws: &mut [u32], ps: &mut [Option<u32>], ts: &[(u32, &[f32])]| {
+        for ((w, p), (_, h)) in ws.chunks_mut(DISP_TILE_WORDS).zip(ps.iter_mut()).zip(ts) {
+            *p = pack_tile(h, w);
+        }
+    };
+    if threads == 1 {
+        run(&mut words, &mut peaks, tiles);
+    } else {
+        let run = &run;
+        std::thread::scope(|sc| {
+            for ((ws, ps), ts) in words.chunks_mut(per * DISP_TILE_WORDS).zip(peaks.chunks_mut(per)).zip(tiles.chunks(per)) {
+                sc.spawn(move || run(ws, ps, ts));
+            }
+        });
+    }
+    (words, peaks)
+}
+
+/// Threads for packing `tiles` tiles: a handful of tiles is not worth starting any (each is ~0.15 ms).
+fn pack_threads(tiles: usize) -> usize {
+    if tiles < 4 { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(8).min(tiles) }
+}
+
 #[derive(Debug)]
 pub enum RenderError {
     NoAdapter,
@@ -900,6 +953,7 @@ impl PatchRenderer {
         let pc = cage.patch_count as usize;
         let mut ptable = vec![NO_TILE; pc];
         let mut dmax = vec![0u32; pc];
+        // The cheap structural checks first, in tile order; the heights are checked while they are packed below.
         for (slot, (pid, h)) in tiles.iter().enumerate() {
             let pid = *pid as usize;
             if pid >= pc {
@@ -911,28 +965,26 @@ impl PatchRenderer {
             if h.len() != DISP_TILE_SAMPLES {
                 return Err(RenderError::BadDisplacement(format!("tile of patch {pid} has {} samples, needs {DISP_TILE_SAMPLES}", h.len())));
             }
-            if h.iter().any(|v| !v.is_finite()) {
-                return Err(RenderError::BadDisplacement(format!("tile of patch {pid} has a NaN or infinite height")));
-            }
             ptable[pid] = slot as u32;
-            // The cull pass pads a patch's bounds by this (times `patch_s`); from the stored f16 values, so it is exact.
-            dmax[pid] = h.iter().map(|v| f16_to_f32(f32_to_f16(*v)).abs()).fold(0.0_f32, f32::max).to_bits();
         }
         let bytes = (tiles.len() * DISP_TILE_WORDS * 4) as u64;
         let limits = self.device.limits();
         if bytes > limits.max_storage_buffer_binding_size as u64 || bytes > limits.max_buffer_size {
             return Err(RenderError::BadDisplacement(format!("{} tiles need {bytes} bytes, over this GPU's storage-buffer limit", tiles.len())));
         }
+        // Every dab of a Multires stroke lands here with ALL the tiles made so far, so this is the cost that grows as the
+        // sculpt does: packed in one pass per tile, on several threads.
+        let (words, peaks) = pack_tiles(tiles, pack_threads(tiles.len()));
+        for ((pid, _), peak) in tiles.iter().zip(&peaks) {
+            let Some(peak) = peak else {
+                return Err(RenderError::BadDisplacement(format!("tile of patch {pid} has a NaN or infinite height")));
+            };
+            // The cull pass pads a patch's bounds by this (times `patch_s`); from the stored f16 values, so it is exact.
+            dmax[*pid as usize] = *peak;
+        }
         if tiles.is_empty() {
             cage.disp = None;
         } else {
-            let mut words = vec![0u32; tiles.len() * DISP_TILE_WORDS];
-            for (slot, (_, h)) in tiles.iter().enumerate() {
-                let out = &mut words[slot * DISP_TILE_WORDS..(slot + 1) * DISP_TILE_WORDS];
-                for (k, v) in h.iter().enumerate() {
-                    out[k >> 1] |= (f32_to_f16(*v) as u32) << (16 * (k & 1));
-                }
-            }
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("disp"),
                 size: bytes,
@@ -2054,5 +2106,114 @@ mod tests {
             assert!(matches!(e, Err(RenderError::BadDisplacement(_))), "{name}: {e:?}");
             assert!(gc.disp.is_none(), "{name}: nothing may have been bound");
         }
+    }
+
+    /// `set_displacement`'s per-tile loop before `pack_tile` (the reference): every sample went to f16 and back for the
+    /// bound and again to be packed.
+    fn pack_tile_reference(h: &[f32], out: &mut [u32]) -> Option<u32> {
+        if h.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let dmax = h.iter().map(|v| f16_to_f32(f32_to_f16(*v)).abs()).fold(0.0_f32, f32::max).to_bits();
+        out.fill(0);
+        for (k, v) in h.iter().enumerate() {
+            out[k >> 1] |= (f32_to_f16(*v) as u32) << (16 * (k & 1));
+        }
+        Some(dmax)
+    }
+
+    /// A tile of finite heights from the whole f16 range and beyond it: both signs, zeros, half subnormals, rounding ties,
+    /// values past 65520 (clamped), all from a fixed seed.
+    fn wide_tile(seed: u64) -> Vec<f32> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..DISP_TILE_SAMPLES)
+            .map(|i| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let r = (x >> 33) as u32;
+                let sign = if r & 1 == 0 { 1.0 } else { -1.0 };
+                match r % 11 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    2 => 70_000.0 * sign,
+                    3 => 6.103_515_6e-5 * sign,
+                    4 => (1.0 + (i % 2048) as f32 / 2048.0) * 2.0_f32.powi(-15) * sign,
+                    5 => f16_to_f32((r >> 4) as u16 & 0x7BFF) * sign,
+                    _ => sign * ((r >> 8) as f32 / (1u32 << 24) as f32) * 2.0_f32.powi((r >> 3) as i32 % 40 - 24),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_pass_packing_is_the_old_packing_bit_for_bit() {
+        for seed in 0..12 {
+            let h = wide_tile(seed);
+            let (mut a, mut b) = (vec![0xDEAD_BEEF_u32; DISP_TILE_WORDS], vec![0xDEAD_BEEF_u32; DISP_TILE_WORDS]);
+            assert_eq!(pack_tile(&h, &mut a), pack_tile_reference(&h, &mut b), "peak, seed {seed}");
+            assert_eq!(a, b, "words, seed {seed}");
+        }
+        // An untouched tile, and a tile whose only large value is the last (odd, lone) sample.
+        let mut last = vec![0.0_f32; DISP_TILE_SAMPLES];
+        last[DISP_TILE_SAMPLES - 1] = -123.456;
+        for h in [vec![0.0_f32; DISP_TILE_SAMPLES], last] {
+            let (mut a, mut b) = (vec![0u32; DISP_TILE_WORDS], vec![0u32; DISP_TILE_WORDS]);
+            assert_eq!(pack_tile(&h, &mut a), pack_tile_reference(&h, &mut b));
+            assert_eq!(a, b);
+        }
+        // NaN / infinity anywhere (first, middle, the lone last sample) is refused.
+        for at in [0, 5, DISP_TILE_SAMPLES - 1] {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut h = wide_tile(1);
+                h[at] = bad;
+                let mut out = vec![0u32; DISP_TILE_WORDS];
+                assert_eq!(pack_tile(&h, &mut out), None, "{bad} at {at}");
+            }
+        }
+    }
+
+    /// `wide_tile` saturates the bound (65504) in every tile, so it cannot see a wrong peak: here the one largest height
+    /// sits at a chosen sample (an even one, an odd one, the first, the lone last) over small values, both signs.
+    #[test]
+    fn the_peak_is_found_wherever_the_largest_height_is() {
+        for at in [0, 1, 2, 3, 4096, 4097, 33_024, 33_025, DISP_TILE_SAMPLES - 2, DISP_TILE_SAMPLES - 1] {
+            for peak in [0.7321_f32, -0.7321, 1234.567, -3.0e-5] {
+                let mut h: Vec<f32> = wide_tile(7).iter().map(|v| v.clamp(-1.0e-5, 1.0e-5)).collect();
+                h[at] = peak;
+                let (mut a, mut b) = (vec![0u32; DISP_TILE_WORDS], vec![0u32; DISP_TILE_WORDS]);
+                let (got, want) = (pack_tile(&h, &mut a), pack_tile_reference(&h, &mut b));
+                assert_eq!(got, want, "peak {peak} at {at}");
+                assert_eq!(f32::from_bits(got.unwrap()), f16_to_f32(f32_to_f16(peak.abs())), "peak {peak} at {at} is the largest |h| as stored");
+                assert_eq!(a, b, "words, peak {peak} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn packing_does_not_depend_on_the_thread_count() {
+        let tiles: Vec<Vec<f32>> = (0..9)
+            .map(|i| {
+                let mut h = wide_tile(100 + i);
+                if i == 6 {
+                    h[77] = f32::NAN;
+                }
+                h
+            })
+            .collect();
+        let list: Vec<(u32, &[f32])> = tiles.iter().enumerate().map(|(i, h)| (i as u32 * 3, h.as_slice())).collect();
+        let one = pack_tiles(&list, 1);
+        for threads in [2, 4, 8, 64] {
+            assert_eq!(pack_tiles(&list, threads), one, "{threads} threads");
+        }
+        for (i, h) in tiles.iter().enumerate() {
+            let mut reference = vec![0u32; DISP_TILE_WORDS];
+            let peak = pack_tile_reference(h, &mut reference);
+            assert_eq!(one.1[i], peak, "tile {i}");
+            if peak.is_some() {
+                assert_eq!(&one.0[i * DISP_TILE_WORDS..(i + 1) * DISP_TILE_WORDS], reference.as_slice(), "tile {i}");
+            }
+        }
+        assert_eq!(one.1[6], None);
+        // No tiles at all is fine too.
+        assert_eq!(pack_tiles(&[], 4), (vec![], vec![]));
     }
 }
