@@ -180,6 +180,36 @@ impl DepthBuffer {
         }
     }
 
+    /// `merge` of each of `others` in turn, split by bands of cells over threads: every cell still meets the buffers
+    /// in the same order (so ties go the same way), only different bands are worked on at once.
+    pub fn merge_all(&mut self, others: &[DepthBuffer]) {
+        let n = self.d.len();
+        debug_assert!(others.iter().all(|o| o.d.len() == n));
+        let merge_band = |d: &mut [f32], sl: &mut [f32], from: usize| {
+            for o in others {
+                let (od, os) = (&o.d[from..from + d.len()], &o.slope[from..from + d.len()]);
+                for k in 0..d.len() {
+                    if od[k] > d[k] {
+                        d[k] = od[k];
+                        sl[k] = os[k];
+                    }
+                }
+            }
+        };
+        let threads = if n < 200_000 || others.len() < 2 { 1 } else { std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(8) };
+        if threads <= 1 {
+            merge_band(&mut self.d, &mut self.slope, 0);
+            return;
+        }
+        let per = n.div_ceil(threads);
+        std::thread::scope(|sc| {
+            for (i, (d, sl)) in self.d.chunks_mut(per).zip(self.slope.chunks_mut(per)).enumerate() {
+                let merge_band = &merge_band;
+                sc.spawn(move || merge_band(d, sl, i * per));
+            }
+        });
+    }
+
     /// The nearest nearness drawn at the screen point (`NEG_INFINITY` when nothing is, or outside).
     pub fn nearness_at(&self, x: f32, y: f32) -> f32 {
         let (cx, cy) = (((x - self.x0) / self.cell).floor(), ((y - self.y0) / self.cell).floor());
@@ -235,10 +265,12 @@ pub fn fill_projected(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize
         hs.into_iter().map(|h| h.join().expect("fill thread")).collect()
     });
     let mut skipped = vec![];
+    let mut bufs: Vec<DepthBuffer> = Vec::with_capacity(parts.len());
     for (b, s) in parts.drain(..) {
-        buf.merge(&b);
+        bufs.push(b);
         skipped.extend(s);
     }
+    buf.merge_all(&bufs);
     skipped
 }
 
@@ -308,6 +340,28 @@ pub fn for_visible_runs(vis: &[bool], mut f: impl FnMut(usize, usize)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_all_equals_merging_one_by_one() {
+        // 600 x 600 cells (above the threading limit), four buffers with overlapping triangles and tied depths.
+        let base = DepthBuffer::new(0.0, 0.0, 600.0, 600.0, 1.0);
+        let mut bufs = vec![];
+        for k in 0..4 {
+            let mut b = base.like();
+            let o = k as f32 * 37.0;
+            b.triangle([o, 10.0, 0.5], [o + 400.0, 20.0, 0.5], [o + 100.0, 590.0, 0.25 * (k % 2) as f32 + 0.25]);
+            b.triangle([5.0, o, 0.3], [595.0, o + 50.0, 0.6], [300.0, 580.0, 0.4]);
+            bufs.push(b);
+        }
+        let mut one = base.like();
+        for b in &bufs {
+            one.merge(b);
+        }
+        let mut all = base.like();
+        all.merge_all(&bufs);
+        assert!(one.d == all.d && one.slope == all.slope);
+        assert!(all.d.iter().any(|v| v.is_finite()));
+    }
 
     #[test]
     fn threaded_fill_equals_the_single_thread_fill() {
