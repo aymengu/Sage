@@ -468,6 +468,7 @@ impl Blender {
         }
         if matches!(self.drag, Some(Drag::Sculpt)) {
             self.commit_edit("Sculpt", None);
+            self.multires_stroke_end();
         }
         self.drag = None;
     }

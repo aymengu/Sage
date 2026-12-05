@@ -25,10 +25,31 @@ pub enum TileError {
     NotFinite,
 }
 
+/// What one stroke changed: each touched patch's tile as it was before (`None` = it had no tile). Made by
+/// [`DispStore::begin_stroke`] / [`DispStore::end_stroke`], applied (undo AND redo) by [`DispStore::swap`].
+/// It costs one tile per touched patch however many dabs the stroke had.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TileDelta {
+    old: BTreeMap<u32, Option<Box<[f32]>>>,
+}
+
+impl TileDelta {
+    /// How many patches the stroke touched.
+    pub fn len(&self) -> usize {
+        self.old.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.old.is_empty()
+    }
+}
+
 /// Height tiles by patch id; patches without an entry are flat.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DispStore {
     tiles: BTreeMap<u32, Box<[f32]>>,
+    /// The stroke being recorded (`begin_stroke`), if any.
+    rec: Option<TileDelta>,
 }
 
 impl DispStore {
@@ -50,11 +71,45 @@ impl DispStore {
         self.tiles.len() * DISP_TILE_SAMPLES * 4
     }
 
+    /// Starts recording: from now every change keeps the touched patch's old tile (once) until `end_stroke`.
+    pub fn begin_stroke(&mut self) {
+        self.rec = Some(TileDelta::default());
+    }
+
+    /// Stops recording and hands over what the stroke changed (`None`: nothing was touched, or no stroke was open).
+    pub fn end_stroke(&mut self) -> Option<TileDelta> {
+        self.rec.take().filter(|d| !d.is_empty())
+    }
+
+    /// Puts the tiles in `delta` back as they were and returns the delta that undoes that, so the same call
+    /// serves undo and redo. Not recorded by an open stroke.
+    pub fn swap(&mut self, delta: TileDelta) -> TileDelta {
+        let mut back = TileDelta::default();
+        for (patch, old) in delta.old {
+            let now = self.tiles.remove(&patch);
+            if let Some(t) = old {
+                self.tiles.insert(patch, t);
+            }
+            back.old.insert(patch, now);
+        }
+        back
+    }
+
+    /// Keeps `patch`'s tile as it is now, the first time a recording stroke changes it.
+    fn note(&mut self, patch: u32) {
+        if let Some(r) = self.rec.as_mut() {
+            r.old.entry(patch).or_insert_with(|| self.tiles.get(&patch).cloned());
+        }
+    }
+
     pub fn clear(&mut self) {
+        let all: Vec<u32> = self.tiles.keys().copied().collect();
+        all.into_iter().for_each(|p| self.note(p));
         self.tiles.clear();
     }
 
     pub fn remove(&mut self, patch: u32) -> bool {
+        self.note(patch);
         self.tiles.remove(&patch).is_some()
     }
 
@@ -70,6 +125,7 @@ impl DispStore {
         if heights.iter().any(|h| !h.is_finite()) {
             return Err(TileError::NotFinite);
         }
+        self.note(patch);
         self.tiles.insert(patch, heights.into_boxed_slice());
         Ok(())
     }
@@ -111,6 +167,7 @@ impl DispStore {
         if touched == 0 {
             return 0;
         }
+        self.note(patch);
         let tile = self.tiles.entry(patch).or_insert_with(|| vec![0.0; DISP_TILE_SAMPLES].into_boxed_slice());
         for y in yl..=yh {
             for x in xl..=xh {
@@ -125,9 +182,12 @@ impl DispStore {
 
     /// Drops tiles whose largest height is below `eps` (a sculpt that was undone by hand); returns how many.
     pub fn prune(&mut self, eps: f32) -> usize {
-        let before = self.tiles.len();
-        self.tiles.retain(|_, t| t.iter().fold(0.0_f32, |m, h| m.max(h.abs())) >= eps);
-        before - self.tiles.len()
+        let flat: Vec<u32> = self.tiles.iter().filter(|(_, t)| t.iter().fold(0.0_f32, |m, h| m.max(h.abs())) < eps).map(|(p, _)| *p).collect();
+        flat.iter().for_each(|&p| self.note(p));
+        flat.iter().for_each(|p| {
+            self.tiles.remove(p);
+        });
+        flat.len()
     }
 
     /// The tiles in patch order, the shape `PatchRenderer::set_displacement` takes.
@@ -142,6 +202,61 @@ mod tests {
 
     fn at(s: &DispStore, p: u32, x: usize, y: usize) -> f32 {
         s.tile(p).map_or(0.0, |t| t[y * TILE_EDGE + x])
+    }
+
+    #[test]
+    fn a_stroke_undoes_and_redoes_exactly() {
+        let mut s = DispStore::new();
+        s.stamp(1, [0.5, 0.5], 0.2, 0.3); // an earlier stroke, not recorded
+        let before = s.clone();
+        s.begin_stroke();
+        s.stamp(1, [0.4, 0.5], 0.2, 0.1);
+        s.stamp(1, [0.6, 0.5], 0.2, 0.1); // the same patch twice: one saved tile
+        s.stamp(2, [0.5, 0.5], 0.2, 0.5); // a patch that had no tile
+        let after = s.clone();
+        let d = s.end_stroke().expect("the stroke changed tiles");
+        assert_eq!(d.len(), 2);
+        let redo = s.swap(d);
+        assert_eq!(s.tile(1), before.tile(1));
+        assert!(s.tile(2).is_none(), "a tile the stroke made is taken away again");
+        let d2 = s.swap(redo);
+        assert_eq!(s.tile(1), after.tile(1));
+        assert_eq!(s.tile(2), after.tile(2));
+        assert_eq!(d2.len(), 2, "and the inverse works again");
+    }
+
+    #[test]
+    fn a_stroke_that_touches_nothing_has_no_delta_and_swaps_are_not_recorded() {
+        let mut s = DispStore::new();
+        s.begin_stroke();
+        s.stamp(0, [3.0, 3.0], 0.1, 0.5);
+        assert!(s.end_stroke().is_none());
+        assert!(s.end_stroke().is_none(), "nothing open");
+        s.begin_stroke();
+        s.stamp(0, [0.5, 0.5], 0.1, 0.5);
+        let d = s.end_stroke().unwrap();
+        s.begin_stroke();
+        let back = s.swap(d);
+        assert!(s.end_stroke().is_none(), "undo itself is not a stroke");
+        assert_eq!(back.len(), 1);
+    }
+
+    #[test]
+    fn clear_remove_set_tile_and_prune_are_recorded() {
+        let mut s = DispStore::new();
+        s.stamp(0, [0.5, 0.5], 0.2, 0.3);
+        s.stamp(1, [0.5, 0.5], 0.2, 0.3);
+        s.stamp(2, [0.5, 0.5], 0.2, 0.0001);
+        let before = s.clone();
+        s.begin_stroke();
+        s.remove(0);
+        s.set_tile(1, vec![0.0; DISP_TILE_SAMPLES]).unwrap();
+        s.prune(1.0);
+        s.clear();
+        let d = s.end_stroke().unwrap();
+        assert!(s.is_empty());
+        s.swap(d);
+        assert_eq!(s, before);
     }
 
     #[test]
