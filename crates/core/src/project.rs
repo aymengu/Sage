@@ -300,6 +300,28 @@ impl Project {
         Ok(out)
     }
 
+    /// The fast path of [`Project::edit_mesh`] for an edit that only MOVED points (a sculpt stroke): `pos` replaces the
+    /// mesh's positions, everything else (faces, creases, loose edges, other attributes) is kept as it is, so nothing
+    /// is converted to the editing form and back and no per-face `Vec` is built. One undo step; returns whether
+    /// anything moved (no step otherwise). Refused with nothing changed when `pos` does not have one entry per point.
+    pub fn set_mesh_positions(&mut self, object: ObjectId, label: &str, pos: &[[f32; 3]]) -> Result<bool, OpError> {
+        let id = self.mesh_id_of(object)?;
+        let base = self.doc.mesh(id).ok_or(OpError::MissingMesh(id))?;
+        if pos.len() != base.point_count() {
+            return Err(OpError::EditRefused(format!("{} positions for a mesh of {} points", pos.len(), base.point_count())));
+        }
+        // Same comparison as `edit_mesh`'s `mesh != *base` (f32 `==`), on the only part that can differ.
+        if base.positions().iter().zip(pos).all(|(a, b)| a.to_array() == *b) {
+            return Ok(false);
+        }
+        let mut mesh = (**base).clone();
+        for (d, s) in mesh.positions_mut().iter_mut().zip(pos) {
+            *d = forge_geometry::glam::Vec3::from_array(*s);
+        }
+        self.execute(label, SetMesh { id, mesh: Arc::new(mesh) })?;
+        Ok(true)
+    }
+
     /// Put `id` under `parent` (`None` = top level) **without moving it in the world**, as one undo
     /// step: a `SetParent` plus a `SetTransform` that compensates for the new parent's matrix (Blender's
     /// default; the bare `SetParent` op keeps the LOCAL transform instead). The base transform is

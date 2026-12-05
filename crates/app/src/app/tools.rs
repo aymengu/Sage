@@ -711,7 +711,24 @@ impl Blender {
     }
 
     // ── sculpt ──
+    /// The mouse moved during a sculpt stroke. Grab brushes follow the mouse (one move by the mouse's own step);
+    /// every other brush dabs at an even spacing along the path from its last dab (`brush_stroke::StrokeSpacer`),
+    /// so a stroke's strength depends on the distance drawn, not on how many mouse events or frames arrived, and a
+    /// fast stroke is not dotted.
+    pub(crate) fn sculpt_move(&mut self, area: R4, p: [f32; 2], dl: [f32; 2]) {
+        use forge_geometry::brush_stroke::{MAX_DABS_PER_MOVE, SPACING, StrokeSpacer};
+        if matches!(self.brush, 2 | 6) {
+            return self.sculpt_at(area, p, dl);
+        }
+        let rad = self.gv("brush_size", 100.0).max(4.0);
+        let dabs = self.stroke.get_or_insert_with(|| StrokeSpacer::new(p)).advance(p, rad * SPACING, MAX_DABS_PER_MOVE);
+        for d in dabs {
+            self.sculpt_at(area, d, [0.0, 0.0]);
+        }
+    }
+
     pub(crate) fn sculpt_at(&mut self, area: R4, pt: [f32; 2], dl: [f32; 2]) {
+        use forge_geometry::brush_stroke::FrontDepth;
         // At a Multiresolution level a Draw / Clay stroke goes into the height tiles, not the cage points.
         if self.multires_stroke(area, pt) {
             return;
@@ -729,16 +746,26 @@ impl Blender {
         let mut pos = std::mem::take(&mut self.ed.mesh.pos);
         let n = pos.len();
         let threads = if n < PAR_MIN { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(16) };
+        // The xform is needed by the first pass now too: it also projects every point to find the depth of the surface
+        // under the brush (`FrontDepth`), so the far side of the mesh, which projects into the same circle, is left alone.
+        let xf = self.slot_xf(self.mesh_slot);
+        let xfr = &xf;
         let block_sum = |c: &[V3]| {
             let mut s = [0.0_f64; 3];
+            let mut fd = FrontDepth::default();
             for v in c {
                 s[0] += v[0] as f64;
                 s[1] += v[1] as f64;
                 s[2] += v[2] as f64;
+                let q = pr.q(xfr.apply(*v));
+                if pr.ok(q) {
+                    let sp = pr.s(q);
+                    fd.add((sp[0] - pt[0]).hypot(sp[1] - pt[1]), rad, q[2]);
+                }
             }
-            s
+            (s, fd)
         };
-        let mut sums = vec![[0.0_f64; 3]; n.div_ceil(BLOCK)];
+        let mut sums = vec![([0.0_f64; 3], FrontDepth::default()); n.div_ceil(BLOCK)];
         if threads == 1 {
             for (s, c) in sums.iter_mut().zip(pos.chunks(BLOCK)) {
                 *s = block_sum(c);
@@ -756,13 +783,15 @@ impl Blender {
                 }
             });
         }
-        let tot = sums.iter().fold([0.0_f64; 3], |a, s| [a[0] + s[0], a[1] + s[1], a[2] + s[2]]);
+        let (tot, front) = sums.iter().fold(([0.0_f64; 3], FrontDepth::default()), |(a, f), (s, g)| ([a[0] + s[0], a[1] + s[1], a[2] + s[2]], f.merge(*g)));
+        // The deepest a point may be and still be brushed: the surface under the centre plus 1.5 brush radii (world).
+        let (ortho, dist, fp) = (pr.ortho, pr.dist, pr.fp);
+        let cutoff = front.cutoff(|d| rad * (if ortho { dist } else { d.max(0.05) }) / fp);
         let inv = 1.0 / n.max(1) as f64;
         let cen = [(tot[0] * inv) as f32, (tot[1] * inv) as f32, (tot[2] * inv) as f32];
         // Everything that does not change per point is worked out once: the object's pose (it used to be looked up
         // in the document for EVERY point), the grab brushes' rotation and scale. Points are edited in place:
         // each new position depends only on that point's own old one and `cen`.
-        let xf = self.slot_xf(self.mesh_slot);
         let (rot, scl, par) = (self.cube_rot(), self.cube_scl(), self.parent_world(self.mesh_slot));
         let grab = matches!(self.brush, 2 | 6);
         let brush = self.brush;
@@ -770,7 +799,7 @@ impl Blender {
             for p in chunk.iter_mut() {
                 let old = *p;
                 let q = pr.q(xf.apply(old));
-                if !pr.ok(q) {
+                if !pr.ok(q) || q[2] > cutoff {
                     continue;
                 }
                 let s = pr.s(q);

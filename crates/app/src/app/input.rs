@@ -261,6 +261,7 @@ impl Blender {
                 if self.sculpt_ok() {
                     self.ed.checkpoint();
                     self.drag = Some(Drag::Sculpt);
+                    self.stroke = Some(forge_geometry::brush_stroke::StrokeSpacer::new(p));
                     self.sculpt_at(area, p, [0.0, 0.0]);
                 }
             } else if self.tool == 6 {
@@ -348,7 +349,7 @@ impl Blender {
             }
             Some(Drag::Sculpt) => {
                 if let Some(a) = self.vp {
-                    self.sculpt_at(a, p, [dx, dy]);
+                    self.sculpt_move(a, p, [dx, dy]);
                 }
             }
             Some(Drag::Annot) => {
@@ -467,7 +468,11 @@ impl Blender {
             }
         }
         if matches!(self.drag, Some(Drag::Sculpt)) {
-            self.commit_edit("Sculpt", None);
+            self.stroke = None;
+            // A stroke only moves points: write just the positions (no whole-mesh conversion on release).
+            if let Err(e) = self.tl.commit_positions(&mut self.ed, &mut self.proj, "Sculpt") {
+                self.say(format!("Sculpt: {e}"));
+            }
             self.multires_stroke_end();
         }
         self.drag = None;

@@ -273,8 +273,7 @@ impl Blender {
         if self.multires_level().is_none() || !self.gpu.patch_drawn || !matches!(self.brush, 0 | 1 | 8) {
             return false;
         }
-        let ready = self.gpu.patch_exact_done && self.gpu.patch_gpu.as_ref().zip(self.gpu.pick.as_ref()).is_some_and(|((k, _), (pk, _))| k == pk);
-        if !ready {
+        if !self.multires_ready() {
             // Only a quick preview is shown (the cage just changed): there are no exact patches to dab yet.
             if !self.gpu.disp_wait_said {
                 self.gpu.disp_wait_said = true;
@@ -314,6 +313,11 @@ impl Blender {
             self.gpu.drop_frame();
         }
         true
+    }
+
+    /// The exact patches are on screen and pickable, so a Multires dab can land (a quick preview after a cage change is not).
+    pub(crate) fn multires_ready(&self) -> bool {
+        self.gpu.patch_exact_done && self.gpu.patch_gpu.as_ref().zip(self.gpu.pick.as_ref()).is_some_and(|((k, _), (pk, _))| k == pk)
     }
 
     /// The mouse was released after a sculpt stroke: what the stroke put into the height tiles becomes one undo step.
@@ -558,6 +562,8 @@ impl Blender {
         match patch.upload_exact(&cage, ctrl) {
             Ok(g) => {
                 self.gpu.patch_gpu = Some((key, g));
+                // A new GPU cage holds no tiles yet (the key alone cannot tell: a cage moved back to an earlier shape has its key).
+                self.gpu.disp_applied = None;
                 true
             }
             Err(_) => false,
@@ -896,6 +902,8 @@ impl Blender {
                 match up {
                     Some(g) => {
                         self.gpu.patch_gpu = Some((gk, g));
+                        // A new GPU cage holds no tiles yet (the key alone cannot tell: a cage moved back to an earlier shape has its key).
+                        self.gpu.disp_applied = None;
                         self.gpu.patch_exact_done = !live;
                     }
                     None => {
@@ -920,9 +928,27 @@ impl Blender {
             if self.gpu.patch_exact_done && self.gpu.pick.as_ref().is_some_and(|(pk, _)| pk == cage_key) {
                 let want = (cage_key.clone(), self.gpu.disp_gen, mr.is_some());
                 if self.gpu.disp_applied.as_ref() != Some(&want) {
-                    let tiles = if mr.is_some() { self.gpu.disp.uploads() } else { vec![] };
-                    if let Err(e) = patch.set_displacement(cage_gpu, &tiles) {
-                        tile_note = format!("  (tiles refused: {e:?})");
+                    // Same GPU cage with the tiles shown, only the store changed (a dab, an undo): rewrite just the
+                    // patches that changed. Anything else (a new cage, Multires shown / hidden, no room for new
+                    // patches) uploads every tile again.
+                    let same_cage = self.gpu.disp_applied.as_ref().is_some_and(|(k, _, shown)| k == cage_key && *shown && mr.is_some());
+                    let _s = super::bench::span("disp_upload");
+                    let in_place = same_cage && {
+                        let changes = self.gpu.disp.take_changes();
+                        match patch.update_displacement(cage_gpu, &changes) {
+                            Ok(done) => done,
+                            Err(e) => {
+                                tile_note = format!("  (tiles refused: {e:?})");
+                                false
+                            }
+                        }
+                    };
+                    if !in_place {
+                        let tiles = if mr.is_some() { self.gpu.disp.uploads() } else { vec![] };
+                        if let Err(e) = patch.set_displacement(cage_gpu, &tiles) {
+                            tile_note = format!("  (tiles refused: {e:?})");
+                        }
+                        self.gpu.disp.take_dirty();
                     }
                     self.gpu.disp_applied = Some(want);
                 }

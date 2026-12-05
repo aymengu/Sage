@@ -124,8 +124,25 @@ impl<S> Timeline<S> {
     /// thrown away (the document refused it), the app state step is still recorded, and nothing of
     /// the mesh is.
     pub fn commit(&mut self, ed: &mut EditSession, project: &mut Project, label: &str, before: Option<S>) -> Result<bool, OpError> {
+        self.commit_with(ed, project, label, before, EditSession::commit)
+    }
+
+    /// [`Timeline::commit`] for a tool that only moved points (a sculpt stroke), through
+    /// [`EditSession::commit_positions`]: the same step, without converting the whole mesh on release.
+    pub fn commit_positions(&mut self, ed: &mut EditSession, project: &mut Project, label: &str) -> Result<bool, OpError> {
+        self.commit_with(ed, project, label, None, EditSession::commit_positions)
+    }
+
+    fn commit_with(
+        &mut self,
+        ed: &mut EditSession,
+        project: &mut Project,
+        label: &str,
+        before: Option<S>,
+        commit: fn(&mut EditSession, &mut Project, &str) -> Result<bool, OpError>,
+    ) -> Result<bool, OpError> {
         self.seal(project);
-        match ed.commit(project, label) {
+        match commit(ed, project, label) {
             Ok(changed) => {
                 if changed || before.is_some() {
                     self.push_step(before, changed);

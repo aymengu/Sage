@@ -9,6 +9,7 @@
 //! * node           -> `GeometrySet -> GeometrySet`
 
 pub mod attribute;
+pub mod brush_stroke;
 pub mod bench_scene;
 pub mod crease_json;
 pub mod curves;

@@ -10,7 +10,7 @@
 //! across each shared edge, so tiles agree along seams.
 
 use crate::renderer::DISP_TILE_SAMPLES;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Samples along one side of a tile (`DISP_RES + 1`).
 pub const TILE_EDGE: usize = 257;
@@ -50,6 +50,9 @@ pub struct DispStore {
     tiles: BTreeMap<u32, Box<[f32]>>,
     /// The stroke being recorded (`begin_stroke`), if any.
     rec: Option<TileDelta>,
+    /// Patches whose tile changed (made, changed or removed) since the last `take_dirty`, so the GPU copy can be
+    /// brought up to date by rewriting only those (`PatchRenderer::update_displacement`).
+    dirty: BTreeSet<u32>,
 }
 
 impl DispStore {
@@ -86,6 +89,7 @@ impl DispStore {
     pub fn swap(&mut self, delta: TileDelta) -> TileDelta {
         let mut back = TileDelta::default();
         for (patch, old) in delta.old {
+            self.dirty.insert(patch);
             let now = self.tiles.remove(&patch);
             if let Some(t) = old {
                 self.tiles.insert(patch, t);
@@ -97,6 +101,7 @@ impl DispStore {
 
     /// Keeps `patch`'s tile as it is now, the first time a recording stroke changes it.
     fn note(&mut self, patch: u32) {
+        self.dirty.insert(patch);
         if let Some(r) = self.rec.as_mut() {
             r.old.entry(patch).or_insert_with(|| self.tiles.get(&patch).cloned());
         }
@@ -190,6 +195,19 @@ impl DispStore {
         flat.len()
     }
 
+    /// The patches changed since the last call (made, changed or removed), in order, and forgets them. After a full
+    /// `uploads` to the GPU call it to start from clean.
+    pub fn take_dirty(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    /// The changed patches as `PatchRenderer::update_displacement` takes them: each with its tile now, `None` when
+    /// it has none any more. Forgets them, as `take_dirty`.
+    pub fn take_changes(&mut self) -> Vec<(u32, Option<&[f32]>)> {
+        let dirty = std::mem::take(&mut self.dirty);
+        dirty.into_iter().map(|p| (p, self.tiles.get(&p).map(|t| &t[..]))).collect()
+    }
+
     /// The tiles in patch order, the shape `PatchRenderer::set_displacement` takes.
     pub fn uploads(&self) -> Vec<(u32, &[f32])> {
         self.tiles.iter().map(|(p, t)| (*p, &t[..])).collect()
@@ -202,6 +220,30 @@ mod tests {
 
     fn at(s: &DispStore, p: u32, x: usize, y: usize) -> f32 {
         s.tile(p).map_or(0.0, |t| t[y * TILE_EDGE + x])
+    }
+
+    #[test]
+    fn changes_are_tracked_until_taken() {
+        let mut s = DispStore::new();
+        assert!(s.take_dirty().is_empty());
+        s.stamp(3, [0.5, 0.5], 0.2, 1.0);
+        s.stamp(1, [0.5, 0.5], 0.2, 1.0);
+        s.stamp(3, [0.4, 0.5], 0.2, 1.0);
+        assert_eq!(s.take_dirty(), vec![1, 3]);
+        assert!(s.take_dirty().is_empty(), "taken");
+        // A dab that touches nothing marks nothing; remove / set_tile / clear / swap do.
+        s.stamp(7, [5.0, 5.0], 0.1, 1.0);
+        assert!(s.take_dirty().is_empty());
+        s.begin_stroke();
+        s.remove(1);
+        s.set_tile(9, vec![0.5; DISP_TILE_SAMPLES]).unwrap();
+        let d = s.end_stroke().unwrap();
+        let ch = s.take_changes();
+        assert_eq!(ch.iter().map(|(p, t)| (*p, t.is_some())).collect::<Vec<_>>(), vec![(1, false), (9, true)]);
+        s.swap(d);
+        assert_eq!(s.take_dirty(), vec![1, 9]);
+        s.clear();
+        assert_eq!(s.take_dirty(), vec![1, 3]);
     }
 
     #[test]
@@ -388,5 +430,111 @@ mod tests {
         r.set_displacement(&mut gc, &store.uploads()).unwrap();
         let bumped = covered(&r.render(&gc, &view, &params, 128, 128));
         assert!(bumped > base + base / 50, "a bump on every patch must grow the silhouette: {bumped} vs {base}");
+    }
+
+    /// The per-dab path (`update_displacement` with only the changed patches) draws exactly what a full
+    /// `set_displacement` of the same store draws: changed tiles, new patches, a removed tile; and it refuses (changing
+    /// nothing) when the new patches do not fit the spare slots.
+    #[test]
+    fn changed_tiles_in_place_draw_the_same_as_a_full_upload() {
+        use crate::{Cage, PatchParams, PatchRenderer, PatchView};
+        use glam::{vec3, Vec3};
+        let Ok(mut r) = PatchRenderer::new() else {
+            eprintln!("skipping GPU test: no adapter");
+            return;
+        };
+        let pos = vec![
+            vec3(-1.0, -1.0, -1.0),
+            vec3(1.0, -1.0, -1.0),
+            vec3(1.0, 1.0, -1.0),
+            vec3(-1.0, 1.0, -1.0),
+            vec3(-1.0, -1.0, 1.0),
+            vec3(1.0, -1.0, 1.0),
+            vec3(1.0, 1.0, 1.0),
+            vec3(-1.0, 1.0, 1.0),
+        ];
+        let quads = vec![[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 4, 7, 3]];
+        let cage = Cage::from_quads(pos, quads).unwrap().refine_to(24).unwrap();
+        let mut inc = r.upload(&cage).unwrap();
+        let n = inc.patch_count();
+        assert!(n >= 24);
+        let view = PatchView::looking_at(vec3(3.0, 2.5, 4.0), Vec3::ZERO);
+        let params = PatchParams { occlusion: false, ..Default::default() };
+        let mut store = DispStore::new();
+        // No full upload yet: nothing to update in place.
+        store.stamp(0, [0.5, 0.5], 0.5, 0.3);
+        assert!(!r.update_displacement(&mut inc, &store.take_changes()).unwrap());
+        for p in (0..n).step_by(2) {
+            store.stamp(p, [0.5, 0.5], 0.6, 0.4);
+        }
+        r.set_displacement(&mut inc, &store.uploads()).unwrap();
+        store.take_dirty();
+        // Change existing tiles, reach a few new patches, remove one.
+        store.stamp(2, [0.3, 0.6], 0.4, -0.3);
+        store.stamp(1, [0.5, 0.5], 0.6, 0.5);
+        store.stamp(3, [0.5, 0.5], 0.6, 0.2);
+        store.remove(4);
+        assert!(r.update_displacement(&mut inc, &store.take_changes()).unwrap());
+        let a = r.render(&inc, &view, &params, 128, 128).rgba;
+        let mut full = r.upload(&cage).unwrap();
+        r.set_displacement(&mut full, &store.uploads()).unwrap();
+        let b = r.render(&full, &view, &params, 128, 128).rgba;
+        assert_eq!(a, b, "in-place update must match a full upload");
+        // More new patches than spare slots: refused, nothing changed, the full upload then works.
+        let mut small = r.upload(&cage).unwrap();
+        let mut s2 = DispStore::new();
+        s2.stamp(0, [0.5, 0.5], 0.6, 0.4);
+        r.set_displacement(&mut small, &s2.uploads()).unwrap();
+        s2.take_dirty();
+        let before = r.render(&small, &view, &params, 128, 128).rgba;
+        for p in 1..n {
+            s2.stamp(p, [0.5, 0.5], 0.6, 0.4);
+        }
+        let ch: Vec<(u32, Option<Vec<f32>>)> = s2.take_changes().into_iter().map(|(p, t)| (p, t.map(|t| t.to_vec()))).collect();
+        let ch_ref: Vec<(u32, Option<&[f32]>)> = ch.iter().map(|(p, t)| (*p, t.as_deref())).collect();
+        if ch_ref.len() as u64 > crate::renderer::DISP_SPARE_SLOTS_PUB {
+            assert!(!r.update_displacement(&mut small, &ch_ref).unwrap());
+            assert_eq!(r.render(&small, &view, &params, 128, 128).rgba, before);
+        }
+        // Bad input is refused the same way as by set_displacement.
+        assert!(r.update_displacement(&mut inc, &[(n, None)]).is_err());
+        let nan = vec![f32::NAN; DISP_TILE_SAMPLES];
+        assert!(r.update_displacement(&mut inc, &[(2, Some(&nan[..]))]).is_err());
+        assert_eq!(r.render(&inc, &view, &params, 128, 128).rgba, a, "a refused update changes nothing");
+    }
+
+    /// Not a speed test (nothing asserted): one dab's GPU tile cost with 50 tiles made, full repack vs in place.
+    /// `cargo test --release -p sage-patch dab_tile_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn dab_tile_cost_full_vs_in_place() {
+        use crate::{Cage, PatchRenderer};
+        use glam::vec3;
+        let Ok(r) = PatchRenderer::new() else { return };
+        let pos = vec![vec3(-1.0, -1.0, -1.0), vec3(1.0, -1.0, -1.0), vec3(1.0, 1.0, -1.0), vec3(-1.0, 1.0, -1.0), vec3(-1.0, -1.0, 1.0), vec3(1.0, -1.0, 1.0), vec3(1.0, 1.0, 1.0), vec3(-1.0, 1.0, 1.0)];
+        let quads = vec![[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 4, 7, 3]];
+        let cage = Cage::from_quads(pos, quads).unwrap().refine_to(100).unwrap();
+        let mut gc = r.upload(&cage).unwrap();
+        let mut store = DispStore::new();
+        for p in 0..50.min(gc.patch_count()) {
+            store.stamp(p, [0.5, 0.5], 0.6, 0.4);
+        }
+        r.set_displacement(&mut gc, &store.uploads()).unwrap();
+        store.take_dirty();
+        let reps = 10;
+        let t = std::time::Instant::now();
+        for i in 0..reps {
+            store.stamp(i % 3, [0.5, 0.5], 0.3, 0.01);
+            r.set_displacement(&mut gc, &store.uploads()).unwrap();
+            store.take_dirty();
+        }
+        let full = t.elapsed().as_secs_f64() * 1e3 / reps as f64;
+        let t = std::time::Instant::now();
+        for i in 0..reps {
+            store.stamp(i % 3, [0.5, 0.5], 0.3, 0.01);
+            assert!(r.update_displacement(&mut gc, &store.take_changes()).unwrap());
+        }
+        let inc = t.elapsed().as_secs_f64() * 1e3 / reps as f64;
+        println!("50 tiles, one dab touching 1 tile: full repack {full:.1} ms, in place {inc:.2} ms");
     }
 }

@@ -200,6 +200,8 @@ pub(crate) struct Blender {
     pub(crate) pick_last: Option<Pick>,
     /// Shift+D started a move with Shift still held: Shift gives no fine control until it has been let go once.
     fine_wait: bool,
+    /// Where the running sculpt stroke placed its last dab: dabs are spaced along the mouse path (`brush_stroke`).
+    pub(crate) stroke: Option<forge_geometry::brush_stroke::StrokeSpacer>,
     mv: f32,
     vp: Option<R4>,
     drag: Option<Drag>,
@@ -278,6 +280,7 @@ impl Blender {
             last: [0.0; 2],
             vx: 0.0,
             fine_wait: false,
+            stroke: None,
             pick_last: None,
             mv: 0.0,
             vp: None,

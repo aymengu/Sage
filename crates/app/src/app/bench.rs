@@ -47,13 +47,14 @@ pub(crate) fn rss_mib() -> f64 {
 
 /// A scenario named `nooverlays_<x>` is scenario `<x>` with the viewport overlays switched off (every other one runs with them on).
 const NO_OVERLAYS: &str = "nooverlays_";
-const SCENARIOS: [&str; 12] = [
+const SCENARIOS: [&str; 13] = [
     "object_orbit",
     "object_still",
     "edit_orbit",
     "edit_still",
     "sculpt_stroke",
     "sculpt_orbit",
+    "multires_stroke",
     "wire_edit_orbit",
     "nooverlays_object_orbit",
     "nooverlays_edit_orbit",
@@ -62,6 +63,12 @@ const SCENARIOS: [&str; 12] = [
     "nooverlays_wire_edit_orbit",
 ];
 const WARMUP: usize = 3;
+/// `multires_stroke` sculpts a small cage (`MULTIRES_CAGE`, a cube sphere of 6 x 8 x 8 quads) through a Multiresolution
+/// modifier at the lowest SDiv whose full detail reaches the polygon count asked for, so the Multires path (dab on
+/// the exact patches -> height tiles -> GPU) is measured; it waits for the exact surface before it measures.
+const MULTIRES_CAGE: usize = 8;
+/// How long `multires_stroke` waits for the exact patch surface before it gives up (and prints a row saying so).
+const MULTIRES_WAIT_SECS: f32 = 120.0;
 
 pub(crate) struct Bench {
     polys: usize,
@@ -75,6 +82,9 @@ pub(crate) struct Bench {
     cpu0: f64,
     frames: Vec<f64>,
     base: Vec<[f32; 3]>,
+    base_faces: Vec<Vec<usize>>,
+    /// When `multires_stroke` started waiting for the exact surface.
+    wait: Option<Instant>,
 }
 
 fn env_num(name: &str, d: usize) -> usize {
@@ -91,7 +101,7 @@ impl Bench {
         let scenarios = SCENARIOS.into_iter().filter(|s| only.is_empty() || only.split(',').any(|o| o == *s)).collect();
         ON.with(|o| o.set(true));
         let now = Instant::now();
-        Some(Self { polys, max_frames: env_num("SAGE_BENCH_FRAMES", 40), max_secs: env_num("SAGE_BENCH_SECS", 20) as f32, scenarios, at: 0, seen: 0, last: now, started: now, cpu0: 0.0, frames: vec![], base: vec![] })
+        Some(Self { polys, max_frames: env_num("SAGE_BENCH_FRAMES", 40), max_secs: env_num("SAGE_BENCH_SECS", 20) as f32, scenarios, at: 0, seen: 0, last: now, started: now, cpu0: 0.0, frames: vec![], base: vec![], base_faces: vec![], wait: None })
     }
 }
 
@@ -113,13 +123,37 @@ fn mem_mib(key: &str) -> f64 {
 impl Blender {
     fn bench_enter(&mut self, name: &str) {
         let Some(b) = &self.bench else { return };
-        self.ed.mesh.pos = b.base.clone();
+        let multires = name.starts_with("multires");
+        let polys = b.polys;
+        if multires {
+            let (pos, faces) = forge_geometry::bench_scene::cube_sphere(MULTIRES_CAGE);
+            self.ed.mesh.pos = pos;
+            self.ed.mesh.faces = faces;
+        } else {
+            self.ed.mesh.pos = b.base.clone();
+            self.ed.mesh.faces = b.base_faces.clone();
+        }
+        self.mods.clear();
+        self.gpu.disp.clear();
+        self.gpu.disp_undo.clear();
+        self.gpu.disp_redo.clear();
+        if multires {
+            let faces = &self.ed.mesh.faces;
+            let top = sage_patch::multires::drawable_sdiv(faces);
+            let sdiv = (1..=top).find(|l| sage_patch::multires::polygons_at(faces, *l) >= polys as f64).unwrap_or(top);
+            self.mods.push(super::modifiers::Modifier { name: "Multires".into(), kind: 0, show: true, preview: sdiv as u8, levels: sdiv as u8, creases: false });
+            self.brush = 0;
+            self.multires_changed();
+        }
+        if let Some(b) = &mut self.bench {
+            b.wait = None;
+        }
         self.ed.select = Selection::none(self.ed.mesh.pos.len());
         self.ed.mode = SelectMode::Vertex;
         let base = name.strip_prefix(NO_OVERLAYS).unwrap_or(name);
         self.view.overlays = base == name;
         self.edit = base.contains("edit");
-        self.sculpt = base.starts_with("sculpt");
+        self.sculpt = base.starts_with("sculpt") || multires;
         self.view.shading = if base.starts_with("wire") { 0 } else { 1 };
         self.view.yaw = 66.0 * D2R;
         self.view.dist = 6.0;
@@ -144,6 +178,7 @@ impl Blender {
             let n = ((b.polys as f64 / 6.0).sqrt().round() as usize).max(1);
             let (pos, faces) = forge_geometry::bench_scene::cube_sphere(n);
             b.base = pos.clone();
+            b.base_faces = faces.clone();
             self.ed.mesh.pos = pos;
             self.ed.mesh.faces = faces;
             self.ed.mesh.creases.clear();
@@ -153,6 +188,27 @@ impl Blender {
             return;
         }
         let name = b.scenarios[b.at];
+        // The Multires stroke can only dab once the exact surface is fitted (a worker thread): wait for it.
+        if name.starts_with("multires") && !self.multires_ready() {
+            let Some(b) = &mut self.bench else { return };
+            let since = *b.wait.get_or_insert(now);
+            if since.elapsed().as_secs_f32() < MULTIRES_WAIT_SECS {
+                return;
+            }
+            println!("{{\"scenario\":\"{name}\",\"error\":\"the exact Multires surface was not ready after {MULTIRES_WAIT_SECS} s\"}}");
+            b.at += 1;
+            b.seen = 0;
+            b.frames.clear();
+            if b.at >= b.scenarios.len() {
+                cx.quit();
+                self.bench = None;
+                return;
+            }
+            let next = b.scenarios[b.at];
+            self.bench_enter(next);
+            return;
+        }
+        let Some(b) = &mut self.bench else { return };
         b.seen += 1;
         if b.seen == WARMUP + 1 {
             b.started = now;
@@ -205,8 +261,13 @@ impl Blender {
         let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
         let stages = SPANS.with(|s| s.borrow().iter().map(|(k, v)| format!("\"{k}\":{:.2}", v / n)).collect::<Vec<_>>().join(","));
         let objects = (0..self.objs.len()).filter(|i| self.visible(*i)).count();
+        // Multires rows: the SDiv shown, the surface's full-detail polygons and the height tiles made.
+        let mr = match self.multires_level() {
+            Some(l) => format!("{{\"sdiv\":{l},\"polygons\":{:.0},\"tiles\":{}}}", sage_patch::multires::polygons_at(&self.ed.mesh.faces, l), self.gpu.disp.len()),
+            None => "null".into(),
+        };
         println!(
-            "{{\"scenario\":\"{name}\",\"overlays\":{},\"polygons\":{},\"objects\":{objects},\"frames\":{},\"seconds\":{wall:.2},\"fps\":{:.2},\"frame_ms\":{:.2},\"median_ms\":{median:.2},\"low1_fps\":{:.2},\"cpu_pct\":{:.0},\"gpu_pct\":null,\"vram_mib\":null,\"mesh_buffers_mib\":{:.0},\"rss_mib\":{:.0},\"peak_rss_mib\":{:.0},\"stages_ms\":{{{stages}}}}}",
+            "{{\"scenario\":\"{name}\",\"overlays\":{},\"polygons\":{},\"objects\":{objects},\"multires\":{mr},\"frames\":{},\"seconds\":{wall:.2},\"fps\":{:.2},\"frame_ms\":{:.2},\"median_ms\":{median:.2},\"low1_fps\":{:.2},\"cpu_pct\":{:.0},\"gpu_pct\":null,\"vram_mib\":null,\"mesh_buffers_mib\":{:.0},\"rss_mib\":{:.0},\"peak_rss_mib\":{:.0},\"stages_ms\":{{{stages}}}}}",
             self.view.overlays,
             self.ed.mesh.faces.len(),
             b.frames.len(),
