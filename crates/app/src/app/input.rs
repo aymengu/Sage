@@ -93,9 +93,11 @@ impl Blender {
             Act::ModDelHigher(i) => self.mod_del_higher(i),
             Act::ModDelLower(i) => self.mod_del_lower(i),
             Act::ModApply(i) => self.mod_apply(i),
+            Act::ModTargetAdd(i) => self.mod_target_add(i),
+            Act::ModTargetDel(i, k) => self.mod_target_del(i, k),
             Act::ModSlide(i, x, w) => {
                 self.mod_sel = i;
-                let old = self.mods.get(i).map_or(0, |m| m.preview);
+                let old = self.mods.get(i).map_or(0, |m| m.slider());
                 self.mod_slide_to(i, x, w, p[0]);
                 self.drag = Some(Drag::ModSlide(i, x, w, old));
             }

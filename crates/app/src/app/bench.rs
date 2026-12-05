@@ -141,7 +141,7 @@ impl Blender {
             let faces = &self.ed.mesh.faces;
             let top = sage_patch::multires::drawable_sdiv(faces);
             let sdiv = (1..=top).find(|l| sage_patch::multires::polygons_at(faces, *l) >= polys as f64).unwrap_or(top);
-            self.mods.push(super::modifiers::Modifier { name: "Multires".into(), kind: 0, show: true, preview: sdiv as u8, levels: sdiv as u8, creases: false });
+            self.mods.push(super::modifiers::Modifier { name: "Multires".into(), kind: 0, show: true, preview: sdiv as u8, levels: sdiv as u8, creases: false, targets: vec![], weld: 0 });
             self.brush = 0;
             self.multires_changed();
         }

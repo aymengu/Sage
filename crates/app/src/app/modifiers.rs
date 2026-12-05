@@ -4,6 +4,10 @@
 //! `drawable_sdiv` (what the renderer really draws: SDiv 24, the shaders' limit, through the node queue; only what the camera sees is built), **Del Higher**, **Del Lower** (the current level
 //! becomes the cage) and **Apply** (the current level becomes the mesh, the modifier goes). No creases. Del Lower and Apply build the
 //! polygons on the CPU, so they refuse above `BAKE_MAX_FACES`. The stack itself is app state (not saved, not undoable).
+//! **Join (first small step):** the ACTIVE mesh is the base; the other meshes listed under Targets are joined into it with the
+//! seam welded within a distance (`forge_geometry::join`). The result is worked out live from where the objects are NOW (the
+//! readout changes when a target moves) and **Apply** makes it the active mesh and deletes the targets. It is not drawn in the
+//! viewport yet and has no bevel / blend (README Handoff, What next 6b).
 
 use crate::prelude::*;
 use sage_patch::short_count;
@@ -11,19 +15,25 @@ use sage_patch::short_count;
 const ROW_H: f32 = 20.0;
 /// Deepest Preview level the slider offers.
 pub(crate) const MAX_LEVEL: u8 = 6;
+/// Join: the Weld slider runs 0..=`WELD_MAX` steps of `WELD_UNIT` (world units, 0.2 at the far end).
+const WELD_MAX: u8 = 40;
+const WELD_UNIT: f32 = 0.005;
+/// Join: the live readout is worked out only up to this many faces (Apply has its own limit, `BAKE_MAX_FACES`).
+const JOIN_LIVE_FACES: usize = 50_000;
 /// Most faces Del Lower / Apply will build on the CPU.
 const BAKE_MAX_FACES: usize = 250_000;
 /// The kinds Add Modifier offers: (default name, slider label, hint under the settings). Index = `Modifier.kind`.
-const KINDS: [(&str, &str, &str); 2] = [
+const KINDS: [(&str, &str, &str); 3] = [
     ("Multiresolution", "SDiv", "Exact surface, live. Divide adds a level; no creases."),
     ("Subdivision Surface", "Levels Viewport", "Smooth surface of the cage, live."),
+    ("Join", "Weld", "Joins the targets into the active mesh; points closer than Weld are shared."),
 ];
 
 /// One row of the modifier stack.
 #[derive(Clone)]
 pub(crate) struct Modifier {
     pub(crate) name: String,
-    /// 0 = Multiresolution, 1 = Subdivision Surface (index into `KINDS`).
+    /// 0 = Multiresolution, 1 = Subdivision Surface, 2 = Join (index into `KINDS`).
     pub(crate) kind: usize,
     /// The screen icon: shown in the viewport.
     pub(crate) show: bool,
@@ -33,16 +43,37 @@ pub(crate) struct Modifier {
     pub(crate) levels: u8,
     /// Creases bend the surface (off: the surface ignores them). Subdivision Surface only: a Multiresolution never uses them.
     pub(crate) creases: bool,
+    /// Join only: the objects joined into the active mesh (document ids, so they survive renumbering).
+    pub(crate) targets: Vec<ObjectId>,
+    /// Join only: seam weld distance in `WELD_UNIT` steps (0 = just join, no sharing of points).
+    pub(crate) weld: u8,
 }
 
 impl Modifier {
     fn new(kind: usize, name: String) -> Self {
-        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1 }
+        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1, targets: vec![], weld: if kind == 2 { 4 } else { 0 } }
     }
 
     /// The deepest level the slider of this row reaches.
     fn max_level(&self) -> u8 {
-        if self.kind == 0 { self.levels } else { MAX_LEVEL }
+        match self.kind {
+            0 => self.levels,
+            2 => WELD_MAX,
+            _ => MAX_LEVEL,
+        }
+    }
+
+    /// What the row's slider holds: the shown level, or for Join the weld steps.
+    pub(crate) fn slider(&self) -> u8 {
+        if self.kind == 2 { self.weld } else { self.preview }
+    }
+
+    fn set_slider(&mut self, v: u8) {
+        if self.kind == 2 {
+            self.weld = v;
+        } else {
+            self.preview = v;
+        }
     }
 }
 
@@ -60,12 +91,12 @@ impl Blender {
 
     /// A slider like the Select Circle radius: dark bar, blue fill, name left, value right. Drag it, release confirms, right-click cancels.
     #[allow(clippy::too_many_arguments)]
-    fn m_slide(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, label: &str, v: u8, max: u8, i: usize, tip: &str) {
+    fn m_slide(&self, d: &mut Dl, x: f32, w: f32, y: &mut f32, label: &str, v: u8, shown: &str, max: u8, i: usize, tip: &str) {
         let sr = [x, *y, w, 16.0];
         d.rect(sr, 3.0, c(0x2b2b2b));
         d.rect([sr[0], sr[1], sr[2] * (v as f32 / max.max(1) as f32).clamp(0.0, 1.0), 16.0], 3.0, c(0x3d6fe0));
         d.text(sr[0] + 6.0, *y + 8.0, label, 9.5, c(0xdddddd), 0);
-        d.text(sr[0] + sr[2] - 6.0, *y + 8.0, &v.to_string(), 9.5, c(0xdddddd), 2);
+        d.text(sr[0] + sr[2] - 6.0, *y + 8.0, shown, 9.5, c(0xdddddd), 2);
         d.hit(sr, Act::ModSlide(i, sr[0], sr[2]));
         d.tip(sr, tip);
         *y += 22.0;
@@ -83,6 +114,11 @@ impl Blender {
                 d.frame([m[0] - 4.5, m[1] - 4.5, 9.0, 9.0], 3.0, 1.1, col);
                 d.ring(m, 1.8, 1.0, col);
             }
+            // join: two squares sharing a seam
+            5 => {
+                d.frame([m[0] - 5.0, m[1] - 3.5, 5.5, 7.0], 1.0, 1.1, col);
+                d.frame([m[0] - 0.5, m[1] - 3.5, 5.5, 7.0], 1.0, 1.1, col);
+            }
             // screen
             1 => {
                 d.frame([m[0] - 5.0, m[1] - 4.0, 10.0, 7.0], 1.0, 1.1, col);
@@ -95,6 +131,15 @@ impl Blender {
             }
             // remove
             _ => d.lines(&[[m[0] - 3.5, m[1] - 3.5, m[0] + 3.5, m[1] + 3.5], [m[0] - 3.5, m[1] + 3.5, m[0] + 3.5, m[1] - 3.5]], 1.3, col),
+        }
+    }
+
+    /// The icon of a stack row of `kind`.
+    fn row_icon(kind: usize) -> u8 {
+        match kind {
+            1 => 4,
+            2 => 5,
+            _ => 0,
         }
     }
 
@@ -137,7 +182,7 @@ impl Blender {
 
         // The list drops over everything below the button.
         if open {
-            let pr = [x, add_y + 20.0, w, 66.0];
+            let pr = [x, add_y + 20.0, w, 86.0];
             d.rect(pr, 3.0, c(0x1b1b1b));
             d.frame(pr, 3.0, 1.0, c(0x3a3a3a));
             d.text(x + 8.0, pr[1] + 9.0, "Generate", 9.0, c(0x8a8a8a), 0);
@@ -151,6 +196,11 @@ impl Blender {
             Self::m_icon(d, 4, [ir2[0] + 10.0, ir2[1] + 10.0], c(0xd8d8d8));
             d.text(ir2[0] + 24.0, ir2[1] + 10.0, KINDS[1].0, 10.0, c(0xf0f0f0), 0);
             d.hit(ir2, Act::ModAdd(1));
+            let ir3 = [ir[0], ir2[1] + 20.0, ir[2], 20.0];
+            d.rect(ir3, 2.0, if self.hov(ir3) { c(0x3d6fe0) } else { none() });
+            Self::m_icon(d, 5, [ir3[0] + 10.0, ir3[1] + 10.0], c(0xd8d8d8));
+            d.text(ir3[0] + 24.0, ir3[1] + 10.0, KINDS[2].0, 10.0, c(0xf0f0f0), 0);
+            d.hit(ir3, Act::ModAdd(2));
         }
     }
 
@@ -164,7 +214,7 @@ impl Blender {
             let rr = [x + 2.0, *y, w - 4.0, ROW_H];
             let on = i == self.mod_sel;
             d.rect(rr, 2.0, if on { c(0x3d6fe0) } else if !dragging && self.hov(rr) { c(0x2d2d2d) } else { none() });
-            Self::m_icon(d, if self.mods[i].kind == 1 { 4 } else { 0 }, [x + 13.0, *y + ROW_H / 2.0], c(0xe0e0e0));
+            Self::m_icon(d, Self::row_icon(self.mods[i].kind), [x + 13.0, *y + ROW_H / 2.0], c(0xe0e0e0));
             d.text(x + 26.0, *y + ROW_H / 2.0, &self.mods[i].name, 9.5, c(0xf0f0f0), 0);
             d.hit(rr, Act::ModSel(i));
             let show = self.mods[i].show;
@@ -177,18 +227,23 @@ impl Blender {
 
         // Settings of the selected modifier: just what does something.
         let i = self.mod_sel.min(n - 1);
-        let (name, kind, show, preview, levels, creases) = {
+        let (name, kind, show, preview, levels, creases, slider) = {
             let m = &self.mods[i];
-            (m.name.clone(), m.kind.min(KINDS.len() - 1), m.show, m.preview, m.levels, m.creases)
+            (m.name.clone(), m.kind.min(KINDS.len() - 1), m.show, m.preview, m.levels, m.creases, m.slider())
         };
-        Self::m_icon(d, if kind == 1 { 4 } else { 0 }, [x + 7.0, *y + 8.0], c(0xd8d8d8));
+        Self::m_icon(d, Self::row_icon(kind), [x + 7.0, *y + 8.0], c(0xd8d8d8));
         let nr = [x + 20.0, *y, w - 20.0 - 24.0, 17.0];
         d.rect(nr, 3.0, c(0x2b2b2b));
         d.text(nr[0] + 6.0, *y + 8.5, &name, 9.5, c(0xf0f0f0), 0);
         self.m_ibtn(d, [x + w - 21.0, *y, 21.0, 17.0], 1, Some(show), Act::ModVis(i), "Display modifier in viewport");
         *y += 26.0;
         let max = self.mods[i].max_level();
-        self.m_slide(d, x, w, y, KINDS[kind].1, preview, max, i, "Level shown in the viewport, 0 = the cage. Drag; right-click cancels");
+        if kind == 2 {
+            let shown = format!("{:.3}", slider as f32 * WELD_UNIT);
+            self.m_slide(d, x, w, y, KINDS[kind].1, slider, &shown, max, i, "Points of a target closer than this to the base are shared. Drag; right-click cancels");
+        } else {
+            self.m_slide(d, x, w, y, KINDS[kind].1, preview, &preview.to_string(), max, i, "Level shown in the viewport, 0 = the cage. Drag; right-click cancels");
+        }
         if kind == 0 {
             let drawable = sage_patch::multires::drawable_sdiv(&self.ed.mesh.faces).min(255) as u8;
             // ZBrush's block: Divide on the left, Del Higher over Del Lower on the right.
@@ -203,6 +258,8 @@ impl Blender {
             let polys = sage_patch::multires::polygons_at(&self.ed.mesh.faces, preview as u32);
             d.text(x, *y + 6.0, &format!("Polygons: {}", short_count(polys)), 9.5, c(0xb0b0b0), 0);
             *y += 16.0;
+        } else if kind == 2 {
+            self.join_settings(d, x, w, y, i);
         } else {
             self.m_check(d, x, w, *y, "Use Creases", creases, Act::ModCrease(i));
             *y += 22.0;
@@ -268,9 +325,12 @@ impl Blender {
     pub(crate) fn mod_set_level(&mut self, i: usize, v: u8) {
         if let Some(m) = self.mods.get_mut(i) {
             let v = v.min(m.max_level());
-            if m.preview != v {
-                m.preview = v;
-                self.multires_changed();
+            if m.slider() != v {
+                m.set_slider(v);
+                // A Join weld has nothing to redraw in the viewport yet.
+                if m.kind != 2 {
+                    self.multires_changed();
+                }
             }
         }
     }
@@ -360,6 +420,9 @@ impl Blender {
 
     /// Apply: the level shown becomes the mesh and the modifier is removed (at level 0 it is just removed).
     pub(crate) fn mod_apply(&mut self, i: usize) {
+        if self.mods.get(i).is_some_and(|m| m.kind == 2) {
+            return self.join_apply(i);
+        }
         let Some(m) = self.mods.get(i).filter(|m| m.kind == 0) else { return };
         let k = m.preview;
         if k > 0 && !self.bake_active(k, "Apply Multiresolution") {
@@ -376,11 +439,165 @@ impl Blender {
     /// The Preview level the viewport shows: the deepest of the modifiers that are shown (levels do not stack), `None` when
     /// every Multiresolution is hidden or at 0.
     pub(crate) fn multires_level(&self) -> Option<u32> {
-        self.mods.iter().filter(|m| m.show && m.preview > 0).map(|m| m.preview as u32).max()
+        self.mods.iter().filter(|m| m.kind < 2 && m.show && m.preview > 0).map(|m| m.preview as u32).max()
     }
 
     /// Whether the surface bends at creases: off only when the deepest shown modifier says so.
     pub(crate) fn multires_creases(&self) -> bool {
-        self.mods.iter().filter(|m| m.show && m.preview > 0).max_by_key(|m| m.preview).is_none_or(|m| m.kind == 1 && m.creases)
+        self.mods.iter().filter(|m| m.kind < 2 && m.show && m.preview > 0).max_by_key(|m| m.preview).is_none_or(|m| m.kind == 1 && m.creases)
+    }
+}
+
+impl Blender {
+    /// Join settings: the target list, Add Selected, the live readout and Apply.
+    fn join_settings(&mut self, d: &mut Dl, x: f32, w: f32, y: &mut f32, i: usize) {
+        let targets = self.mods[i].targets.clone();
+        d.text(x, *y + 6.0, "Targets", 9.5, c(0xb0b0b0), 0);
+        *y += 16.0;
+        if targets.is_empty() {
+            d.text(x, *y + 6.0, "None yet", 9.5, c(0x777777), 0);
+            *y += 16.0;
+        }
+        for (k, id) in targets.iter().enumerate() {
+            let name = self.objs.iter().position(|o| o == id).filter(|s| self.is_mesh(*s)).map(|s| self.obj_name(s));
+            let r = [x, *y, w, 18.0];
+            d.rect(r, 2.0, c(0x262626));
+            d.text(x + 6.0, *y + 9.0, name.as_deref().unwrap_or("(missing)"), 9.5, if name.is_some() { c(0xe0e0e0) } else { c(0x9a6a6a) }, 0);
+            self.m_ibtn(d, [x + w - 20.0, *y + 1.0, 17.0, 16.0], 3, None, Act::ModTargetDel(i, k), "Remove from the targets");
+            *y += 20.0;
+        }
+        *y += 2.0;
+        self.m_btn(d, [x, *y, w, 18.0], "Add Selected", true, Act::ModTargetAdd(i), "Add the other selected meshes (Shift+click them); the active mesh is the base");
+        *y += 24.0;
+        if !targets.is_empty() {
+            let present: usize = targets.iter().filter_map(|id| self.objs.iter().position(|o| o == id)).filter(|s| *s != self.mesh_slot && self.is_mesh(*s)).map(|s| self.world_face_count(s)).sum();
+            let line = if self.ed.mesh.faces.len() + present > JOIN_LIVE_FACES {
+                "Too big for the live readout (Apply still works)".to_string()
+            } else {
+                match self.join_eval(i) {
+                    Ok(j) => format!("{} points, {} faces, {} welded", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64), j.welded),
+                    Err(e) => e,
+                }
+            };
+            d.text(x, *y + 6.0, &line, 9.5, c(0xb0b0b0), 0);
+            *y += 16.0;
+            self.m_btn(d, [x, *y, w, 18.0], "Apply", true, Act::ModApply(i), "Join the targets into the active mesh and delete them");
+            *y += 24.0;
+        }
+    }
+
+    /// Add every other selected mesh to the targets of Join row `i`.
+    pub(crate) fn mod_target_add(&mut self, i: usize) {
+        let base = self.mesh_slot;
+        let ids: Vec<ObjectId> = self.sel_slots().into_iter().filter(|s| *s != base && self.is_mesh(*s)).map(|s| self.objs[s]).collect();
+        let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 2) else { return };
+        let fresh: Vec<ObjectId> = ids.into_iter().filter(|id| !m.targets.contains(id)).collect();
+        if fresh.is_empty() {
+            return self.say("Select other mesh objects first (Shift+click); the active mesh is the base");
+        }
+        let n = fresh.len();
+        m.targets.extend(fresh);
+        self.say(format!("Join: {n} target(s) added"));
+    }
+
+    pub(crate) fn mod_target_del(&mut self, i: usize, k: usize) {
+        if let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 2 && k < m.targets.len()) {
+            m.targets.remove(k);
+        }
+    }
+
+    /// The active mesh with the targets of Join row `i` joined into it, worked out from where everything is now. Points are in
+    /// the active mesh's own space; targets are carried over through the world. Creases and loose edges follow.
+    pub(crate) fn join_eval(&self, i: usize) -> Result<forge_geometry::Joined, String> {
+        use forge_geometry::glam::Mat3;
+        let m = self.mods.get(i).filter(|m| m.kind == 2).ok_or("not a Join modifier")?;
+        if !self.is_mesh(self.mesh_slot) {
+            return Err("no active mesh".into());
+        }
+        // World -> the active mesh's space: the map is affine, so the origin and the three unit points fix it.
+        let o = self.cube_t([0.0; 3]);
+        let col = |a: V3| {
+            let p = self.cube_t(a);
+            Vec3::new(p[0] - o[0], p[1] - o[1], p[2] - o[2])
+        };
+        let lin = Mat3::from_cols(col([1.0, 0.0, 0.0]), col([0.0, 1.0, 0.0]), col([0.0, 0.0, 1.0]));
+        if lin.determinant().abs() < 1e-9 {
+            return Err("the active mesh has zero scale".into());
+        }
+        let inv = lin.inverse();
+        let o = Vec3::from(o);
+        let to_local = |w: V3| (inv * (Vec3::from(w) - o)).to_array();
+        // The weld is set in world units; the join works in the base's space.
+        let mean_scale = (lin.x_axis.length() + lin.y_axis.length() + lin.z_axis.length()) / 3.0;
+        let weld = m.weld as f32 * WELD_UNIT / mean_scale.max(1e-6);
+
+        struct Owned {
+            pos: Vec<V3>,
+            faces: Vec<Vec<usize>>,
+            creases: BTreeMap<(usize, usize), f32>,
+            loose: BTreeSet<(usize, usize)>,
+        }
+        let doc = self.proj.doc();
+        let mut owned: Vec<Owned> = vec![];
+        for id in &m.targets {
+            let Some(s) = self.objs.iter().position(|o| o == id) else { continue };
+            if s == self.mesh_slot || !self.is_mesh(s) {
+                continue;
+            }
+            let Some(wm) = self.world_mesh(s) else { continue };
+            let creases = match doc.object(*id).map(|o| &o.kind) {
+                Some(ObjectKind::Mesh(mid)) => doc
+                    .mesh(*mid)
+                    .map(|mesh| mesh.creases().iter().map(|((a, b), w)| ((*a as usize, *b as usize), *w)).collect())
+                    .unwrap_or_default(),
+                _ => BTreeMap::new(),
+            };
+            owned.push(Owned {
+                pos: wm.verts.iter().map(|p| to_local(*p)).collect(),
+                faces: (*wm.faces).clone(),
+                creases,
+                loose: wm.loose.iter().copied().collect(),
+            });
+        }
+        let base = &self.ed.mesh;
+        let mut parts = vec![forge_geometry::JoinPart { pos: &base.pos, faces: &base.faces, creases: &base.creases, loose: &base.loose }];
+        parts.extend(owned.iter().map(|o| forge_geometry::JoinPart { pos: &o.pos, faces: &o.faces, creases: &o.creases, loose: &o.loose }));
+        Ok(forge_geometry::join(&parts, weld))
+    }
+
+    /// Apply of a Join row: the joined mesh becomes the active mesh (one undo step), the targets are deleted (one undo step
+    /// each, as Delete does), the modifier goes.
+    fn join_apply(&mut self, i: usize) {
+        if self.modal.is_some() {
+            return self.say("Apply Join: finish the running tool first");
+        }
+        let Some(m) = self.mods.get(i) else { return };
+        let mut slots: Vec<usize> = m.targets.iter().filter_map(|id| self.objs.iter().position(|o| o == id)).filter(|s| *s != self.mesh_slot && self.is_mesh(*s)).collect();
+        if slots.is_empty() {
+            return self.say("Apply Join: no targets");
+        }
+        slots.sort_unstable_by(|a, b| b.cmp(a));
+        slots.dedup();
+        let total: usize = self.ed.mesh.faces.len() + slots.iter().map(|s| self.world_face_count(*s)).sum::<usize>();
+        if total > BAKE_MAX_FACES {
+            return self.say(format!("Apply Join: {} faces is more than {} (the CPU limit)", short_count(total as f64), short_count(BAKE_MAX_FACES as f64)));
+        }
+        let j = match self.join_eval(i) {
+            Ok(j) => j,
+            Err(e) => return self.say(format!("Apply Join: {e}")),
+        };
+        let base = self.mesh_slot;
+        let n = slots.len();
+        self.ed.checkpoint();
+        self.put_edit_mesh(EditMesh { pos: j.pos, faces: j.faces, creases: j.creases, loose: j.loose }, &[], &BTreeSet::new());
+        self.commit_edit("Apply Join", None);
+        for s in slots {
+            self.delete_slot(s);
+        }
+        self.select_slot(Some(base));
+        self.mods.remove(i);
+        self.mod_sel = self.mod_sel.min(self.mods.len().saturating_sub(1));
+        self.multires_changed();
+        self.say(format!("Joined {n} object(s), {} points welded", j.welded));
     }
 }
