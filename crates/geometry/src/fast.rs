@@ -291,21 +291,46 @@ impl SilhouetteTopo {
                 more[e as usize] |= side(f);
             }
         }
-        let mut out = Vec::new();
-        for (i, &(lo, hi, fa, fb)) in self.edges.iter().enumerate() {
-            let mut fl = side(fa);
-            let once = fb == NONE && (more.is_empty() || more[i] == 0);
-            if fb != NONE {
-                fl |= side(fb);
+        // One pass over the edge records, two random reads of `front` each: on a million-face mesh that is the
+        // largest serial piece of an orbit frame, so it is split into runs over threads and the runs are joined in
+        // order (same edges, same order).
+        let run = |range: std::ops::Range<usize>| -> Vec<(usize, usize)> {
+            let mut out = Vec::new();
+            for i in range {
+                let (lo, hi, fa, fb) = self.edges[i];
+                let mut fl = side(fa);
+                let once = fb == NONE && (more.is_empty() || more[i] == 0);
+                if fb != NONE {
+                    fl |= side(fb);
+                }
+                if !more.is_empty() {
+                    fl |= more[i];
+                }
+                if (fl & 3 == 3) || (once && fl & 1 != 0) {
+                    out.push((lo as usize, hi as usize));
+                }
             }
-            if !more.is_empty() {
-                fl |= more[i];
-            }
-            if (fl & 3 == 3) || (once && fl & 1 != 0) {
-                out.push((lo as usize, hi as usize));
-            }
+            out
+        };
+        let n = self.edges.len();
+        let threads = if n < 400_000 { 1 } else { std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(8) };
+        if threads <= 1 {
+            return run(0..n);
         }
-        out
+        let per = n.div_ceil(threads);
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads)
+                .map(|t| {
+                    let run = &run;
+                    sc.spawn(move || run((t * per).min(n)..((t + 1) * per).min(n)))
+                })
+                .collect();
+            let mut out = Vec::new();
+            for h in hs {
+                out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+            }
+            out
+        })
     }
 }
 
