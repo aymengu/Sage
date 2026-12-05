@@ -44,6 +44,9 @@ pub(crate) enum Act {
     ModDelHigher(usize),
     ModDelLower(usize),
     ModApply(usize),
+    /// Join modifier: add every other selected mesh to its targets / remove target `.1` of row `.0`.
+    ModTargetAdd(usize),
+    ModTargetDel(usize, usize),
     Sec(&'static str),
     Toggle(&'static str),
     Set(&'static str, usize),
