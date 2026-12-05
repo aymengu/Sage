@@ -186,6 +186,39 @@ pub struct Document {
     /// Keyframes per object. Files from before animation existed load with none.
     #[serde(default)]
     animation: BTreeMap<ObjectId, Animation>,
+    /// How many objects have each id as their parent. Derived from `objects`, never saved (rebuilt by `from_json`),
+    /// kept in step by `insert_object` / `remove_object` / `set_parent`, so "does this object have children?" is one
+    /// lookup instead of a scan of every object (removing K copies was K full scans).
+    #[serde(skip)]
+    child_counts: ChildCounts,
+}
+
+/// The derived child counts of a [`Document`]; two documents are equal when their saved parts are.
+#[derive(Clone, Debug, Default)]
+struct ChildCounts(HashMap<ObjectId, u32>);
+
+impl PartialEq for ChildCounts {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl ChildCounts {
+    fn add(&mut self, parent: Option<ObjectId>) {
+        if let Some(p) = parent {
+            *self.0.entry(p).or_insert(0) += 1;
+        }
+    }
+    fn sub(&mut self, parent: Option<ObjectId>) {
+        if let Some(p) = parent {
+            if let Some(c) = self.0.get_mut(&p) {
+                *c -= 1;
+                if *c == 0 {
+                    self.0.remove(&p);
+                }
+            }
+        }
+    }
 }
 
 impl Default for Document {
@@ -197,6 +230,7 @@ impl Default for Document {
             meshes: BTreeMap::new(),
             selection: Vec::new(),
             animation: BTreeMap::new(),
+            child_counts: ChildCounts::default(),
         }
     }
 }
@@ -266,6 +300,11 @@ impl Document {
     pub fn selection(&self) -> &[ObjectId] {
         &self.selection
     }
+    /// Does any object have `id` as its parent? One lookup (see `child_counts`).
+    pub fn has_children(&self, id: ObjectId) -> bool {
+        self.child_counts.0.contains_key(&id)
+    }
+
     pub fn children_of(&self, id: ObjectId) -> Vec<ObjectId> {
         self.objects().filter(|(_, o)| o.parent == Some(id)).map(|(i, _)| i).collect()
     }
@@ -313,7 +352,12 @@ impl Document {
         serde_json::to_string_pretty(self)
     }
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(s)
+        let mut doc: Self = serde_json::from_str(s)?;
+        doc.child_counts = ChildCounts::default();
+        for o in doc.objects.values() {
+            doc.child_counts.add(o.parent);
+        }
+        Ok(doc)
     }
     pub fn format_version(&self) -> u32 {
         self.format_version
@@ -388,10 +432,23 @@ impl Document {
         self.objects.get_mut(&id)
     }
     pub(crate) fn insert_object(&mut self, id: ObjectId, o: Object) {
-        self.objects.insert(id, o);
+        self.child_counts.add(o.parent);
+        if let Some(old) = self.objects.insert(id, o) {
+            self.child_counts.sub(old.parent);
+        }
     }
     pub(crate) fn remove_object(&mut self, id: ObjectId) -> Option<Object> {
-        self.objects.remove(&id)
+        let o = self.objects.remove(&id)?;
+        self.child_counts.sub(o.parent);
+        Some(o)
+    }
+    /// Change an object's parent (no checks: `SetParent` does them) and return the old one.
+    pub(crate) fn set_parent(&mut self, id: ObjectId, parent: Option<ObjectId>) -> Option<Option<ObjectId>> {
+        let o = self.objects.get_mut(&id)?;
+        let old = std::mem::replace(&mut o.parent, parent);
+        self.child_counts.sub(old);
+        self.child_counts.add(parent);
+        Some(old)
     }
     pub(crate) fn insert_mesh(&mut self, id: MeshId, m: Arc<Mesh>) -> Option<Arc<Mesh>> {
         self.meshes.insert(id, m)

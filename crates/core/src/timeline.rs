@@ -14,8 +14,10 @@
 //! are tested headlessly (`tests/timeline.rs`); the app plugs its `Snap` in. When the last piece of
 //! state is in the document (README, What next 0b) `snap` disappears and this is just the project.
 
+use crate::document::Transform;
 use crate::edit::EditSession;
-use crate::ops::{Op, OpError};
+use crate::ids::ObjectId;
+use crate::ops::{Op, OpError, SetTransforms};
 use crate::project::Project;
 
 struct Step<S> {
@@ -81,6 +83,16 @@ impl<S> Timeline<S> {
             project.execute_boxed("", op)
         } else {
             self.execute(project, "Change", op, None)
+        }
+    }
+
+    /// [`Timeline::live`] for the transforms of many objects at once (a G drag): one document change per call, and
+    /// inside the open group only the first transform of each object is kept for undo (`Project::set_transforms_live`).
+    pub fn live_transforms(&mut self, project: &mut Project, items: Vec<(ObjectId, Transform)>) -> Result<(), OpError> {
+        if self.open.is_some() {
+            project.set_transforms_live(items)
+        } else {
+            self.execute(project, "Change", Box::new(SetTransforms { items }), None)
         }
     }
 

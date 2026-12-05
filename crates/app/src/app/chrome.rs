@@ -170,7 +170,7 @@ impl Blender {
             Some(Drag::Row(i)) if self.mv >= 4.0 => Some((i, self.drop_target(i, self.mouse))),
             _ => None,
         };
-        for (k, (i, depth)) in rows.into_iter().skip(self.out_scroll).enumerate() {
+        for (k, (i, depth)) in rows.iter().copied().skip(self.out_scroll).enumerate() {
             let yy = y + 52.0 + 18.0 * k as f32;
             if yy + 9.0 > y + h {
                 break;

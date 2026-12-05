@@ -2,6 +2,7 @@
 //! (parent before children, folded children hidden), a wheel scroll, and drag-to-reparent through
 //! `Project::reparent_ops` (the object keeps its place in the world). One undo step.
 
+use crate::app::OutKey;
 use crate::prelude::*;
 
 /// Rows start this far below the panel top, and are this tall (UI units).
@@ -9,18 +10,28 @@ pub(crate) const ROW0: f32 = 52.0;
 pub(crate) const ROW_H: f32 = 18.0;
 
 impl Blender {
-    /// Every row the outliner lists: (slot, depth), folded children left out.
-    pub(crate) fn outliner_rows(&self) -> Vec<(usize, usize)> {
+    /// Every row the outliner lists: (slot, depth), folded children left out. Kept until the project, the slot list or
+    /// the folded rows change (it was rebuilt from every object on every frame and every mouse event over the panel).
+    pub(crate) fn outliner_rows(&self) -> std::rc::Rc<Vec<(usize, usize)>> {
+        let key = OutKey { uid: self.proj.uid(), revision: self.proj.revision(), slots: self.objs.clone(), collapsed: self.collapsed.clone() };
+        if let Some((k, rows)) = self.out_rows.borrow().as_ref() {
+            if *k == key {
+                return rows.clone();
+            }
+        }
         // One id -> slot table instead of a linear `slot_of` search per row (K^2 per frame for K objects).
         let slots: std::collections::HashMap<ObjectId, usize> = self.objs.iter().enumerate().rev().map(|(s, id)| (*id, s)).collect(); // reversed: the first slot of an id wins, as `position` did
-        forge_core::outliner_order(self.proj.doc(), &self.collapsed)
+        let rows: Vec<(usize, usize)> = forge_core::outliner_order(self.proj.doc(), &self.collapsed)
             .into_iter()
             .filter_map(|(id, depth)| slots.get(&id).map(|s| (*s, depth)))
-            .collect()
+            .collect();
+        let rows = std::rc::Rc::new(rows);
+        *self.out_rows.borrow_mut() = Some((key, rows.clone()));
+        rows
     }
 
     pub(crate) fn has_children(&self, i: usize) -> bool {
-        !self.proj.doc().children_of(self.objs[i]).is_empty()
+        self.proj.doc().has_children(self.objs[i])
     }
 
     /// How many rows fit in the panel.

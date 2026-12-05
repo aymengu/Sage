@@ -1,6 +1,6 @@
 use crate::document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, Transform};
 use crate::ids::{MeshId, ObjectId};
-use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetAnimation, SetMesh, SetParent, SetSelection, SetTransform};
+use crate::ops::{AddMesh, AddObject, Batch, Op, OpError, RemoveObject, SetAnimation, SetMesh, SetParent, SetSelection, SetTransform, SetTransforms};
 use forge_geometry::{EditMesh, Mesh};
 use forge_geometry::glam::Vec3;
 use std::sync::Arc;
@@ -18,6 +18,24 @@ struct Group {
     label: String,
     inverses: Vec<Box<dyn Op>>,
     before: u64,
+    /// Objects moved by `set_transforms_live` since the last flush, each with the transform it had BEFORE the first
+    /// of those moves. A drag sends the same K objects on every mouse event; keeping one inverse per object (not
+    /// one per object per event) keeps the group's memory and its undo at O(K), not O(K * events).
+    first_xf: std::collections::HashMap<ObjectId, Transform>,
+    /// The ids of `first_xf` in the order they were first moved (so the inverse is deterministic).
+    first_order: Vec<ObjectId>,
+}
+
+impl Group {
+    /// Turn the remembered first transforms into ONE inverse op (put where the ops that follow in time will undo it).
+    fn flush_xf(&mut self) {
+        if self.first_order.is_empty() {
+            return;
+        }
+        let items: Vec<(ObjectId, Transform)> = self.first_order.drain(..).filter_map(|id| self.first_xf.remove(&id).map(|t| (id, t))).collect();
+        self.first_xf.clear();
+        self.inverses.push(Box::new(SetTransforms { items }));
+    }
 }
 
 /// Document + history. This is the only mutation entry point for the UI.
@@ -151,8 +169,44 @@ impl Project {
         self.next_state += 1;
         self.state = after;
         match &mut self.group {
-            Some(g) => g.inverses.push(inverse),
+            Some(g) => {
+                // Transforms remembered so far were changed BEFORE this op: their inverse goes before this one's.
+                g.flush_xf();
+                g.inverses.push(inverse);
+            }
             None => self.undo.push(Entry { label: label.to_string(), inverse, before, after }),
+        }
+        Ok(())
+    }
+
+    /// Set the transform of many objects at once: what a G drag does on every mouse event. Inside a group the
+    /// objects' first transforms are remembered once (see `Group::first_xf`), so a drag over K objects costs K per
+    /// event and its undo step holds K entries however many events it had. Outside a group it is one undo step.
+    /// All or nothing: a missing object refuses everything with nothing changed.
+    pub fn set_transforms_live(&mut self, items: Vec<(ObjectId, Transform)>) -> Result<(), OpError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.group.is_none() {
+            return self.execute("Change", SetTransforms { items });
+        }
+        let old = SetTransforms { items }.apply_old(&mut self.doc)?;
+        self.revision += 1;
+        self.redo.clear();
+        self.state = self.next_state;
+        self.next_state += 1;
+        let g = self.group.as_mut().expect("checked above");
+        // A drag sends the same objects in the same order on every event: when the list is exactly the one already
+        // remembered there is nothing new to record (and no hashing to pay for).
+        if old.len() == g.first_order.len() && old.iter().zip(&g.first_order).all(|((id, _), seen)| id == seen) {
+            return Ok(());
+        }
+        // The inverse holds what each object had just now; only the first value per object is kept.
+        for (id, t) in old {
+            if let std::collections::hash_map::Entry::Vacant(e) = g.first_xf.entry(id) {
+                e.insert(t);
+                g.first_order.push(id);
+            }
         }
         Ok(())
     }
@@ -161,11 +215,12 @@ impl Project {
     /// drag (many `SetTransform`s), a sculpt stroke, a multi-object edit.
     pub fn begin_group(&mut self, label: &str) {
         debug_assert!(self.group.is_none(), "groups do not nest");
-        self.group = Some(Group { label: label.to_string(), inverses: vec![], before: self.state });
+        self.group = Some(Group { label: label.to_string(), inverses: vec![], before: self.state, first_xf: Default::default(), first_order: vec![] });
     }
 
     pub fn end_group(&mut self) {
         if let Some(mut g) = self.group.take() {
+            g.flush_xf();
             if !g.inverses.is_empty() {
                 g.inverses.reverse();
                 self.undo.push(Entry { label: g.label, inverse: Box::new(Batch::new(g.inverses)), before: g.before, after: self.state });
@@ -176,6 +231,7 @@ impl Project {
     /// Abort the group (e.g. Esc during a transform): roll everything back.
     pub fn cancel_group(&mut self) {
         if let Some(mut g) = self.group.take() {
+            g.flush_xf();
             g.inverses.reverse();
             for inv in g.inverses {
                 let _ = inv.apply(&mut self.doc);
@@ -425,11 +481,12 @@ impl Project {
             }
             d
         };
-        ids.sort_by_key(|id| depth(&self.doc, *id));
+        ids.sort_by_cached_key(|id| depth(&self.doc, *id));
         let mut copy_of = std::collections::HashMap::new();
         let mut names = self.doc.name_pool();
-        let mut ops: Vec<Box<dyn Op>> = Vec::new();
-        let mut made: Vec<(ObjectId, ObjectId)> = Vec::new();
+        let mut ops: Vec<Box<dyn Op>> = Vec::with_capacity(ids.len() * 2);
+        let mut made: Vec<(ObjectId, ObjectId)> = Vec::with_capacity(ids.len());
+        copy_of.reserve(ids.len());
         for id in ids {
             let mut object = self.doc.object(id).expect("checked above").clone();
             let animation = self.doc.animation(id).cloned();

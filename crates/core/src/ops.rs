@@ -123,19 +123,23 @@ impl Op for RemoveObject {
         if doc.object(self.id).is_none() {
             return Err(OpError::MissingObject(self.id));
         }
-        if !doc.children_of(self.id).is_empty() {
+        if doc.has_children(self.id) {
             return Err(OpError::HasChildren(self.id));
         }
-        let old_sel = doc.selection().to_vec();
         let animation = doc.set_animation(self.id, None);
         let object = doc.remove_object(self.id).expect("checked above");
-        doc.set_selection(old_sel.iter().copied().filter(|s| *s != self.id).collect());
-        // Undo = put the object back under the same id, its keys with it, then restore selection.
+        // Undo = put the object back under the same id, its keys with it, then restore selection. The selection is
+        // only copied (and written) when this object is in it: copying it for every removal made removing K copies
+        // of a K-object selection take K * K steps.
         let mut undo: Vec<Box<dyn Op>> = vec![Box::new(AddObject { id: self.id, object })];
         if animation.is_some() {
             undo.push(Box::new(SetAnimation { id: self.id, animation }));
         }
-        undo.push(Box::new(SetSelection { ids: old_sel }));
+        if doc.selection().contains(&self.id) {
+            let old_sel = doc.selection().to_vec();
+            doc.set_selection(old_sel.iter().copied().filter(|s| *s != self.id).collect());
+            undo.push(Box::new(SetSelection { ids: old_sel }));
+        }
         Ok(Box::new(Batch::new(undo)))
     }
 }
@@ -151,6 +155,42 @@ impl Op for SetTransform {
         let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
         let old = std::mem::replace(&mut o.transform, self.transform);
         Ok(Box::new(SetTransform { id: self.id, transform: old }))
+    }
+}
+
+/// Set the transform of many objects as ONE op (a G drag over K objects used to run K `SetTransform`s per mouse
+/// event). All or nothing: a missing object refuses the whole op with nothing changed. The inverse holds the old
+/// transforms.
+#[derive(Debug)]
+pub struct SetTransforms {
+    pub items: Vec<(ObjectId, Transform)>,
+}
+
+impl SetTransforms {
+    /// Apply and return what each object had before (in the order of `items`), without boxing an inverse.
+    pub(crate) fn apply_old(&self, doc: &mut Document) -> Result<Vec<(ObjectId, Transform)>, OpError> {
+        let mut old: Vec<(ObjectId, Transform)> = Vec::with_capacity(self.items.len());
+        for (id, t) in &self.items {
+            match doc.object_mut(*id) {
+                Some(o) => old.push((*id, std::mem::replace(&mut o.transform, *t))),
+                None => {
+                    let missing = *id;
+                    for (id, t) in old.iter().rev() {
+                        if let Some(o) = doc.object_mut(*id) {
+                            o.transform = *t;
+                        }
+                    }
+                    return Err(OpError::MissingObject(missing));
+                }
+            }
+        }
+        Ok(old)
+    }
+}
+
+impl Op for SetTransforms {
+    fn apply(&self, doc: &mut Document) -> Result<Box<dyn Op>, OpError> {
+        Ok(Box::new(SetTransforms { items: self.apply_old(doc)? }))
     }
 }
 
@@ -201,8 +241,7 @@ impl Op for SetParent {
                 at = doc.object(cur).and_then(|o| o.parent);
             }
         }
-        let o = doc.object_mut(self.id).ok_or(OpError::MissingObject(self.id))?;
-        let old = std::mem::replace(&mut o.parent, self.parent);
+        let old = doc.set_parent(self.id, self.parent).ok_or(OpError::MissingObject(self.id))?;
         Ok(Box::new(SetParent { id: self.id, parent: old }))
     }
 }

@@ -74,7 +74,7 @@ impl Blender {
     }
 
     /// The base (not animated) transform of slot `i`.
-    fn base_xf(&self, i: usize) -> Transform {
+    pub(crate) fn base_xf(&self, i: usize) -> Transform {
         self.proj.doc().object(self.objs[i]).map(|o| o.transform).unwrap_or_default()
     }
 
