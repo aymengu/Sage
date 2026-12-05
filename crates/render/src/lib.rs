@@ -63,6 +63,9 @@ struct Globals {
     picked_point: [f32; 4],
     /// width, height, point size in physical pixels, face dot size in physical pixels
     screen: [f32; 4],
+    outline: [f32; 4],
+    /// outline width in physical pixels, unused
+    extra: [f32; 4],
 }
 
 fn premul(c: [f32; 4]) -> [f32; 4] {
@@ -601,6 +604,12 @@ pub struct GpuWire {
     fdots: Option<FaceDots>,
 }
 
+/// Thick silhouette segments of the selected objects (`Renderer::upload_outline`), depth-tested against the meshes.
+pub struct GpuOutline {
+    segs: wgpu::Buffer,
+    count: u32,
+}
+
 struct FaceDots {
     pos: wgpu::Buffer,
     flags: wgpu::Buffer,
@@ -620,6 +629,9 @@ pub struct WireStyle {
     pub point_px: f32,
     /// Diameter of a face dot in physical pixels (0 = no face dots). They use `point` / `picked_point` colours.
     pub face_dot_px: f32,
+    /// Colour (straight RGBA) and width in physical pixels of the outline segments (`GpuOutline`); 0 = off.
+    pub outline: [f32; 4],
+    pub outline_px: f32,
 }
 
 impl GpuWire {
@@ -642,6 +654,7 @@ pub struct Renderer {
     points: wgpu::RenderPipeline,
     /// Like `points` but with no depth test (X-ray face dots).
     face_dots: wgpu::RenderPipeline,
+    outline: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     samples: u32,
@@ -892,6 +905,43 @@ impl Renderer {
         // X-ray face dots sit on the faces' middles and show through everything, like the CPU ones.
         let face_dots = make_points("mesh_face_dots", "vs_face_dot", wgpu::CompareFunction::Always);
 
+        // Outline: one instance per segment (two world points), a screen-space quad of 6 vertices each.
+        let outline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh_outline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_outline"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_outline"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+            multiview_mask: None,
+            cache: None,
+        });
+
         Ok(Self {
             device,
             queue,
@@ -903,6 +953,7 @@ impl Renderer {
             tint,
             points,
             face_dots,
+            outline,
             globals,
             bind_group,
             samples,
@@ -1109,6 +1160,41 @@ impl Renderer {
         )
     }
 
+    /// Like [`Renderer::render_view_overlay`] plus the thick `outlines` (`WireStyle::outline` / `outline_px`), depth-tested
+    /// against `meshes` (so another object in front hides them). `wires` may be empty (Object Mode).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_view_outline(
+        &self,
+        meshes: &[&GpuMesh],
+        wires: &[&GpuWire],
+        outlines: &[&GpuOutline],
+        style: &WireStyle,
+        view: &ScreenView,
+        params: &RenderParams,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let vp = view.view_proj(width as f32, height as f32);
+        self.draw_with(meshes, wires, outlines, style, vp, view.eye, view.forward, !view.ortho, params, width, height)
+    }
+
+    /// Uploads segments (pairs of world points) to be drawn as a thick outline. `None` for an empty list or one that would
+    /// not fit this device.
+    pub fn upload_outline(&self, segs: &[([f32; 3], [f32; 3])]) -> Option<GpuOutline> {
+        if segs.is_empty() || (segs.len() * 24) as u64 > self.device.limits().max_buffer_size {
+            return None;
+        }
+        let flat: Vec<[f32; 3]> = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("outline_segs"),
+            size: (segs.len() * 24) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&flat));
+        Some(GpuOutline { segs: buf, count: segs.len() as u32 })
+    }
+
     /// Uploads the unique edges of a mesh as line indices over its own points. `None` when the buffers would not fit
     /// this device (the caller keeps its CPU overlay then).
     pub fn upload_wire<P: Point>(&self, pos: &[P], edges: &[(u32, u32)]) -> Option<GpuWire> {
@@ -1268,6 +1354,8 @@ impl Renderer {
             point: [0.0; 4],
             picked_point: [0.0; 4],
             screen: [width as f32, height as f32, 0.0, 0.0],
+            outline: [0.0; 4],
+            extra: [0.0; 4],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -1335,10 +1423,17 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, meshes: &[&GpuMesh], wires: &[&GpuWire], style: &WireStyle, vp: Mat4, eye: Vec3, fwd: Vec3, perspective: bool, p: &RenderParams, width: u32, height: u32) -> Vec<u8> {
+        self.draw_with(meshes, wires, &[], style, vp, eye, fwd, perspective, p, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with(
         &self,
         meshes: &[&GpuMesh],
         wires: &[&GpuWire],
+        outlines: &[&GpuOutline],
         style: &WireStyle,
         view_proj: Mat4,
         eye: Vec3,
@@ -1371,6 +1466,8 @@ impl Renderer {
             point: premul(style.point),
             picked_point: premul(style.picked_point),
             screen: [width as f32, height as f32, style.point_px.max(0.0), style.face_dot_px.max(0.0)],
+            outline: premul(style.outline),
+            extra: [style.outline_px.max(0.0), 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -1500,6 +1597,16 @@ impl Renderer {
                             pass.set_vertex_buffer(1, fd.flags.slice(..));
                             pass.draw(0..6, 0..fd.count);
                         }
+                    }
+                }
+            }
+            if style.outline[3] > 0.0 && style.outline_px > 0.0 {
+                pass.set_pipeline(&self.outline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                for o in outlines {
+                    if o.count > 0 {
+                        pass.set_vertex_buffer(0, o.segs.slice(..));
+                        pass.draw(0..6, 0..o.count);
                     }
                 }
             }
@@ -2136,6 +2243,8 @@ mod tests {
             tint: [0.0; 4],
             point_px: 11.0,
             face_dot_px: 0.0,
+            outline: [0.0; 4],
+            outline_px: 0.0,
         };
         let is_blue = |p: &[u8]| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
         let is_green = |p: &[u8]| p[1] > 200 && p[0] < 60 && p[2] < 60 && p[3] > 200;
@@ -2210,6 +2319,35 @@ mod tests {
         let off = WireStyle { face_dot_px: 0.0, ..style };
         let img = r.render_view_overlay(&[&solid], &[&wire], &off, &view, &transparent(), w, h);
         assert_eq!(count(&img), 0);
+    }
+
+    #[test]
+    fn gpu_outline_is_thick_and_hidden_behind_solids() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (200u32, 200u32);
+        let m = Mesh::cube(1.0);
+        let view = app_view(0.7, 0.5, 8.0, Vec3::ZERO, 500.0, [100.0, 100.0], false);
+        let solid = r.upload(&m);
+        let orange = [1.0, 0.5, 0.0, 1.0];
+        let style = WireStyle { outline: orange, outline_px: 4.0, ..Default::default() };
+        let is_orange = |p: &[u8]| p[0] > 200 && p[1] > 90 && p[1] < 170 && p[2] < 60 && p[3] > 200;
+        let count = |im: &[u8]| im.chunks(4).filter(|p| is_orange(p)).count();
+        let draw = |o: &[&GpuOutline], meshes: &[&GpuMesh]| r.render_view_outline(meshes, &[], o, &style, &view, &transparent(), w, h);
+        // A segment in empty space on the left of the cube: 4 px wide, about 60 px long.
+        let free = ([-2.5f32, 0.0, -1.0], [-2.5f32, 0.0, 1.0]);
+        let o = r.upload_outline(&[free]).expect("fits");
+        let n = count(&draw(&[&o], &[&solid]));
+        assert!(n > 100, "a thick segment shows, got {n}");
+        // The same segment a little behind the cube's far corner is hidden by the solid, and shows with no solid.
+        let behind = r.upload_outline(&[([-0.3f32, 2.0, -0.3], [0.3f32, 2.0, 0.3])]).expect("fits");
+        let with_solid = count(&draw(&[&behind], &[&solid]));
+        let without = count(&draw(&[&behind], &[]));
+        assert!(without > 20, "visible alone: {without}");
+        assert!(with_solid < without, "the cube hides part of it: {with_solid} vs {without}");
+        // Off by width or colour alpha; an empty list uploads nothing.
+        let off = WireStyle { outline_px: 0.0, ..style };
+        assert_eq!(count(&r.render_view_outline(&[&solid], &[], &[&o], &off, &view, &transparent(), w, h)), 0);
+        assert!(r.upload_outline(&[]).is_none());
     }
 
     #[test]

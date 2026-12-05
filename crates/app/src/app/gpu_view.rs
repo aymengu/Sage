@@ -10,7 +10,7 @@ use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
 use sage_patch::{exact_fit, short_count, Cage, DispStore, GpuCage, TileDelta, PatchCtrl, PatchParams, PatchPick, PatchProjection, PatchRenderer};
-use forge_render::{GpuMesh, GpuWire, RenderParams, Renderer, ScreenView, WireStyle};
+use forge_render::{GpuMesh, GpuOutline, GpuWire, RenderParams, Renderer, ScreenView, WireStyle};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -80,6 +80,8 @@ pub(crate) struct GpuView {
     wire_gpu: Option<(u64, Vec<u32>, GpuWire)>,
     /// The last picture was drawn with the GPU wire, so the CPU edit edges are skipped (`draw_edit`).
     pub(crate) wire_on: bool,
+    /// The last picture was drawn with the GPU outline of the selected objects (Object Mode): the CPU draws none (`draw_cube`).
+    pub(crate) outline_on: bool,
     /// Selection key the GPU point flags and picked edges of `wire_gpu` were written for (`None` = not written yet).
     wire_marks: Option<u64>,
     /// Key (selection + geometry + dense flag) the X-ray face dots of `wire_gpu` were written for; 0 = none are there.
@@ -152,6 +154,7 @@ impl GpuView {
             cube_for: None,
             wire_gpu: None,
             wire_on: false,
+            outline_on: false,
             wire_marks: None,
             wire_dots: 0,
             others_gpu: BTreeMap::new(),
@@ -191,6 +194,7 @@ impl GpuView {
         }
         self.key.clear();
         self.wire_on = false;
+        self.outline_on = false;
     }
 
     /// Bytes of mesh vertex / index buffers held on the GPU (reported by the benchmark).
@@ -594,6 +598,51 @@ impl Blender {
         self.gv("gpu_wire", 0.0) > 0.5 && self.gpu.on && !self.wire_only() && !self.gpu.patch_on && self.editing() && self.view.overlays && self.visible(self.mesh_slot)
     }
 
+    /// Object Mode in solid / material view with GPU Edit Wire on: the selected objects' orange outline is drawn by the GPU
+    /// (thick depth-tested segments of the silhouette edges, `Renderer::upload_outline`) instead of being cut against the CPU
+    /// depth fill. Same conditions as the CPU outline in `draw_cube`.
+    pub(crate) fn gpu_outline_wanted(&self) -> bool {
+        self.gv("gpu_wire", 0.0) > 0.5
+            && self.gpu.on
+            && !self.gpu.patch_on
+            && !self.editing()
+            && self.view.overlays
+            && self.view.shading != 0
+            && !self.view.xray
+            && !self.wire_only()
+            && (!self.sculpt || self.gv("sculpt_outline", 0.0) > 0.5)
+    }
+
+    /// The last picture holds the GPU outline: the CPU draws none of it.
+    pub(crate) fn gpu_outline_drawn(&self) -> bool {
+        self.gpu.outline_on && self.gpu_outline_wanted()
+    }
+
+    /// The silhouette segments (pairs of world points) of every selected visible mesh as seen from `pr`.
+    fn outline_world_segments(&self, pr: &Proj) -> Vec<([f32; 3], [f32; 3])> {
+        let mut out = vec![];
+        let mut add = |verts: &[V3], faces: &[Vec<usize>], fk: Option<u64>| {
+            for (a, b) in super::occlude::silhouette_edge_list(pr, verts, faces, fk) {
+                if let (Some(p), Some(q)) = (verts.get(a), verts.get(b)) {
+                    out.push((*p, *q));
+                }
+            }
+        };
+        for i in self.sel_slots() {
+            if i == self.mesh_slot {
+                if self.visible(i) && !self.ed.mesh.pos.is_empty() {
+                    let verts = self.cube_world(&self.ed.mesh.pos);
+                    add(&verts, &self.ed.mesh.faces, Some(self.edit_mesh_fp().1));
+                }
+            } else if self.is_mesh(i) {
+                if let Some(wm) = self.world_mesh(i) {
+                    add(&wm.verts, &wm.faces, None);
+                }
+            }
+        }
+        out
+    }
+
     /// Where the edit object's transform sends the origin and the three unit points (an affine map is fixed by them).
     fn cube_unit_points(&self) -> [V3; 4] {
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|p| self.cube_t(p))
@@ -774,6 +823,12 @@ impl Blender {
             pr.b.u[0], pr.b.u[1], pr.b.u[2], pr.b.f[0], pr.b.f[1], pr.b.f[2],
         ] {
             k.push(f.to_bits());
+        }
+        // The GPU outline of the selected objects: on / off and which objects are selected (the view and the geometry are above).
+        let outline_wanted = self.gpu_outline_wanted() && !use_patch;
+        k.push(outline_wanted as u32);
+        if outline_wanted {
+            k.extend(self.sel_slots().iter().map(|i| *i as u32));
         }
         k.extend_from_slice(&gk);
         for (_, id, key) in &others {
@@ -1046,8 +1101,17 @@ impl Blender {
             // The CPU wire colour: 0x0a0a0a on the shaded surface.
             Some(wg) => {
                 let rgb = |c: u32| [(c >> 16) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0];
-                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), tint: { let mut t = rgb(0xffa028); t[3] = 0.28; t }, point_px: 6.5 * s, face_dot_px: 4.6 * s };
+                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), tint: { let mut t = rgb(0xffa028); t[3] = 0.28; t }, point_px: 6.5 * s, face_dot_px: 4.6 * s, ..Default::default() };
                 renderer.render_view_overlay(&meshes, &[wg], &style, &view, &params, w, h)
+            }
+            None if outline_wanted => {
+                let rgb = |c: u32| [(c >> 16) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0];
+                // The CPU outline is 2 UI units wide, orange 0xffa028.
+                let style = WireStyle { outline: rgb(0xffa028), outline_px: 2.0 * s, ..Default::default() };
+                let segs = self.outline_world_segments(&pr);
+                let outline = renderer.upload_outline(&segs);
+                let outs: Vec<&GpuOutline> = outline.iter().collect();
+                renderer.render_view_outline(&meshes, &[], &outs, &style, &view, &params, w, h)
             }
             None => renderer.render_view_uploaded(&meshes, &view, &params, w, h),
         };
@@ -1065,6 +1129,7 @@ impl Blender {
             self.gpu.retired.push(old);
         }
         self.gpu.wire_on = wire_drawn;
+        self.gpu.outline_on = outline_wanted && !wire_drawn;
         self.gpu.key = k;
     }
 }

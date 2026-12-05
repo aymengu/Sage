@@ -145,7 +145,7 @@ impl Blender {
         if v.shading != 0 && !v.xray && !self.wire_only() {
             // Like Blender, no selection outline while sculpting (it was the largest cost of a sculpt frame on a dense
             // mesh: the depth fill + silhouette search after every stamp). View setting `sculpt_outline` = 1 brings it back.
-            if sel && (!self.sculpt || self.gv("sculpt_outline", 0.0) > 0.5) {
+            if sel && (!self.sculpt || self.gv("sculpt_outline", 0.0) > 0.5) && !self.gpu_outline_drawn() {
                 let (segs, paths) = self.outline_segments(pr);
                 d.lines_cached(&segs, 2.0, c(0xffa028), &paths);
             }

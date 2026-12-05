@@ -12,7 +12,9 @@ struct Globals {
     tint: vec4<f32>,
     point: vec4<f32>,
     picked_point: vec4<f32>,
-    screen: vec4<f32>,    // viewport w, h, point size in pixels
+    screen: vec4<f32>,    // viewport w, h, point size in pixels, face dot size in pixels
+    outline: vec4<f32>,   // premultiplied outline colour
+    extra: vec4<f32>,     // x = outline width in pixels
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -122,4 +124,46 @@ fn fs_point(i: PtOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_tint() -> @location(0) vec4<f32> {
     return g.tint;
+}
+
+// Outline: one thick screen-space segment per instance (two world points), drawn as a quad of 6 vertices. Same depth rule
+// as the wire but pulled further toward the camera: a silhouette edge lies on a face seen almost edge-on.
+@vertex
+fn vs_outline(@builtin(vertex_index) vi: u32, @location(0) a: vec3<f32>, @location(1) b: vec3<f32>) -> @builtin(position) vec4<f32> {
+    var ca = g.view_proj * vec4<f32>(a, 1.0);
+    var cb = g.view_proj * vec4<f32>(b, 1.0);
+    let eps = 1e-4;
+    if (ca.w < eps && cb.w < eps) {
+        return vec4<f32>(2.0, 2.0, 2.0, 1.0);   // behind the camera
+    }
+    // Cut the part behind the eye plane.
+    if (ca.w < eps) {
+        ca = mix(ca, cb, (eps - ca.w) / (cb.w - ca.w));
+    } else if (cb.w < eps) {
+        cb = mix(cb, ca, (eps - cb.w) / (ca.w - cb.w));
+    }
+    let half_px = g.extra.x * 0.5;
+    let scr = g.screen.xy;
+    let pa = ca.xy / ca.w * scr * 0.5;
+    let pb = cb.xy / cb.w * scr * 0.5;
+    var d = pb - pa;
+    let len = length(d);
+    d = select(vec2<f32>(1.0, 0.0), d / len, len > 1e-4);
+    let n = vec2<f32>(-d.y, d.x);
+    // 0: a-, 1: a+, 2: b+, 3: a-, 4: b+, 5: b-
+    var side = array<f32, 6>(-1.0, 1.0, 1.0, -1.0, 1.0, -1.0);
+    var end = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
+    let at_b = end[vi] > 0.5;
+    var c = select(ca, cb, at_b);
+    // Extend each end by half the width so corners of a polyline close up.
+    let off = n * side[vi] * half_px + d * select(-half_px, half_px, at_b);
+    c.x = c.x + off.x * 2.0 / scr.x * c.w;
+    c.y = c.y + off.y * 2.0 / scr.y * c.w;
+    c.z = c.z - 2e-4 * c.w;
+    return c;
+}
+
+@fragment
+fn fs_outline() -> @location(0) vec4<f32> {
+    return g.outline;
 }

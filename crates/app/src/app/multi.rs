@@ -248,8 +248,11 @@ impl Blender {
         // Solid / material view: no wireframe, only the selected object's orange outline (see `draw_cube`).
         if v.shading != 0 && !v.xray && !self.wire_only() {
             if self.is_sel(i) {
-                let occ = self.occluder_scene(pr);
-                d.lines(&super::occlude::silhouette_segments(pr, &wm.verts, &wm.faces, None, occ.as_deref()), 2.0, c(0xffa028));
+                // With GPU Edit Wire the outline is in the GPU image (`gpu_outline_wanted`); only the origin mark is CPU.
+                if !self.gpu_outline_drawn() {
+                    let occ = self.occluder_scene(pr);
+                    d.lines(&super::occlude::silhouette_segments(pr, &wm.verts, &wm.faces, None, occ.as_deref()), 2.0, c(0xffa028));
+                }
                 if let Some(s) = pr.pt(self.obj_wpos(i)) {
                     d.ring(s, 5.0, 1.2, c(0xff9a8a));
                     d.circle(s, 1.5, c(0xffffff));
