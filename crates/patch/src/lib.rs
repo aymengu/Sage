@@ -17,12 +17,14 @@ pub mod cage;
 pub mod displacement;
 pub mod limit;
 pub mod multires;
+pub mod pick;
 pub mod renderer;
 pub mod shaders;
 pub mod stats;
 
 pub use cage::{Cage, CageError};
 pub use displacement::{DispStore, TileError};
+pub use pick::{pick_ray, PatchHit};
 pub use limit::{build as exact_fit, limit_positions, PatchCtrl};
 pub use stats::short_count;
 pub use renderer::{auto_subdiv_level, FrameStats, GpuCage, PatchParams, PatchProjection, PatchRenderer, PatchView, RenderError};
