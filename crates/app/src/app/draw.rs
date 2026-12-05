@@ -184,20 +184,21 @@ impl Blender {
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
         let wire_col = if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) };
         // The GPU already drew the edges into the solid image (`gpu_wire_wanted`, depth-tested there): the CPU does not
-        // cut them against its depth buffer. Picked edges, points and the tint stay on the CPU for now.
-        let gpu_wire = self.gpu.wire_on && self.gpu_wire_wanted();
+        // cut them against its depth buffer; the same goes for picked edges and vertex points. The face tint, face dots and
+        // the depth buffer used for picking stay on the CPU.
+        let gpu_wire = self.gpu_marks();
         let no_segs: std::rc::Rc<Vec<[f32; 4]>> = Default::default();
         let segs = if gpu_wire { &no_segs } else { ov.segs(self, pr) };
-        let chosen = ov.chosen(self, pr);
+        let chosen = if gpu_wire { None } else { ov.chosen(self, pr) };
         // A dense mesh has more edges and points than gpui can take as vector primitives every frame: they are drawn
         // once into one image (kept until the view, the mesh or the selection changes) and that is painted instead.
         let dense_dots = match self.ed.mode {
-            SelectMode::Vertex => ov.points(self, pr).shown,
+            SelectMode::Vertex if !gpu_wire => ov.points(self, pr).shown,
             SelectMode::Face if self.view.xray => ov.face_dots(self, pr).len(),
             _ => 0,
         };
         // With the GPU wire `segs` is empty, but the picked edges can still be many: they decide the dense image then.
-        let drawn_lines = if gpu_wire { chosen.as_ref().map_or(0, |c| c.0.len()) } else { segs.len() };
+        let drawn_lines = if gpu_wire { 0 } else { segs.len() };
         if drawn_lines > RASTER_ABOVE || dense_dots > RASTER_ABOVE {
             if self.draw_edit_image(d, &ov, pr, segs, chosen.as_ref().map(|c| &c.0), wire_col) {
                 return;
@@ -235,7 +236,7 @@ impl Blender {
                     }
                 }
             }
-            SelectMode::Vertex => {
+            SelectMode::Vertex if !self.gpu_marks() => {
                 let pts = ov.points(self, pr);
                 for (k, s) in pts.screen.iter().enumerate() {
                     if s[0].is_nan() {
