@@ -20,7 +20,7 @@ use glam::Vec3;
 use crate::cage::Cage;
 use crate::displacement::DispStore;
 use crate::limit::PatchCtrl;
-use crate::pick::{pick_ray, PatchHit};
+use crate::pick::{eval_derivs, pick_ray, PatchHit};
 
 /// uv of each quad corner, in the order the shaders and `limit` use.
 const CORNER: [[i32; 2]; 4] = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -200,6 +200,19 @@ impl PatchPick {
 
     pub fn patch_count(&self) -> usize {
         self.ctrl.len()
+    }
+
+    /// How far `patch`'s height tile moves the surface at `uv`: the height times the patch's size along the surface
+    /// normal, as the shaders draw it. Zero without a tile, for a patch that does not exist and where the patch has
+    /// no normal (degenerate).
+    pub fn offset(&self, store: &DispStore, patch: u32, uv: [f32; 2]) -> Vec3 {
+        let (Some(c), Some(&size)) = (self.ctrl.get(patch as usize), self.size.get(patch as usize)) else { return Vec3::ZERO };
+        let height = store.sample(patch, uv);
+        if height == 0.0 {
+            return Vec3::ZERO;
+        }
+        let (_, du, dv) = eval_derivs(c, uv[0] as f64, uv[1] as f64);
+        du.cross(dv).try_normalize().map_or(Vec3::ZERO, |n| n.as_vec3() * (height * size))
     }
 
     /// Where a ray meets the base surface (the patch id is the `DispStore` id).

@@ -423,7 +423,12 @@ impl Blender {
                 self.say(format!("{label}: {e}"));
                 false
             }
-            Ok((pos, faces)) => {
+            Ok((mut pos, faces)) => {
+                // Refuse rather than bake a smooth mesh and drop the sculpt.
+                if let Err(e) = self.bake_sculpt(&m, level as u32, &mut pos) {
+                    self.say(format!("{label}: {e}"));
+                    return false;
+                }
                 self.ed.checkpoint();
                 self.put_edit_mesh(EditMesh::new(pos, faces), &[], &BTreeSet::new());
                 self.commit_edit(label, None);
