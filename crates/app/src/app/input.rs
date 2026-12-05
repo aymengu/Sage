@@ -95,6 +95,7 @@ impl Blender {
             Act::ModApply(i) => self.mod_apply(i),
             Act::ModTargetAdd(i) => self.mod_target_add(i),
             Act::ModTargetDel(i, k) => self.mod_target_del(i, k),
+            Act::ModJoinMode(i, k) => self.mod_join_mode(i, k),
             Act::ModSlide(i, x, w) => {
                 self.mod_sel = i;
                 let old = self.mods.get(i).map_or(0, |m| m.slider());

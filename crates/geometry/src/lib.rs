@@ -9,6 +9,7 @@
 //! * node           -> `GeometrySet -> GeometrySet`
 
 pub mod attribute;
+pub mod boolean;
 pub mod brush_stroke;
 pub mod bench_scene;
 pub mod crease_json;
@@ -40,6 +41,7 @@ pub use curves::Curves;
 pub use detail::{CLIP_MAX, DetailCopy, ClipHistory, ClipItem, Detail, DetailInfo, DetailPreview, PreviewFace, clips_from_json, clips_to_json};
 pub use edit_ops::{EditMesh, MergeAt, SlideVert};
 pub use geometry_set::GeometrySet;
+pub use boolean::{boolean, BoolOp};
 pub use join::{join, JoinPart, Joined};
 pub use glam;
 pub use mesh::{Mesh, MeshError, POSITION};

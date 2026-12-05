@@ -7,7 +7,8 @@
 //! **Join (first small step):** the ACTIVE mesh is the base; the other meshes listed under Targets are joined into it with the
 //! seam welded within a distance (`forge_geometry::join`). The result is worked out live from where the objects are NOW (the
 //! readout changes when a target moves) and **Apply** makes it the active mesh and deletes the targets. It is not drawn in the
-//! viewport yet and has no bevel / blend (README Handoff, What next 6b).
+//! viewport yet and has no bevel / blend (README Handoff, What next 6b). Its **Union / Difference** modes cut the meshes where
+//! they cross (`forge_geometry::boolean`) instead of welding.
 
 use crate::prelude::*;
 use sage_patch::short_count;
@@ -20,13 +21,17 @@ const WELD_MAX: u8 = 40;
 const WELD_UNIT: f32 = 0.005;
 /// Join: the live readout is worked out only up to this many faces (Apply has its own limit, `BAKE_MAX_FACES`).
 const JOIN_LIVE_FACES: usize = 50_000;
+/// Union / Difference: the live readout only up to this many faces in all (the cut is much more work than the weld).
+const BOOL_LIVE_FACES: usize = 1_500;
+/// Union / Difference: most (triangles of one mesh) x (triangles of the other) the cut will take on.
+const BOOL_MAX_WORK: usize = 4_000_000;
 /// Most faces Del Lower / Apply will build on the CPU.
 const BAKE_MAX_FACES: usize = 250_000;
 /// The kinds Add Modifier offers: (default name, slider label, hint under the settings). Index = `Modifier.kind`.
 const KINDS: [(&str, &str, &str); 3] = [
     ("Multiresolution", "SDiv", "Exact surface, live. Divide adds a level; no creases."),
     ("Subdivision Surface", "Levels Viewport", "Smooth surface of the cage, live."),
-    ("Join", "Weld", "Joins the targets into the active mesh; points closer than Weld are shared."),
+    ("Join", "Weld", "Join shares seam points; Union / Difference cut the meshes where they cross."),
 ];
 
 /// One row of the modifier stack.
@@ -47,11 +52,13 @@ pub(crate) struct Modifier {
     pub(crate) targets: Vec<ObjectId>,
     /// Join only: seam weld distance in `WELD_UNIT` steps (0 = just join, no sharing of points).
     pub(crate) weld: u8,
+    /// Join only: 0 = join and weld, 1 = Union, 2 = Difference (the targets are carved out of the active mesh).
+    pub(crate) mode: u8,
 }
 
 impl Modifier {
     fn new(kind: usize, name: String) -> Self {
-        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1, targets: vec![], weld: if kind == 2 { 4 } else { 0 } }
+        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1, targets: vec![], weld: if kind == 2 { 4 } else { 0 }, mode: 0 }
     }
 
     /// The deepest level the slider of this row reaches.
@@ -238,7 +245,9 @@ impl Blender {
         self.m_ibtn(d, [x + w - 21.0, *y, 21.0, 17.0], 1, Some(show), Act::ModVis(i), "Display modifier in viewport");
         *y += 26.0;
         let max = self.mods[i].max_level();
-        if kind == 2 {
+        if kind == 2 && self.mods[i].mode != 0 {
+            // Union / Difference have no weld.
+        } else if kind == 2 {
             let shown = format!("{:.3}", slider as f32 * WELD_UNIT);
             self.m_slide(d, x, w, y, KINDS[kind].1, slider, &shown, max, i, "Points of a target closer than this to the base are shared. Drag; right-click cancels");
         } else {
@@ -452,6 +461,16 @@ impl Blender {
     /// Join settings: the target list, Add Selected, the live readout and Apply.
     fn join_settings(&mut self, d: &mut Dl, x: f32, w: f32, y: &mut f32, i: usize) {
         let targets = self.mods[i].targets.clone();
+        let mode = self.mods[i].mode;
+        let bw = (w - 8.0) / 3.0;
+        for (k, (label, tip)) in [("Join", "Join the meshes and share seam points (Weld)"), ("Union", "Cut where they cross, keep the outside of both"), ("Difference", "Carve the targets out of the active mesh")].into_iter().enumerate() {
+            let r = [x + k as f32 * (bw + 4.0), *y, bw, 18.0];
+            d.rect(r, 3.0, if mode == k as u8 { c(0x3d6fe0) } else if self.hov(r) { c(0x4a4a4a) } else { c(0x333333) });
+            d.text(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, label, 10.0, c(0xe8e8e8), 1);
+            d.hit(r, Act::ModJoinMode(i, k as u8));
+            d.tip(r, tip);
+        }
+        *y += 24.0;
         d.text(x, *y + 6.0, "Targets", 9.5, c(0xb0b0b0), 0);
         *y += 16.0;
         if targets.is_empty() {
@@ -471,11 +490,13 @@ impl Blender {
         *y += 24.0;
         if !targets.is_empty() {
             let present: usize = targets.iter().filter_map(|id| self.objs.iter().position(|o| o == id)).filter(|s| *s != self.mesh_slot && self.is_mesh(*s)).map(|s| self.world_face_count(s)).sum();
-            let line = if self.ed.mesh.faces.len() + present > JOIN_LIVE_FACES {
+            let live_max = if mode == 0 { JOIN_LIVE_FACES } else { BOOL_LIVE_FACES };
+            let line = if self.ed.mesh.faces.len() + present > live_max {
                 "Too big for the live readout (Apply still works)".to_string()
             } else {
                 match self.join_eval(i) {
-                    Ok(j) => format!("{} points, {} faces, {} welded", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64), j.welded),
+                    Ok(j) if mode == 0 => format!("{} points, {} faces, {} welded", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64), j.welded),
+                    Ok(j) => format!("{} points, {} faces", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64)),
                     Err(e) => e,
                 }
             };
@@ -498,6 +519,12 @@ impl Blender {
         let n = fresh.len();
         m.targets.extend(fresh);
         self.say(format!("Join: {n} target(s) added"));
+    }
+
+    pub(crate) fn mod_join_mode(&mut self, i: usize, k: u8) {
+        if let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 2) {
+            m.mode = k.min(2);
+        }
     }
 
     pub(crate) fn mod_target_del(&mut self, i: usize, k: usize) {
@@ -562,7 +589,16 @@ impl Blender {
         let base = &self.ed.mesh;
         let mut parts = vec![forge_geometry::JoinPart { pos: &base.pos, faces: &base.faces, creases: &base.creases, loose: &base.loose }];
         parts.extend(owned.iter().map(|o| forge_geometry::JoinPart { pos: &o.pos, faces: &o.faces, creases: &o.creases, loose: &o.loose }));
-        Ok(forge_geometry::join(&parts, weld))
+        if m.mode == 0 {
+            return Ok(forge_geometry::join(&parts, weld));
+        }
+        // Union / Difference: one target after the other, each cut against what is there so far. Creases and loose edges are not carried.
+        let op = if m.mode == 1 { forge_geometry::BoolOp::Union } else { forge_geometry::BoolOp::Difference };
+        let (mut pos, mut faces) = (base.pos.clone(), base.faces.clone());
+        for o in &owned {
+            (pos, faces) = forge_geometry::boolean(&pos, &faces, &o.pos, &o.faces, op, BOOL_MAX_WORK)?;
+        }
+        Ok(forge_geometry::Joined { pos, faces, ..Default::default() })
     }
 
     /// Apply of a Join row: the joined mesh becomes the active mesh (one undo step), the targets are deleted (one undo step
@@ -595,9 +631,14 @@ impl Blender {
             self.delete_slot(s);
         }
         self.select_slot(Some(base));
+        let mode = self.mods.get(i).map_or(0, |m| m.mode);
         self.mods.remove(i);
         self.mod_sel = self.mod_sel.min(self.mods.len().saturating_sub(1));
         self.multires_changed();
-        self.say(format!("Joined {n} object(s), {} points welded", j.welded));
+        self.say(match mode {
+            0 => format!("Joined {n} object(s), {} points welded", j.welded),
+            1 => format!("Union of {n} object(s)"),
+            _ => format!("Carved {n} object(s) out"),
+        });
     }
 }
