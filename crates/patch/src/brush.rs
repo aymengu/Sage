@@ -15,7 +15,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use glam::Vec3;
+
+use crate::cage::Cage;
 use crate::displacement::DispStore;
+use crate::limit::PatchCtrl;
+use crate::pick::{pick_ray, PatchHit};
 
 /// uv of each quad corner, in the order the shaders and `limit` use.
 const CORNER: [[i32; 2]; 4] = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -132,6 +137,13 @@ fn dist_to_square(p: [f32; 2]) -> f32 {
 /// `patch` and to every patch its disc reaches through the graph. `radius_of(p)` is the dab's radius
 /// in patch `p`'s own uv. Returns the number of samples changed over all patches.
 pub fn stamp_across(store: &mut DispStore, graph: &PatchGraph, patch: u32, centre: [f32; 2], radius_of: &dyn Fn(u32) -> f32, amount: f32) -> usize {
+    stamp_across_with(store, graph, patch, centre, radius_of, &|_| amount)
+}
+
+/// [`stamp_across`] with the height per patch too: `amount_of(p)` is the dab's height in patch `p`'s
+/// tile units (a fraction of that patch's size), so one world height can be put on patches of
+/// different sizes.
+pub fn stamp_across_with(store: &mut DispStore, graph: &PatchGraph, patch: u32, centre: [f32; 2], radius_of: &dyn Fn(u32) -> f32, amount_of: &dyn Fn(u32) -> f32) -> usize {
     if patch as usize >= graph.len() {
         return 0;
     }
@@ -140,7 +152,7 @@ pub fn stamp_across(store: &mut DispStore, graph: &PatchGraph, patch: u32, centr
     let mut changed = 0;
     while let Some((p, c, hops)) = queue.pop_front() {
         let r = radius_of(p);
-        changed += store.stamp(p, c, r, amount);
+        changed += store.stamp(p, c, r, amount_of(p));
         if hops >= MAX_HOPS {
             continue;
         }
@@ -157,6 +169,63 @@ pub fn stamp_across(store: &mut DispStore, graph: &PatchGraph, patch: u32, centr
         }
     }
     changed
+}
+
+/// The size the shaders call `patch_s`: the longest axis-aligned extent of a quad's two diagonals.
+/// Tile heights are a fraction of it, and the brush radius in uv is a world radius divided by it.
+pub fn patch_scale(pos: &[Vec3], quad: [u32; 4]) -> f32 {
+    let p = |k: usize| pos[quad[k] as usize];
+    let (d0, d1) = ((p(2) - p(0)).abs(), (p(3) - p(1)).abs());
+    d0.max_element().max(d1.max_element()) + 1e-30
+}
+
+/// What a sculpt stroke needs from a cage: the exact patches to pick on, how they touch, and how big each is.
+#[derive(Clone, Debug)]
+pub struct PatchPick {
+    ctrl: Vec<PatchCtrl>,
+    graph: PatchGraph,
+    size: Vec<f32>,
+}
+
+impl PatchPick {
+    /// For `cage` and its exact patches (`limit::build(cage)`, the ones uploaded to the GPU).
+    /// `None` when the patch count does not match the cage.
+    pub fn new(cage: &Cage, ctrl: Vec<PatchCtrl>) -> Option<Self> {
+        if ctrl.len() != cage.quads.len() {
+            return None;
+        }
+        let size = cage.quads.iter().map(|&q| patch_scale(&cage.pos, q)).collect();
+        Some(Self { ctrl, graph: PatchGraph::new(&cage.quads), size })
+    }
+
+    pub fn patch_count(&self) -> usize {
+        self.ctrl.len()
+    }
+
+    /// Where a ray meets the base surface (the patch id is the `DispStore` id).
+    pub fn pick(&self, origin: Vec3, dir: Vec3) -> Option<PatchHit> {
+        pick_ray(&self.ctrl, origin, dir)
+    }
+
+    /// One brush dab along the ray: a round dab of world radius `radius` and world height `height` (negative
+    /// digs, along the surface normal) at the first surface point the ray meets, carried into the patches around
+    /// it. Returns the hit, or `None` (and changes nothing) when the ray misses or the radius or height is useless.
+    pub fn dab(&self, store: &mut DispStore, origin: Vec3, dir: Vec3, radius: f32, height: f32) -> Option<PatchHit> {
+        self.dab_with(store, origin, dir, |_| (radius, height))
+    }
+
+    /// [`dab`](Self::dab) where the world `(radius, height)` is worked out from the hit (a brush whose size is
+    /// given in screen pixels needs the hit's distance first).
+    pub fn dab_with(&self, store: &mut DispStore, origin: Vec3, dir: Vec3, size_at: impl FnOnce(&PatchHit) -> (f32, f32)) -> Option<PatchHit> {
+        let hit = self.pick(origin, dir)?;
+        let (radius, height) = size_at(&hit);
+        if !(radius > 0.0) || !radius.is_finite() || height == 0.0 || !height.is_finite() {
+            return None;
+        }
+        let size = &self.size;
+        stamp_across_with(store, &self.graph, hit.patch, hit.uv, &|p| radius / size[p as usize], &|p| height / size[p as usize]);
+        Some(hit)
+    }
 }
 
 #[cfg(test)]
@@ -331,5 +400,102 @@ mod tests {
         let mut s = DispStore::new();
         stamp_across(&mut s, &g, 0, [0.5, 0.5], &|_| 2.5, 0.001);
         assert!(s.len() > 4 && s.len() <= 96);
+    }
+
+    #[test]
+    fn patch_scale_matches_the_shader_definition() {
+        let pos = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 3.0, 0.5), Vec3::new(0.0, 3.0, 0.5)];
+        // d0 = |p2 - p0| = (2, 3, 0.5), d1 = |p3 - p1| = (2, 3, 0.5): the longest component is 3.
+        assert!((patch_scale(&pos, [0, 1, 2, 3]) - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_ray_dab_puts_the_world_height_on_the_hit_and_the_neighbours() {
+        let (cage, patches) = sphere();
+        let pick = PatchPick::new(&cage, patches).unwrap();
+        assert_eq!(pick.patch_count(), 96);
+        let mut store = DispStore::new();
+        // From +x at the sphere's middle: a dab of world radius 0.3 and height 0.02.
+        let hit = pick.dab(&mut store, Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X, 0.3, 0.02).expect("hits");
+        let size = patch_scale(&cage.pos, cage.quads[hit.patch as usize]);
+        let at_hit = store.sample(hit.patch, hit.uv);
+        assert!((at_hit - 0.02 / size).abs() < 0.03 * 0.02 / size, "{at_hit} vs {}", 0.02 / size);
+        assert!(store.len() >= 2, "a radius of 0.3 on patches about 0.5 wide reaches the neighbours");
+        // In world units the height is the same everywhere the dab is at full strength: every
+        // patch's tile max times that patch's size is at most the world height.
+        for (p, t) in store.uploads() {
+            let top = t.iter().fold(0.0f32, |m, h| m.max(*h));
+            assert!(top * patch_scale(&cage.pos, cage.quads[p as usize]) <= 0.02 * 1.0001, "patch {p}");
+        }
+        // Digging subtracts it again.
+        pick.dab(&mut store, Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X, 0.3, -0.02).unwrap();
+        assert!(store.uploads().iter().all(|(_, t)| t.iter().all(|h| h.abs() < 1e-6)));
+    }
+
+    #[test]
+    fn a_ray_dab_that_misses_or_is_useless_changes_nothing() {
+        let (cage, patches) = sphere();
+        let pick = PatchPick::new(&cage, patches.clone()).unwrap();
+        let mut store = DispStore::new();
+        assert!(pick.dab(&mut store, Vec3::new(5.0, 3.0, 0.0), Vec3::NEG_X, 0.3, 0.02).is_none());
+        for (r, h) in [(0.0, 0.02), (-1.0, 0.02), (f32::NAN, 0.02), (0.3, 0.0), (0.3, f32::INFINITY)] {
+            assert!(pick.dab(&mut store, Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X, r, h).is_none(), "{r} {h}");
+        }
+        assert!(store.is_empty());
+        // Patches that do not belong to the cage are refused.
+        assert!(PatchPick::new(&cage, patches[..10].to_vec()).is_none());
+    }
+
+    /// Silhouette pixels of the left and right half of a render from +y (so +x is one side of the picture).
+    fn halves(r: &mut crate::PatchRenderer, gc: &crate::GpuCage, view: &crate::PatchView) -> (i64, i64) {
+        let params = crate::PatchParams { occlusion: false, ..Default::default() };
+        let f = r.render(gc, view, &params, 160, 160);
+        let (mut l, mut rt) = (0i64, 0i64);
+        for y in 0..f.height as usize {
+            for x in 0..f.width as usize {
+                let i = y * f.width as usize + x;
+                if (0..3).any(|k| (f.rgba[i * 4 + k] as f32 - params.background[k] * 255.0).abs() > 2.0) {
+                    if x < f.width as usize / 2 { l += 1 } else { rt += 1 }
+                }
+            }
+        }
+        (l, rt)
+    }
+
+    #[test]
+    fn a_stroke_from_ray_to_gpu_swells_the_surface_where_it_was_aimed() {
+        use crate::{PatchRenderer, PatchView};
+        let Ok(mut r) = PatchRenderer::new() else {
+            eprintln!("skipping GPU test: no adapter");
+            return;
+        };
+        // The app's default object, refined the way the app's cage is, and fitted once like `multires_stroke` needs.
+        let m = forge_geometry::quad_sphere(1.0, 2).to_mesh(None).unwrap();
+        let cage = Cage::from_mesh(&m).unwrap().refine_to(100).unwrap();
+        let ctrl = limit::build(&cage).unwrap();
+        let pick = PatchPick::new(&cage, ctrl.clone()).unwrap();
+        let mut gc = r.upload_exact(&cage, Some(ctrl)).unwrap();
+        let view = PatchView::looking_at(Vec3::new(0.0, 6.0, 1.0), Vec3::ZERO);
+        let (l0, r0) = halves(&mut r, &gc, &view);
+        assert!(l0 > 500 && r0 > 500, "baseline {l0}/{r0}");
+
+        // Aim a few dabs at the +x side (a ray along -x at height 0, a little above and below).
+        let mut store = DispStore::new();
+        for z in [-0.1f32, 0.0, 0.1] {
+            assert!(pick.dab(&mut store, Vec3::new(6.0, 0.0, z), Vec3::NEG_X, 0.35, 0.25).is_some());
+        }
+        r.set_displacement(&mut gc, &store.uploads()).unwrap();
+        let (l1, r1) = halves(&mut r, &gc, &view);
+        let (grown, other) = if r1 - r0 > l1 - l0 { (r1 - r0, l1 - l0) } else { (l1 - l0, r1 - r0) };
+        assert!(grown > 40, "the dabbed side must swell: {l0}/{r0} -> {l1}/{r1}");
+        assert!(other.abs() * 10 <= grown, "the other side must stay put: {l0}/{r0} -> {l1}/{r1}");
+
+        // Digging the same amount back flattens it to the start again (within a pixel or two).
+        for z in [-0.1f32, 0.0, 0.1] {
+            pick.dab(&mut store, Vec3::new(6.0, 0.0, z), Vec3::NEG_X, 0.35, -0.25).unwrap();
+        }
+        r.set_displacement(&mut gc, &store.uploads()).unwrap();
+        let (l2, r2) = halves(&mut r, &gc, &view);
+        assert!((l2 - l0).abs() <= 3 && (r2 - r0).abs() <= 3, "{l0}/{r0} -> {l2}/{r2}");
     }
 }

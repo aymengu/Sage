@@ -25,7 +25,7 @@ pub mod renderer;
 pub mod shaders;
 pub mod stats;
 
-pub use brush::{stamp_across, Link, PatchGraph};
+pub use brush::{patch_scale, stamp_across, stamp_across_with, Link, PatchGraph, PatchPick};
 pub use cage::{Cage, CageError};
 pub use displacement::{DispStore, TileError};
 pub use pick::{pick_ray, PatchHit};
