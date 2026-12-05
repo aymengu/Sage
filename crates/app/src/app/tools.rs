@@ -716,11 +716,33 @@ impl Blender {
         let rad = self.gv("brush_size", 100.0).max(4.0);
         let k = (self.gv("brush_str", 0.5) * 4.0 * 0.03).min(0.4);
         let sg = if self.gv("dir", 0.0) > 0.5 { -1.0_f32 } else { 1.0 };
-        let mut cen = [0.0_f32; 3];
-        for v in &self.ed.mesh.pos {
-            cen = add(cen, *v);
-        }
-        cen = mul(cen, 1.0 / self.ed.mesh.pos.len().max(1) as f32);
+        // The centre of the points, summed in f64 over chunks on several threads when there are many.
+        let threads = |n: usize| if n < 50_000 { 1 } else { std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(8) };
+        let sum_of = |c: &[[f32; 3]]| -> [f64; 3] {
+            let mut a = [0.0_f64; 3];
+            for v in c {
+                a[0] += f64::from(v[0]);
+                a[1] += f64::from(v[1]);
+                a[2] += f64::from(v[2]);
+            }
+            a
+        };
+        let npts = self.ed.mesh.pos.len();
+        let sums: Vec<[f64; 3]> = {
+            let pts = &self.ed.mesh.pos;
+            let t = threads(npts);
+            if t == 1 {
+                vec![sum_of(pts)]
+            } else {
+                let per = npts.div_ceil(t);
+                std::thread::scope(|sc| {
+                    let hs: Vec<_> = pts.chunks(per).map(|c| sc.spawn(move || sum_of(c))).collect();
+                    hs.into_iter().map(|h| h.join().expect("centre thread")).collect()
+                })
+            }
+        };
+        let inv = 1.0 / npts.max(1) as f64;
+        let cen: [f32; 3] = [0, 1, 2].map(|k| (sums.iter().map(|a| a[k]).sum::<f64>() * inv) as f32);
         // Everything that does not change per point is worked out once: the object's pose (it used to be looked up
         // in the document for EVERY point), the grab brushes' rotation and scale. Points are edited in place:
         // each new position depends only on that point's own old one and `cen`.
@@ -729,7 +751,10 @@ impl Blender {
         let grab = matches!(self.brush, 2 | 6);
         let brush = self.brush;
         let mut pos = std::mem::take(&mut self.ed.mesh.pos);
-        for p in pos.iter_mut() {
+        // Each point's new position depends only on its own old one and `cen`, so chunks of the list are edited on
+        // several threads (the loop over every point was the bulk of a stroke on a big mesh).
+        let edit = |chunk: &mut [[f32; 3]]| {
+        for p in chunk.iter_mut() {
             let old = *p;
             let q = pr.q(xf.apply(old));
             if !pr.ok(q) {
@@ -764,6 +789,19 @@ impl Blender {
                 _ => {}
             }
             *p = new.map(|x| x.clamp(-4.0, 4.0));
+        }
+        };
+        let t = threads(pos.len());
+        if t == 1 {
+            edit(&mut pos);
+        } else {
+            let per = pos.len().div_ceil(t);
+            std::thread::scope(|sc| {
+                for c in pos.chunks_mut(per) {
+                    let edit = &edit;
+                    sc.spawn(move || edit(c));
+                }
+            });
         }
         self.ed.mesh.pos = pos;
     }

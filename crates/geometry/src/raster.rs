@@ -180,6 +180,36 @@ impl DepthBuffer {
         }
     }
 
+    /// [`DepthBuffer::merge`] of every buffer in `others`, in order, with the cells split into bands over threads (the
+    /// result is the same: each cell is merged from the buffers in the same order).
+    pub fn merge_all(&mut self, others: &[DepthBuffer]) {
+        let n = self.d.len();
+        debug_assert!(others.iter().all(|o| o.d.len() == n));
+        let band_of = |d: &mut [f32], sl: &mut [f32], start: usize| {
+            for o in others {
+                let (od, os) = (&o.d[start..start + d.len()], &o.slope[start..start + d.len()]);
+                for k in 0..d.len() {
+                    if od[k] > d[k] {
+                        d[k] = od[k];
+                        sl[k] = os[k];
+                    }
+                }
+            }
+        };
+        let threads = if n < 200_000 || others.len() < 2 { 1 } else { std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(8) };
+        if threads == 1 {
+            band_of(&mut self.d, &mut self.slope, 0);
+            return;
+        }
+        let band = n.div_ceil(threads);
+        std::thread::scope(|sc| {
+            for (i, (d, sl)) in self.d.chunks_mut(band).zip(self.slope.chunks_mut(band)).enumerate() {
+                let band_of = &band_of;
+                sc.spawn(move || band_of(d, sl, i * band));
+            }
+        });
+    }
+
     /// The nearest nearness drawn at the screen point (`NEG_INFINITY` when nothing is, or outside).
     pub fn nearness_at(&self, x: f32, y: f32) -> f32 {
         let (cx, cy) = (((x - self.x0) / self.cell).floor(), ((y - self.y0) / self.cell).floor());
@@ -220,13 +250,16 @@ pub fn fill_projected(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize
         return fill_range(buf, sv, faces, 0);
     }
     let per = faces.len().div_ceil(threads);
-    let mut parts: Vec<(DepthBuffer, Vec<usize>)> = std::thread::scope(|sc| {
+    // Each thread makes its own buffer (the allocation and fill are not done one after another on this thread), and
+    // the buffers are merged band by band on several threads.
+    let template: &DepthBuffer = &*buf;
+    let parts: Vec<(DepthBuffer, Vec<usize>)> = std::thread::scope(|sc| {
         let hs: Vec<_> = faces
             .chunks(per)
             .enumerate()
             .map(|(i, chunk)| {
-                let mut b = buf.like();
                 sc.spawn(move || {
+                    let mut b = template.like();
                     let skipped = fill_range(&mut b, sv, chunk, i * per);
                     (b, skipped)
                 })
@@ -235,10 +268,12 @@ pub fn fill_projected(buf: &mut DepthBuffer, sv: &[[f32; 3]], faces: &[Vec<usize
         hs.into_iter().map(|h| h.join().expect("fill thread")).collect()
     });
     let mut skipped = vec![];
-    for (b, s) in parts.drain(..) {
-        buf.merge(&b);
+    let mut bufs = Vec::with_capacity(parts.len());
+    for (b, s) in parts {
+        bufs.push(b);
         skipped.extend(s);
     }
+    buf.merge_all(&bufs);
     skipped
 }
 

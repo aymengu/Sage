@@ -68,6 +68,23 @@ impl Fp {
     /// Every point of a slice. Four independent hash chains run side by side, so the processor is not stuck waiting
     /// on one multiply after another (several times faster than `v3` in a loop on a big mesh).
     pub fn points(&mut self, ps: &[[f32; 3]]) -> &mut Self {
+        // Big lists: fixed-size chunks are hashed on several threads and folded in order, so the value does not
+        // depend on how many threads ran. (A different value from the one-pass hash; keys are only ever compared
+        // with keys made the same way.)
+        const BIG: usize = 262_144;
+        const CH: usize = 65_536;
+        if ps.len() >= BIG {
+            let hs = chunk_hashes(ps, CH, |c| Fp::new().points_serial(c).finish());
+            self.usize(ps.len());
+            for h in hs {
+                self.u64(h);
+            }
+            return self;
+        }
+        self.points_serial(ps)
+    }
+
+    fn points_serial(&mut self, ps: &[[f32; 3]]) -> &mut Self {
         let mut l = [self.0, self.0 ^ 0x9e37_79b9_7f4a_7c15, self.0.rotate_left(17), self.0.rotate_left(41)];
         let mut chunks = ps.chunks_exact(4);
         for c in &mut chunks {
@@ -93,6 +110,22 @@ impl Fp {
     /// Every face (its length and corner indices). Each face is hashed on its own and then folded in, so the
     /// processor can work on neighbouring faces at the same time.
     pub fn faces(&mut self, faces: &[Vec<usize>]) -> &mut Self {
+        // Big lists: see `points`.
+        const BIG: usize = 200_000;
+        const CH: usize = 32_768;
+        if faces.len() >= BIG {
+            let hs = chunk_hashes(faces, CH, |c| Fp::new().faces_serial(c).finish());
+            let mut acc = self.0 ^ faces.len() as u64;
+            for h in hs {
+                acc = (acc.rotate_left(5) ^ h).wrapping_mul(K);
+            }
+            self.0 = acc;
+            return self;
+        }
+        self.faces_serial(faces)
+    }
+
+    fn faces_serial(&mut self, faces: &[Vec<usize>]) -> &mut Self {
         let mut acc = self.0 ^ faces.len() as u64;
         for f in faces {
             let mut h = f.len() as u64;
@@ -108,6 +141,26 @@ impl Fp {
     pub fn finish(&self) -> u64 {
         self.0
     }
+
+}
+
+/// `f` of every `ch`-sized chunk of `items`, in order, with the chunks shared out over threads.
+fn chunk_hashes<T: Sync>(items: &[T], ch: usize, f: impl Fn(&[T]) -> u64 + Sync) -> Vec<u64> {
+    let chunks: Vec<&[T]> = items.chunks(ch).collect();
+    let mut out = vec![0u64; chunks.len()];
+    let threads = std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(8).min(chunks.len()).max(1);
+    let per = chunks.len().div_ceil(threads).max(1);
+    std::thread::scope(|sc| {
+        for (o, c) in out.chunks_mut(per).zip(chunks.chunks(per)) {
+            let f = &f;
+            sc.spawn(move || {
+                for (o, c) in o.iter_mut().zip(c) {
+                    *o = f(c);
+                }
+            });
+        }
+    });
+    out
 }
 
 /// The edges of a mesh that make up its outline from the camera: an edge between a front-facing and a

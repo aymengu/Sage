@@ -131,18 +131,34 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
     // Every vertex is projected ONCE (a face corner used to be projected once per face that shares it) and the
     // faces are filled on several threads (`raster::fill_projected`). Faces with a corner behind the near plane
     // come back and are cut here.
-    let sv: Vec<[f32; 3]> = verts
-        .iter()
-        .map(|p| {
-            let q = pr.q(*p);
-            if pr.ok(q) {
-                let s = pr.s(q);
-                [s[0], s[1], nearness(pr, q[2])]
-            } else {
-                [f32::NAN, 0.0, 0.0]
+    let one = |p: &V3| -> [f32; 3] {
+        let q = pr.q(*p);
+        if pr.ok(q) {
+            let s = pr.s(q);
+            [s[0], s[1], nearness(pr, q[2])]
+        } else {
+            [f32::NAN, 0.0, 0.0]
+        }
+    };
+    // A million points projected one after another was the longest single-threaded stretch of the frame.
+    let sv: Vec<[f32; 3]> = if verts.len() < 100_000 {
+        verts.iter().map(one).collect()
+    } else {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+        let per = verts.len().div_ceil(threads);
+        let mut out = vec![[0.0f32; 3]; verts.len()];
+        std::thread::scope(|sc| {
+            for (o, v) in out.chunks_mut(per).zip(verts.chunks(per)) {
+                let one = &one;
+                sc.spawn(move || {
+                    for (o, p) in o.iter_mut().zip(v) {
+                        *o = one(p);
+                    }
+                });
             }
-        })
-        .collect();
+        });
+        out
+    };
     let skipped = forge_geometry::raster::fill_projected(buf, &sv, faces);
     if skipped.is_empty() {
         return;
