@@ -7,7 +7,9 @@
 use std::rc::Rc;
 use crate::prelude::*;
 use forge_geometry::raster::{for_visible_runs, DepthBuffer};
+use forge_geometry::glam::Vec3;
 use forge_geometry::{polygon2d, EditMesh};
+use forge_render::ScreenView;
 
 /// How far in front of / behind the stored depth still counts as "on the face" (relative to the depth).
 const BIAS: f32 = 0.004;
@@ -322,6 +324,42 @@ impl Blender {
             return None;
         }
         self.occluder_from(pr, &self.cube_world(&mesh.pos), &mesh.faces)
+    }
+
+    /// The same depth buffer as `occluder_from`, but rasterised by the GPU (`Renderer::render_depth` of the edit mesh
+    /// already uploaded for the solid) and read back, so a mesh of millions of faces costs a draw call instead of the
+    /// CPU fill. Only with GPU Edit Wire on. `None` = use the CPU fill (X-ray, GPU or its copy of the mesh missing or
+    /// out of date, or a viewport too large for one buffer).
+    pub(crate) fn occluder_gpu(&self, pr: &Proj) -> Option<Occluder> {
+        if self.view.xray || !self.gpu_wire_wanted() {
+            return None;
+        }
+        let r = self.vp?;
+        let renderer = self.gpu.renderer.as_ref()?;
+        let mesh = self.gpu_edit_mesh()?;
+        let _s = super::bench::span("occluder_edit_gpu");
+        let cell = (r[2].max(r[3]) / 900.0).max(1.0);
+        let (cw, ch) = (((r[2] / cell).ceil().max(1.0)) as usize, ((r[3] / cell).ceil().max(1.0)) as usize);
+        if cw > 4096 || ch > 4096 {
+            return None;
+        }
+        // One pixel per buffer cell, so cell (i, j) is the same square of the screen as on the CPU.
+        let v3 = |a: V3| Vec3::new(a[0], a[1], a[2]);
+        let view = ScreenView {
+            eye: v3(pr.e),
+            right: v3(pr.b.r),
+            up: v3(pr.b.u),
+            forward: v3(pr.b.f),
+            focal_px: pr.fp / cell,
+            center_px: [(pr.cx - r[0]) / cell, (pr.cy - r[1]) / cell],
+            ortho: pr.ortho,
+            dist: pr.dist,
+            near: NR,
+            far: 1000.0,
+        };
+        let depth = renderer.render_depth(&[mesh], &view, cw as u32, ch as u32);
+        let near: Vec<f32> = depth.iter().map(|&d| view.nearness_from_depth(d)).collect();
+        Some(Occluder { buf: DepthBuffer::from_nearness(r[0], r[1], cell, cw, ch, near)? })
     }
 
     /// `occluder_of` with the mesh's world points already worked out by the caller.

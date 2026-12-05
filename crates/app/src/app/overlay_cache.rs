@@ -34,7 +34,8 @@ pub(crate) struct Points {
 pub(crate) struct EditOverlay {
     pub(crate) key: u64,
     /// The depth buffer of the edit mesh (`None` in X-ray, or before the viewport is known). Built on first use
-    /// (`occ`): with GPU Edit Wire the frame itself never needs it, only picking and the CPU overlay do.
+    /// (`occ`): with GPU Edit Wire the frame itself never needs it, only picking and the CPU overlay do, and then the
+    /// GPU rasterises it (`occluder_gpu`).
     occ: OnceCell<Option<Occluder>>,
     verts: OnceCell<Vec<V3>>,
     topo: OnceCell<Topo>,
@@ -154,7 +155,7 @@ impl EditOverlay {
         self.occ
             .get_or_init(|| {
                 let t = Instant::now();
-                let occ = b.occluder_from(pr, self.verts(b), &b.ed.mesh.faces);
+                let occ = b.occluder_gpu(pr).or_else(|| b.occluder_from(pr, self.verts(b), &b.ed.mesh.faces));
                 b.ovc.prof.occluder_ms.set(t.elapsed().as_secs_f32() * 1e3);
                 occ
             })
