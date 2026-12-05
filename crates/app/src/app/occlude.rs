@@ -131,18 +131,37 @@ fn fill_faces(buf: &mut DepthBuffer, pr: &Proj, verts: &[V3], faces: &[Vec<usize
     // Every vertex is projected ONCE (a face corner used to be projected once per face that shares it) and the
     // faces are filled on several threads (`raster::fill_projected`). Faces with a corner behind the near plane
     // come back and are cut here.
-    let sv: Vec<[f32; 3]> = verts
-        .iter()
-        .map(|p| {
-            let q = pr.q(*p);
-            if pr.ok(q) {
-                let s = pr.s(q);
-                [s[0], s[1], nearness(pr, q[2])]
-            } else {
-                [f32::NAN, 0.0, 0.0]
+    let project = |p: &V3| -> [f32; 3] {
+        let q = pr.q(*p);
+        if pr.ok(q) {
+            let s = pr.s(q);
+            [s[0], s[1], nearness(pr, q[2])]
+        } else {
+            [f32::NAN, 0.0, 0.0]
+        }
+    };
+    // The projection is independent per vertex, so on a dense mesh it is split over threads too (it was a serial
+    // pass of one to two million vertices in front of the threaded fill). Same values, same order.
+    const PAR_MIN: usize = 50_000;
+    let mut sv: Vec<[f32; 3]> = vec![[0.0; 3]; verts.len()];
+    let threads = if verts.len() < PAR_MIN { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8) };
+    if threads <= 1 {
+        for (o, p) in sv.iter_mut().zip(verts) {
+            *o = project(p);
+        }
+    } else {
+        let per = verts.len().div_ceil(threads);
+        let project = &project;
+        std::thread::scope(|sc| {
+            for (out, inp) in sv.chunks_mut(per).zip(verts.chunks(per)) {
+                sc.spawn(move || {
+                    for (o, p) in out.iter_mut().zip(inp) {
+                        *o = project(p);
+                    }
+                });
             }
-        })
-        .collect();
+        });
+    }
     let skipped = forge_geometry::raster::fill_projected(buf, &sv, faces);
     if skipped.is_empty() {
         return;
