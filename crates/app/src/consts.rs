@@ -56,7 +56,7 @@ pub(crate) const DENSE_EDGES: usize = 40_000;
 pub(crate) const DENSE_MIN_EDGE_PX: f32 = 2.5;
 /// Most edges the edit wire draws at once. Above `DENSE_EDGES` the longest ones on screen are kept (a stroked
 /// path of more than this costs more per frame than the picture gains).
-pub(crate) const MAX_DRAWN_EDGES: usize = 60_000;
+pub(crate) const MAX_DRAWN_EDGES: usize = 40_000;
 /// More visible points than this in vertex mode: only picked points get a dot.
 pub(crate) const DENSE_POINTS: usize = 30_000;
 /// More drawn edges, or more points / face dots, than this: the edit wire and points are drawn into ONE cached image
