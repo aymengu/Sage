@@ -363,47 +363,148 @@ fn refresh_vertices_into<P: Point, I: Index>(out: &mut [Vertex], pos: &[P], face
     });
 }
 
-/// Vertices per block when looking for what changed.
-const DIRTY_BLOCK: usize = 2048;
+/// Vertices per block when looking for what changed, and the gap (in vertices) below which two dirty blocks are
+/// written as one range.
+const DIRTY_BLOCK: usize = 256;
+const DIRTY_GAP: usize = 1024;
+/// Points per chunk of the moved-point summary.
+const CHUNK: usize = 64;
 
-/// Per point: did it move since `last`? And how many did.
-fn moved_points<P: Point>(pos: &[P], last: &[[f32; 3]]) -> (Vec<bool>, usize) {
-    let moved: Vec<bool> = pos.iter().zip(last).map(|(p, l)| p.xyz() != *l).collect();
-    let n = moved.iter().filter(|&&m| m).count();
-    (moved, n)
+/// Which points moved since the last upload, with a per-chunk running count to ask "did anything in this index
+/// range move?" in constant time.
+struct Moved {
+    flags: Vec<bool>,
+    count: usize,
+    /// `prefix[c]` = moved points in chunks before `c`.
+    prefix: Vec<u32>,
+}
+
+impl Moved {
+    fn any_in(&self, lo: u32, hi: u32) -> bool {
+        let (a, b) = (lo as usize / CHUNK, (hi as usize / CHUNK).min(self.prefix.len() - 2));
+        self.prefix[b + 1] > self.prefix[a]
+    }
+}
+
+/// Per point: did it move since `last`? Split over threads when there are many.
+fn moved_points<P: Point>(pos: &[P], last: &[[f32; 3]]) -> Moved {
+    let n = pos.len();
+    let nch = n.div_ceil(CHUNK);
+    let mut flags = vec![false; n];
+    let mut counts = vec![0u32; nch];
+    let fill = |fl: &mut [bool], ct: &mut [u32], pp: &[P], ll: &[[f32; 3]]| {
+        for (((f, c), p), l) in fl.chunks_mut(CHUNK).zip(ct.iter_mut()).zip(pp.chunks(CHUNK)).zip(ll.chunks(CHUNK)) {
+            let mut k = 0;
+            for ((fi, pi), li) in f.iter_mut().zip(p).zip(l) {
+                let m = pi.xyz() != *li;
+                *fi = m;
+                k += m as u32;
+            }
+            *c = k;
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(8).min(n / 200_000).max(1);
+    if threads == 1 {
+        fill(&mut flags, &mut counts, pos, last);
+    } else {
+        let per = nch.div_ceil(threads); // chunks per thread
+        std::thread::scope(|scope| {
+            let parts = flags.chunks_mut(per * CHUNK).zip(counts.chunks_mut(per)).zip(pos.chunks(per * CHUNK).zip(last.chunks(per * CHUNK)));
+            for ((fl, ct), (pp, ll)) in parts {
+                let fill = &fill;
+                scope.spawn(move || fill(fl, ct, pp, ll));
+            }
+        });
+    }
+    let mut prefix = Vec::with_capacity(nch + 1);
+    let mut acc = 0u32;
+    prefix.push(0);
+    for c in counts {
+        acc += c;
+        prefix.push(acc);
+    }
+    Moved { flags, count: acc as usize, prefix }
+}
+
+/// For each block of vertices, the lowest and highest point index it reads (its own points and the points of the
+/// faces whose normals it carries), so a block whose index range holds no moved point is skipped without looking at
+/// a single face.
+fn block_spans<I: Index>(faces: &[Vec<I>], sources: &[Source]) -> Vec<(u32, u32)> {
+    let span = |b: &[Source]| {
+        let (mut lo, mut hi) = (u32::MAX, 0u32);
+        for &(p, f) in b {
+            lo = lo.min(p);
+            hi = hi.max(p);
+            if f != NONE {
+                for i in &faces[f as usize] {
+                    let i = i.ix() as u32;
+                    lo = lo.min(i);
+                    hi = hi.max(i);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    let blocks = sources.len().div_ceil(DIRTY_BLOCK);
+    let mut out = vec![(0u32, 0u32); blocks];
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(8).min(blocks / 512).max(1);
+    if threads == 1 {
+        for (o, b) in out.iter_mut().zip(sources.chunks(DIRTY_BLOCK)) {
+            *o = span(b);
+        }
+    } else {
+        let per = blocks.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (o, src) in out.chunks_mut(per).zip(sources.chunks(per * DIRTY_BLOCK)) {
+                let span = &span;
+                scope.spawn(move || {
+                    for (o, b) in o.iter_mut().zip(src.chunks(DIRTY_BLOCK)) {
+                        *o = span(b);
+                    }
+                });
+            }
+        });
+    }
+    out
 }
 
 /// Ranges of vertices (whole blocks) whose data is out of date: the vertex's point moved, or the face whose normal it
-/// carries has a moved point. Neighbouring blocks are joined.
-fn dirty_ranges<I: Index>(faces: &[Vec<I>], sources: &[Source], moved: &[bool]) -> Vec<std::ops::Range<usize>> {
-    let dirty_block = |b: &[Source]| {
-        b.iter().any(|&(p, f)| moved[p as usize] || (f != NONE && faces[f as usize].iter().any(|i| moved[i.ix()])))
+/// carries has a moved point. Blocks close together are joined.
+fn dirty_ranges<I: Index>(faces: &[Vec<I>], sources: &[Source], spans: &[(u32, u32)], moved: &Moved) -> Vec<std::ops::Range<usize>> {
+    let flags = &moved.flags;
+    let dirty_block = |bi: usize, b: &[Source]| {
+        if let Some(&(lo, hi)) = spans.get(bi) {
+            if lo <= hi && !moved.any_in(lo, hi) {
+                return false;
+            }
+        }
+        b.iter().any(|&(p, f)| flags[p as usize] || (f != NONE && faces[f as usize].iter().any(|i| flags[i.ix()])))
     };
     let blocks = sources.len().div_ceil(DIRTY_BLOCK);
-    let mut flags = vec![false; blocks];
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(blocks / 16).max(1);
+    let mut dirty = vec![false; blocks];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(blocks / 512).max(1);
     if threads == 1 {
-        for (fl, b) in flags.iter_mut().zip(sources.chunks(DIRTY_BLOCK)) {
-            *fl = dirty_block(b);
+        for (bi, (d, b)) in dirty.iter_mut().zip(sources.chunks(DIRTY_BLOCK)).enumerate() {
+            *d = dirty_block(bi, b);
         }
     } else {
         let per = blocks.div_ceil(threads); // blocks per thread
         std::thread::scope(|scope| {
-            for (fl, src) in flags.chunks_mut(per).zip(sources.chunks(per * DIRTY_BLOCK)) {
+            for (t, (d, src)) in dirty.chunks_mut(per).zip(sources.chunks(per * DIRTY_BLOCK)).enumerate() {
                 let dirty_block = &dirty_block;
                 scope.spawn(move || {
-                    for (f, b) in fl.iter_mut().zip(src.chunks(DIRTY_BLOCK)) {
-                        *f = dirty_block(b);
+                    for (k, (d, b)) in d.iter_mut().zip(src.chunks(DIRTY_BLOCK)).enumerate() {
+                        *d = dirty_block(t * per + k, b);
                     }
                 });
             }
         });
     }
     let mut out: Vec<std::ops::Range<usize>> = vec![];
-    for i in (0..flags.len()).filter(|&i| flags[i]) {
+    for i in (0..blocks).filter(|&i| dirty[i]) {
         let (a, b) = (i * DIRTY_BLOCK, ((i + 1) * DIRTY_BLOCK).min(sources.len()));
         match out.last_mut() {
-            Some(r) if r.end == a => r.end = b,
+            Some(r) if a <= r.end + DIRTY_GAP => r.end = b,
             _ => out.push(a..b),
         }
     }
@@ -416,6 +517,8 @@ struct Part {
     count: u32,
     /// Kept only for meshes made by `upload_faces` (see `update_points`).
     sources: Vec<Source>,
+    /// Per block of `DIRTY_BLOCK` vertices, the range of point indices it reads (see `block_spans`).
+    spans: Vec<(u32, u32)>,
 }
 
 /// A mesh already uploaded to the GPU. Re-use it across frames so orbiting a large model
@@ -597,6 +700,9 @@ impl Renderer {
         let (mv, mi) = self.part_limits();
         let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: faces.len(), last: pos.iter().map(|p| p.xyz()).collect() };
         build_parts(pos, faces.iter().map(|f| f.as_slice()), mv, mi, |v, i, s| self.push_part(&mut out, v, i, s.to_vec()));
+        for part in &mut out.parts {
+            part.spans = block_spans(faces, &part.sources);
+        }
         out
     }
 
@@ -610,7 +716,8 @@ impl Renderer {
         let last = std::mem::take(&mut mesh.last);
         // Which points moved? A stroke touches a small part of a big mesh: then only the vertices that depend on
         // them are rebuilt and written. Many moved points (or no record of the last ones) rewrite everything.
-        let (moved, count) = if last.len() == pos.len() { moved_points(pos, &last) } else { (vec![], usize::MAX) };
+        let moved = if last.len() == pos.len() { Some(moved_points(pos, &last)) } else { None };
+        let count = moved.as_ref().map_or(usize::MAX, |m| m.count);
         let size = std::mem::size_of::<Vertex>();
         let partial = count != usize::MAX && count * 4 <= pos.len();
         if partial && count == 0 {
@@ -620,7 +727,7 @@ impl Renderer {
         for part in &mesh.parts {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
             if partial {
-                for r in dirty_ranges(faces, &part.sources, &moved) {
+                for r in dirty_ranges(faces, &part.sources, &part.spans, moved.as_ref().expect("partial update has moved points")) {
                     scratch.resize(r.len(), Vertex { pos: [0.0; 3], normal: [0.0; 3] });
                     refresh_vertices_into(&mut scratch, pos, faces, &part.sources[r.clone()]);
                     self.queue.write_buffer(&part.verts, (r.start * size) as u64, bytemuck::cast_slice(&scratch));
@@ -633,8 +740,10 @@ impl Renderer {
         }
         mesh.last = last;
         if partial {
-            for i in (0..moved.len()).filter(|&i| moved[i]) {
-                mesh.last[i] = pos[i].xyz();
+            if let Some(m) = &moved {
+                for i in (0..m.flags.len()).filter(|&i| m.flags[i]) {
+                    mesh.last[i] = pos[i].xyz();
+                }
             }
         } else {
             mesh.last.clear();
@@ -671,7 +780,7 @@ impl Renderer {
         let ib = make("indices", bytemuck::cast_slice(idx), wgpu::BufferUsages::INDEX);
         mesh.bytes += vb.size() + ib.size();
         mesh.triangles += idx.len() / 3;
-        mesh.parts.push(Part { verts: vb, indices: ib, count: idx.len() as u32, sources });
+        mesh.parts.push(Part { verts: vb, indices: ib, count: idx.len() as u32, sources, spans: vec![] });
     }
 
     /// Like [`Renderer::render_view`] but for a mesh uploaded earlier.
@@ -1041,10 +1150,12 @@ mod tests {
             p[2] += 0.1; // a small patch moves
         }
         build_parts(&before, faces.iter().map(|f| f.as_slice()), usize::MAX, usize::MAX, |v, _, s| {
-            let (moved, count) = moved_points(&after, &before);
-            assert_eq!(count, 300);
+            let moved = moved_points(&after, &before);
+            assert_eq!(moved.count, 300);
+            let spans = block_spans(&faces, s);
             let mut verts = v.to_vec();
-            let ranges = dirty_ranges(&faces, s, &moved);
+            let ranges = dirty_ranges(&faces, s, &spans, &moved);
+            assert!(!ranges.is_empty());
             assert!(ranges.iter().map(|r| r.len()).sum::<usize>() < s.len() / 2, "only part of the mesh is rewritten");
             for r in ranges {
                 refresh_vertices_into(&mut verts[r.clone()], &after, &faces, &s[r]);
