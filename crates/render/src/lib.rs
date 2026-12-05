@@ -363,6 +363,53 @@ fn refresh_vertices_into<P: Point, I: Index>(out: &mut [Vertex], pos: &[P], face
     });
 }
 
+/// Vertices per block when looking for what changed.
+const DIRTY_BLOCK: usize = 2048;
+
+/// Per point: did it move since `last`? And how many did.
+fn moved_points<P: Point>(pos: &[P], last: &[[f32; 3]]) -> (Vec<bool>, usize) {
+    let moved: Vec<bool> = pos.iter().zip(last).map(|(p, l)| p.xyz() != *l).collect();
+    let n = moved.iter().filter(|&&m| m).count();
+    (moved, n)
+}
+
+/// Ranges of vertices (whole blocks) whose data is out of date: the vertex's point moved, or the face whose normal it
+/// carries has a moved point. Neighbouring blocks are joined.
+fn dirty_ranges<I: Index>(faces: &[Vec<I>], sources: &[Source], moved: &[bool]) -> Vec<std::ops::Range<usize>> {
+    let dirty_block = |b: &[Source]| {
+        b.iter().any(|&(p, f)| moved[p as usize] || (f != NONE && faces[f as usize].iter().any(|i| moved[i.ix()])))
+    };
+    let blocks = sources.len().div_ceil(DIRTY_BLOCK);
+    let mut flags = vec![false; blocks];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(blocks / 16).max(1);
+    if threads == 1 {
+        for (fl, b) in flags.iter_mut().zip(sources.chunks(DIRTY_BLOCK)) {
+            *fl = dirty_block(b);
+        }
+    } else {
+        let per = blocks.div_ceil(threads); // blocks per thread
+        std::thread::scope(|scope| {
+            for (fl, src) in flags.chunks_mut(per).zip(sources.chunks(per * DIRTY_BLOCK)) {
+                let dirty_block = &dirty_block;
+                scope.spawn(move || {
+                    for (f, b) in fl.iter_mut().zip(src.chunks(DIRTY_BLOCK)) {
+                        *f = dirty_block(b);
+                    }
+                });
+            }
+        });
+    }
+    let mut out: Vec<std::ops::Range<usize>> = vec![];
+    for i in (0..flags.len()).filter(|&i| flags[i]) {
+        let (a, b) = (i * DIRTY_BLOCK, ((i + 1) * DIRTY_BLOCK).min(sources.len()));
+        match out.last_mut() {
+            Some(r) if r.end == a => r.end = b,
+            _ => out.push(a..b),
+        }
+    }
+    out
+}
+
 struct Part {
     verts: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -381,6 +428,9 @@ pub struct GpuMesh {
     /// Points and faces it was built from, for `update_points`.
     points: usize,
     faces: usize,
+    /// Positions as last written to the buffers (only for meshes made by `upload_faces`), so `update_points` can
+    /// rewrite just the vertices a sculpt stroke touched.
+    last: Vec<[f32; 3]>,
 }
 
 impl GpuMesh {
@@ -545,7 +595,7 @@ impl Renderer {
     /// [`Renderer::update_points`] when only the points move.
     pub fn upload_faces<P: Point, I: Index>(&self, pos: &[P], faces: &[Vec<I>]) -> GpuMesh {
         let (mv, mi) = self.part_limits();
-        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: faces.len() };
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: faces.len(), last: pos.iter().map(|p| p.xyz()).collect() };
         build_parts(pos, faces.iter().map(|f| f.as_slice()), mv, mi, |v, i, s| self.push_part(&mut out, v, i, s.to_vec()));
         out
     }
@@ -557,11 +607,38 @@ impl Renderer {
         if mesh.points != pos.len() || mesh.faces != faces.len() || mesh.parts.iter().any(|p| p.sources.is_empty()) {
             return false;
         }
+        let last = std::mem::take(&mut mesh.last);
+        // Which points moved? A stroke touches a small part of a big mesh: then only the vertices that depend on
+        // them are rebuilt and written. Many moved points (or no record of the last ones) rewrite everything.
+        let (moved, count) = if last.len() == pos.len() { moved_points(pos, &last) } else { (vec![], usize::MAX) };
+        let size = std::mem::size_of::<Vertex>();
+        let partial = count != usize::MAX && count * 4 <= pos.len();
+        if partial && count == 0 {
+            mesh.last = last;
+            return true;
+        }
         for part in &mesh.parts {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
-            scratch.resize(part.sources.len(), Vertex { pos: [0.0; 3], normal: [0.0; 3] });
-            refresh_vertices_into(&mut scratch, pos, faces, &part.sources);
-            self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&scratch));
+            if partial {
+                for r in dirty_ranges(faces, &part.sources, &moved) {
+                    scratch.resize(r.len(), Vertex { pos: [0.0; 3], normal: [0.0; 3] });
+                    refresh_vertices_into(&mut scratch, pos, faces, &part.sources[r.clone()]);
+                    self.queue.write_buffer(&part.verts, (r.start * size) as u64, bytemuck::cast_slice(&scratch));
+                }
+            } else {
+                scratch.resize(part.sources.len(), Vertex { pos: [0.0; 3], normal: [0.0; 3] });
+                refresh_vertices_into(&mut scratch, pos, faces, &part.sources);
+                self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&scratch));
+            }
+        }
+        mesh.last = last;
+        if partial {
+            for i in (0..moved.len()).filter(|&i| moved[i]) {
+                mesh.last[i] = pos[i].xyz();
+            }
+        } else {
+            mesh.last.clear();
+            mesh.last.extend(pos.iter().map(|p| p.xyz()));
         }
         true
     }
@@ -574,7 +651,7 @@ impl Renderer {
     }
 
     fn upload_limited(&self, mesh: &Mesh, max_verts: usize, max_indices: usize) -> GpuMesh {
-        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: mesh.point_count(), faces: mesh.face_count() };
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: mesh.point_count(), faces: mesh.face_count(), last: vec![] };
         build_parts(mesh.positions(), mesh.iter_faces(), max_verts, max_indices, |v, i, _| self.push_part(&mut out, v, i, vec![]));
         out
     }
@@ -951,6 +1028,29 @@ mod tests {
             let again = refresh_vertices(m.positions(), &faces, s);
             // Vertices that carry no face's normal keep a zero one in both.
             assert!(bytemuck::cast_slice::<Vertex, u8>(v) == bytemuck::cast_slice::<Vertex, u8>(&again));
+        });
+    }
+
+    #[test]
+    fn partial_refresh_matches_a_full_one() {
+        let m = bumpy(120);
+        let faces: Vec<Vec<u32>> = m.iter_faces().map(|f| f.to_vec()).collect();
+        let before: Vec<[f32; 3]> = m.positions().iter().map(|p| p.to_array()).collect();
+        let mut after = before.clone();
+        for p in after.iter_mut().skip(5000).take(300) {
+            p[2] += 0.1; // a small patch moves
+        }
+        build_parts(&before, faces.iter().map(|f| f.as_slice()), usize::MAX, usize::MAX, |v, _, s| {
+            let (moved, count) = moved_points(&after, &before);
+            assert_eq!(count, 300);
+            let mut verts = v.to_vec();
+            let ranges = dirty_ranges(&faces, s, &moved);
+            assert!(ranges.iter().map(|r| r.len()).sum::<usize>() < s.len() / 2, "only part of the mesh is rewritten");
+            for r in ranges {
+                refresh_vertices_into(&mut verts[r.clone()], &after, &faces, &s[r]);
+            }
+            let full = refresh_vertices(&after, &faces, s);
+            assert!(bytemuck::cast_slice::<Vertex, u8>(&verts) == bytemuck::cast_slice::<Vertex, u8>(&full));
         });
     }
 
