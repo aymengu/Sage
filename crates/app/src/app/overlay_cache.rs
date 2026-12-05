@@ -231,21 +231,15 @@ impl EditOverlay {
     pub(crate) fn wire(&self, b: &Blender, pr: &Proj) -> &Segs {
         self.wire.get_or_init(|| {
             let n = b.ed.mesh.pos.len();
-            let mut seen: FastSet<(usize, usize)> = Default::default();
-            let mut edges = vec![];
-            for f in &b.ed.mesh.faces {
-                for j in 0..f.len() {
-                    let (a, c) = (f[j], f[(j + 1) % f.len()]);
-                    if a < n && c < n && seen.insert((a.min(c), a.max(c))) {
-                        edges.push((a, c));
-                    }
-                }
-            }
-            for (a, c) in &b.ed.mesh.loose {
-                if *a < n && *c < n && seen.insert((*a, *c)) {
-                    edges.push((*a, *c));
-                }
-            }
+            // The edge list depends on the faces only, so it is built once per topology (the same cache the edit
+            // visibility uses) instead of hashing every edge on each rebuild; same edges in the same order.
+            let faces_edges = forge_geometry::edit_visibility::unique_face_edges_cached(&b.ed.mesh.faces, b.edit_mesh_fp().1);
+            let fe: &[(u32, u32)] = &faces_edges;
+            let mut edges: Vec<(usize, usize)> = par_ranges(fe.len(), |r| {
+                fe[r].iter().filter(|(a, c)| (*a as usize) < n && (*c as usize) < n).map(|(a, c)| (*a as usize, *c as usize)).collect()
+            });
+            // Loose edges belong to no face and are unique (a set), so they need no check against the face edges.
+            edges.extend(b.ed.mesh.loose.iter().filter(|(a, c)| *a < n && *c < n).copied());
             self.build_segs(b, pr, &edges)
         })
     }
