@@ -419,8 +419,8 @@ impl Blender {
             o += &format!("\n== {name} ==\n");
             for r in self.live.rows[m].iter().filter(|r| r.step == Step::Done) {
                 o += &format!(
-                    "{:>8} | {:5.1} fps | {:6.1} | {:6.1} | {:6.1} | {:6.1} | {:5.1} fps | gpu {:5.1} | cpu {:6.1} | other {:6.1} | {} frames | {:.0} MiB\n",
-                    r.polys, r.fps, r.ms, r.median_ms, r.p95_ms, r.max_ms, r.low_fps, r.gpu_ms, r.cpu_ms, (r.ms - r.cpu_ms).max(0.0), r.frames, r.rss_mib
+                    "{:>8} | {:5.1} fps | {:6.1} | {:6.1} | {:6.1} | {:6.1} | {:5.1} fps | gpu {:5.1} | cpu {:6.1} | other {:6.1} | {} frames | {}\n",
+                    r.polys, r.fps, r.ms, r.median_ms, r.p95_ms, r.max_ms, r.low_fps, r.gpu_ms, r.cpu_ms, (r.ms - r.cpu_ms).max(0.0), r.frames, if r.rss_mib > 0.0 { format!("{:.0} MiB", r.rss_mib) } else { "n/a".to_string() }
                 );
                 if let Some((t, _)) = delta(&self.live.base[m], r.want, r.fps) {
                     o += &format!("         vs previous run: {t} fps\n");

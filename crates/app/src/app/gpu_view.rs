@@ -327,7 +327,7 @@ impl Blender {
             return;
         }
         if let Some(d) = self.gpu.disp.end_stroke() {
-            self.gpu.disp_undo.push((self.tl.len(), d));
+            self.gpu.disp_undo.push((self.tl.position(), d));
             if self.gpu.disp_undo.len() > 20 {
                 self.gpu.disp_undo.remove(0);
             }
@@ -339,7 +339,7 @@ impl Blender {
     pub(crate) fn multires_undo_redo(&mut self, redo: bool) -> bool {
         let g = &mut self.gpu;
         let (from, to) = if redo { (&mut g.disp_redo, &mut g.disp_undo) } else { (&mut g.disp_undo, &mut g.disp_redo) };
-        if !from.last().is_some_and(|(n, _)| *n == self.tl.len()) {
+        if !from.last().is_some_and(|(n, _)| *n == self.tl.position()) {
             return false;
         }
         let Some((n, d)) = from.pop() else { return false };
