@@ -108,11 +108,6 @@ impl Blender {
         self.objs.get(i).and_then(|id| self.proj.doc().object(*id)).is_some_and(|o| matches!(o.kind, ObjectKind::Mesh(_)))
     }
 
-    /// The slot that names document object `id`, if the list has it.
-    pub(crate) fn slot_of(&self, id: ObjectId) -> Option<usize> {
-        self.objs.iter().position(|o| *o == id)
-    }
-
     /// Select slot `s` (or nothing). Selecting a mesh makes it the ACTIVE mesh (`mesh_slot`): the edit
     /// session, the gizmo, G / R / S and the Properties editor all work on it. Every place that picks
     /// an object goes through here so the active mesh always follows the selection.

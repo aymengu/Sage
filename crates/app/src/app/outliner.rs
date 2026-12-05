@@ -11,9 +11,11 @@ pub(crate) const ROW_H: f32 = 18.0;
 impl Blender {
     /// Every row the outliner lists: (slot, depth), folded children left out.
     pub(crate) fn outliner_rows(&self) -> Vec<(usize, usize)> {
+        // One id -> slot table instead of a linear `slot_of` search per row (K^2 per frame for K objects).
+        let slots: std::collections::HashMap<ObjectId, usize> = self.objs.iter().enumerate().rev().map(|(s, id)| (*id, s)).collect(); // reversed: the first slot of an id wins, as `position` did
         forge_core::outliner_order(self.proj.doc(), &self.collapsed)
             .into_iter()
-            .filter_map(|(id, depth)| self.slot_of(id).map(|s| (s, depth)))
+            .filter_map(|(id, depth)| slots.get(&id).map(|s| (*s, depth)))
             .collect()
     }
 

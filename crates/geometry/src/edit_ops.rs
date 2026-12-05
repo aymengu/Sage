@@ -497,35 +497,40 @@ impl EditMesh {
             }
             return Ok((new, BTreeSet::new()));
         }
-        let mut copy: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut out = self.clone();
-        let mut new_faces = BTreeSet::new();
+        // In place (no clone of the mesh: a copy of every face list is what made this grow with the mesh) and with a
+        // flat old -> new table instead of a map. Nothing below can fail, so a half-made copy is not possible.
+        let n = self.pos.len();
+        let mut copy = vec![usize::MAX; n];
+        let first_face = self.faces.len();
+        self.faces.reserve(faces.len());
         for fi in &faces {
-            let f = &self.faces[*fi];
-            let nf: Vec<usize> = f
-                .iter()
-                .map(|v| {
-                    *copy.entry(*v).or_insert_with(|| {
-                        out.pos.push(self.pos[*v]);
-                        out.pos.len() - 1
-                    })
-                })
-                .collect();
-            out.faces.push(nf);
-            new_faces.insert(out.faces.len() - 1);
+            let mut nf: Vec<usize> = Vec::with_capacity(self.faces[*fi].len());
+            for v in &self.faces[*fi] {
+                if copy[*v] == usize::MAX {
+                    copy[*v] = self.pos.len();
+                    let p = self.pos[*v];
+                    self.pos.push(p);
+                }
+                nf.push(copy[*v]);
+            }
+            self.faces.push(nf);
         }
+        let new_faces: BTreeSet<usize> = (first_face..self.faces.len()).collect();
+        let dup = |a: &usize, b: &usize| match (copy.get(*a), copy.get(*b)) {
+            (Some(na), Some(nb)) if *na != usize::MAX && *nb != usize::MAX => Some((*na, *nb)),
+            _ => None,
+        };
+        let mut add_creases = vec![];
         for ((a, b), w) in &self.creases {
-            if let (Some(na), Some(nb)) = (copy.get(a), copy.get(b)) {
-                out.creases.insert((*na.min(nb), *na.max(nb)), *w);
+            if let Some((na, nb)) = dup(a, b) {
+                add_creases.push(((na.min(nb), na.max(nb)), *w));
             }
         }
-        for (a, b) in &self.loose {
-            if let (Some(na), Some(nb)) = (copy.get(a), copy.get(b)) {
-                out.loose.insert(key(*na, *nb));
-            }
-        }
-        let new: Vec<usize> = copy.values().copied().collect();
-        *self = out;
+        self.creases.extend(add_creases);
+        let add_loose: Vec<(usize, usize)> = self.loose.iter().filter_map(|(a, b)| dup(a, b)).map(|(na, nb)| key(na, nb)).collect();
+        self.loose.extend(add_loose);
+        // New points in the order of the points they copy (as the old map gave them).
+        let new: Vec<usize> = copy.iter().copied().filter(|c| *c != usize::MAX).collect();
         Ok((new, new_faces))
     }
 

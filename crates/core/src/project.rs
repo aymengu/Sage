@@ -427,14 +427,13 @@ impl Project {
         };
         ids.sort_by_key(|id| depth(&self.doc, *id));
         let mut copy_of = std::collections::HashMap::new();
-        let mut names: Vec<String> = Vec::new();
+        let mut names = self.doc.name_pool();
         let mut ops: Vec<Box<dyn Op>> = Vec::new();
         let mut made: Vec<(ObjectId, ObjectId)> = Vec::new();
         for id in ids {
             let mut object = self.doc.object(id).expect("checked above").clone();
             let animation = self.doc.animation(id).cloned();
-            object.name = self.doc.unique_name_avoiding(&object.name, &names);
-            names.push(object.name.clone());
+            object.name = names.unique(&object.name);
             if let Some(p) = object.parent {
                 if let Some(pc) = copy_of.get(&p) {
                     object.parent = Some(*pc);
@@ -767,15 +766,14 @@ impl Project {
         let animation = self.doc.animation(id).cloned();
         let mut ops: Vec<Box<dyn Op>> = vec![Box::new(SetMesh { id: mesh_id, mesh: Arc::new(first.to_mesh(Some(&base)).map_err(OpError::InvalidMesh)?) })];
         let mut made: Vec<ObjectId> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
+        let mut names = self.doc.name_pool();
         for k in 1..pieces.len() {
             let piece = build(&|i| face_piece[i] == k);
             let mesh = piece.to_mesh(None).map_err(OpError::InvalidMesh)?;
             let new_mesh = self.new_mesh_id();
             let new_id = self.new_object_id();
             let mut object = source.clone();
-            object.name = self.doc.unique_name_avoiding(&source.name, &names);
-            names.push(object.name.clone());
+            object.name = names.unique(&source.name);
             object.kind = ObjectKind::Mesh(new_mesh);
             ops.push(Box::new(AddMesh { id: new_mesh, mesh: Arc::new(mesh) }));
             ops.push(Box::new(AddObject { id: new_id, object }));

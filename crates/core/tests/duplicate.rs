@@ -240,3 +240,19 @@ fn duplicate_ops_many_copies_all_keeps_pairs_and_unique_names_without_touching_t
     assert!(p.undo());
     assert_eq!(p.doc().objects().count(), count, "all copies are one undo step");
 }
+
+#[test]
+fn name_pool_gives_the_names_the_one_by_one_search_gave() {
+    let mut p = Project::new();
+    for n in ["Cube", "Cube.001", "Cube.003", "Sphere", "Sphere.002", "Lamp.007"] {
+        p.add_mesh_object(n, Mesh::cube(1.0)).unwrap();
+    }
+    let sources = ["Cube", "Cube.001", "Cube", "Sphere", "Cube.003", "Sphere.002", "Lamp.007", "Lamp.007", "New", "New", "Cube"];
+    let mut pool = p.doc().name_pool();
+    let mut extra: Vec<String> = vec![];
+    for s in sources {
+        let old = p.doc().unique_name_avoiding(s, &extra);
+        extra.push(old.clone());
+        assert_eq!(pool.unique(s), old, "source {s}");
+    }
+}

@@ -136,12 +136,18 @@ impl Blender {
         if !self.edit {
             return self.duplicate_object_move();
         }
-        let mut m = self.edit_mesh();
+        // The mesh is copied ONCE (`back`, for Esc); the duplicate then works on the working mesh itself, taken out
+        // for the call (it appends in place and only fails before it changes anything), so there is no second and
+        // third whole-mesh copy as there used to be.
+        let back = Box::new((self.ed.mesh.clone(), self.ed.select.clone(), self.ed.mode));
+        let mut m = std::mem::take(&mut self.ed.mesh);
         match m.duplicate(&self.ed.select) {
-            Err(e) => self.say(e),
+            Err(e) => {
+                self.ed.mesh = m;
+                self.say(e)
+            }
             Ok((new, faces)) => {
                 self.ed.checkpoint();
-                let back = Box::new((self.ed.mesh.clone(), self.ed.select.clone(), self.ed.mode));
                 self.put_edit_mesh(m, &new, &faces);
                 self.modal_begin('g');
                 let Some(mo) = self.modal.as_mut() else { return self.commit_edit("Duplicate", None) };

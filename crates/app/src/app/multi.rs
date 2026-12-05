@@ -80,14 +80,54 @@ pub(crate) struct WorldMesh {
 struct MeshTopo {
     /// Held so the document cannot free this mesh and hand its address to another one: the cache is keyed on
     /// `Arc` identity, and every document op that changes a mesh stores a NEW `Arc` (`Arc::new(mesh)`).
+    #[allow(dead_code)] // only held, never read: it keeps the address the cache is keyed on from being reused
     mesh: std::sync::Arc<forge_geometry::Mesh>,
     faces: Rc<Vec<Vec<usize>>>,
     loose: Rc<Vec<(usize, usize)>>,
     polys: std::cell::OnceCell<Rc<Vec<Vec<u32>>>>,
     /// Never reused (unlike an address): part of the GPU key, so a rebuilt entry just means one more upload.
     serial: u64,
-    /// The points in world space for the transform whose probe (`xf_probe`) is stored beside them.
-    world: std::cell::RefCell<Option<([u32; 12], Rc<Vec<V3>>)>>,
+    /// The points in world space, one entry per transform seen (keyed by its probe, `xf_probe`). Copies made by
+    /// Shift+D share one mesh, so a single slot was overwritten by every copy in turn and all of them were
+    /// recomputed each frame.
+    world: std::cell::RefCell<WorldCache>,
+}
+
+#[derive(Default)]
+struct WorldCache {
+    map: std::collections::HashMap<[u32; 12], (Rc<Vec<V3>>, u64)>,
+    tick: u64,
+}
+
+/// Points kept in world space per mesh, at most (a 1M point mesh keeps 2 transforms, a cube 16384).
+const WORLD_POINTS_KEPT: usize = 2_000_000;
+const WORLD_ENTRIES_MAX: usize = 16_384;
+
+impl MeshTopo {
+    fn world_get(&self, probe: &[u32; 12]) -> Option<Rc<Vec<V3>>> {
+        let mut w = self.world.borrow_mut();
+        w.tick += 1;
+        let t = w.tick;
+        w.map.get_mut(probe).map(|e| {
+            e.1 = t;
+            e.0.clone()
+        })
+    }
+
+    fn world_put(&self, probe: [u32; 12], v: Rc<Vec<V3>>) {
+        let mut w = self.world.borrow_mut();
+        let cap = (WORLD_POINTS_KEPT / v.len().max(1)).clamp(1, WORLD_ENTRIES_MAX);
+        w.tick += 1;
+        let t = w.tick;
+        w.map.insert(probe, (v, t));
+        if w.map.len() > cap {
+            // Drop the older half in one pass (amortised O(1) per insert; a drag adds a new entry per copy per event).
+            let mut ticks: Vec<u64> = w.map.values().map(|e| e.1).collect();
+            let mid = ticks.len() / 2;
+            let cut = *ticks.select_nth_unstable(mid).1;
+            w.map.retain(|_, e| e.1 >= cut);
+        }
+    }
 }
 
 /// Where an object transform sends the origin and the three unit points: the transform is affine, so two
@@ -103,22 +143,37 @@ fn xf_probe(xf: &SlotXf) -> [u32; 12] {
     out
 }
 
-/// Topologies kept (most recent first). Each costs about 100 bytes per face once the polygons are built.
+/// Topologies kept: at least this many (most recent first), more while the faces held stay under the budget below.
 const MESH_TOPO_KEPT: usize = 8;
+/// Faces held by the cached topologies together (each costs about 100 bytes once the polygons are built). A scene of
+/// many meshes keeps all of them (with only 8 kept, more than 8 visible meshes rebuilt every face list and every
+/// world point list on every frame); a few huge meshes still count against it, so memory stays bounded.
+const MESH_TOPO_FACES_KEPT: usize = 1_000_000;
+
+#[derive(Default)]
+struct TopoCache {
+    /// Keyed on the `Arc`'s address; each entry holds the `Arc` (see `MeshTopo.mesh`), so an address is never reused
+    /// while it is in here. The number is when it was last asked for.
+    map: std::collections::HashMap<usize, (Rc<MeshTopo>, u64)>,
+    tick: u64,
+    faces: usize,
+}
 
 fn mesh_topo(mesh: &std::sync::Arc<forge_geometry::Mesh>) -> Rc<MeshTopo> {
     thread_local! {
-        static CACHE: std::cell::RefCell<Vec<Rc<MeshTopo>>> = const { std::cell::RefCell::new(Vec::new()) };
+        static CACHE: std::cell::RefCell<TopoCache> = std::cell::RefCell::new(TopoCache::default());
     }
     thread_local! {
         static SERIAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some(i) = c.iter().position(|t| std::sync::Arc::ptr_eq(&t.mesh, mesh)) {
-            let t = c.remove(i);
-            c.insert(0, t.clone());
-            return t;
+        c.tick += 1;
+        let tick = c.tick;
+        let key = std::sync::Arc::as_ptr(mesh) as usize;
+        if let Some(e) = c.map.get_mut(&key) {
+            e.1 = tick;
+            return e.0.clone();
         }
         let t = Rc::new(MeshTopo {
             mesh: mesh.clone(),
@@ -129,10 +184,18 @@ fn mesh_topo(mesh: &std::sync::Arc<forge_geometry::Mesh>) -> Rc<MeshTopo> {
                 g.set(g.get() + 1);
                 g.get()
             }),
-            world: std::cell::RefCell::new(None),
+            world: std::cell::RefCell::new(WorldCache::default()),
         });
-        c.insert(0, t.clone());
-        c.truncate(MESH_TOPO_KEPT);
+        c.faces += t.faces.len();
+        c.map.insert(key, (t.clone(), tick));
+        // Over the budget: drop the least recently asked for, down to the budget but never below MESH_TOPO_KEPT
+        // entries (and never the one just made).
+        while c.faces > MESH_TOPO_FACES_KEPT && c.map.len() > MESH_TOPO_KEPT {
+            let Some(old) = c.map.iter().filter(|(k, _)| **k != key).min_by_key(|(_, e)| e.1).map(|(k, _)| *k) else { break };
+            if let Some((gone, _)) = c.map.remove(&old) {
+                c.faces -= gone.faces.len();
+            }
+        }
         t
     })
 }
@@ -179,10 +242,20 @@ impl Blender {
         doc.object(self.objs[i]).and_then(|o| o.parent).and_then(|p| doc.world_matrix_at(p, self.frame))
     }
 
+    /// The document ids of every selected object (the active one included).
+    pub(crate) fn selected_ids(&self) -> std::collections::HashSet<ObjectId> {
+        self.sel_slots().into_iter().filter(|k| self.exists(*k)).map(|k| self.objs[k]).collect()
+    }
+
     /// Is an ancestor of slot `i` selected too? Such an object follows its parent when the selection moves.
     pub(crate) fn ancestor_selected(&self, i: usize) -> bool {
+        self.ancestor_in(i, &self.selected_ids())
+    }
+
+    /// [`Blender::ancestor_selected`] against a selection worked out once (`selected_ids`): asking it for every
+    /// selected object in turn rebuilt the list each time, so starting a move on K objects cost about K^2.
+    pub(crate) fn ancestor_in(&self, i: usize, sel: &std::collections::HashSet<ObjectId>) -> bool {
         let doc = self.proj.doc();
-        let sel: Vec<ObjectId> = self.sel_slots().into_iter().filter(|k| self.exists(*k)).map(|k| self.objs[k]).collect();
         let mut cur = doc.object(self.objs[i]).and_then(|o| o.parent);
         while let Some(p) = cur {
             if sel.contains(&p) {
@@ -224,10 +297,9 @@ impl Blender {
         let xf = self.slot_xf(i);
         let topo = mesh_topo(mesh);
         let probe = xf_probe(&xf);
-        let cached = topo.world.borrow().as_ref().filter(|(k, _)| *k == probe).map(|(_, v)| v.clone());
-        let verts = cached.unwrap_or_else(|| {
+        let verts = topo.world_get(&probe).unwrap_or_else(|| {
             let v: Rc<Vec<V3>> = Rc::new(mesh.positions().iter().map(|p| xf.apply(p.to_array())).collect());
-            *topo.world.borrow_mut() = Some((probe, v.clone()));
+            topo.world_put(probe, v.clone());
             v
         });
         Some(WorldMesh {

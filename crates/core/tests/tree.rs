@@ -50,3 +50,40 @@ fn drop_targets_refuse_self_descendants_and_missing() {
     assert!(q.execute("Parent", SetParent { id: a, parent: Some(d) }).is_err());
     assert!(q.execute("Parent", SetParent { id: d, parent: Some(e) }).is_ok());
 }
+
+/// The outliner order the way it was first written (a document scan per row): the fast version must give the same rows.
+fn outliner_order_naive(doc: &forge_core::Document, collapsed: &[ObjectId]) -> Vec<(ObjectId, usize)> {
+    let mut out: Vec<(ObjectId, usize)> = Vec::new();
+    let mut stack: Vec<(ObjectId, usize)> = roots(doc).into_iter().rev().map(|r| (r, 0)).collect();
+    while let Some((id, depth)) = stack.pop() {
+        if out.iter().any(|(o, _)| *o == id) {
+            continue;
+        }
+        out.push((id, depth));
+        if !collapsed.contains(&id) {
+            stack.extend(doc.children_of(id).into_iter().rev().map(|c| (c, depth + 1)));
+        }
+    }
+    out
+}
+
+#[test]
+fn fast_outliner_order_matches_the_plain_walk_on_a_random_forest() {
+    let mut p = Project::new();
+    let ids: Vec<ObjectId> = (0..80).map(|i| p.add_mesh_object(&format!("o{i}"), Mesh::cube(1.0)).unwrap()).collect();
+    let mut seed = 12345u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize
+    };
+    for i in 1..ids.len() {
+        // About two thirds get a parent among the objects made before them (parents may have larger or smaller ids after reparenting).
+        if next() % 3 != 0 {
+            let parent = ids[next() % i];
+            p.execute("Parent", SetParent { id: ids[i], parent: Some(parent) }).unwrap();
+        }
+    }
+    for collapsed in [vec![], vec![ids[3], ids[10], ids[40]], ids.iter().step_by(4).copied().collect()] {
+        assert_eq!(outliner_order(p.doc(), &collapsed), outliner_order_naive(p.doc(), &collapsed));
+    }
+}

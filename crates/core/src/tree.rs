@@ -42,15 +42,29 @@ pub fn ancestors(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
 /// in id order, with its depth (0 = top level). Objects collapsed under `collapsed` hide their
 /// descendants.
 pub fn outliner_order(doc: &Document, collapsed: &[ObjectId]) -> Vec<(ObjectId, usize)> {
+    // The children of every object, found in ONE pass over the document (ids in order, so siblings stay in id
+    // order). The outliner asks this on every frame: asking `children_of` per row scanned the whole document each
+    // time and checking the output list for repeats did too, about K^2 for K objects (8000 objects 240 ms).
+    let mut kids: std::collections::HashMap<ObjectId, Vec<ObjectId>> = std::collections::HashMap::new();
+    let mut top: Vec<ObjectId> = Vec::new();
+    for (id, o) in doc.objects() {
+        match o.parent.filter(|p| doc.object(*p).is_some()) {
+            Some(p) => kids.entry(p).or_default().push(id),
+            None => top.push(id),
+        }
+    }
+    let mut seen: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
     let mut out: Vec<(ObjectId, usize)> = Vec::new();
-    let mut stack: Vec<(ObjectId, usize)> = roots(doc).into_iter().rev().map(|r| (r, 0)).collect();
+    let mut stack: Vec<(ObjectId, usize)> = top.into_iter().rev().map(|r| (r, 0)).collect();
     while let Some((id, depth)) = stack.pop() {
-        if out.iter().any(|(o, _)| *o == id) {
+        if !seen.insert(id) {
             continue;
         }
         out.push((id, depth));
         if !collapsed.contains(&id) {
-            stack.extend(doc.children_of(id).into_iter().rev().map(|c| (c, depth + 1)));
+            if let Some(c) = kids.get(&id) {
+                stack.extend(c.iter().rev().map(|c| (*c, depth + 1)));
+            }
         }
     }
     out
