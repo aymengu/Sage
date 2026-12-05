@@ -334,19 +334,25 @@ fn build_parts<'a, P: Point, I: Index + 'a>(
 /// The vertices of a part again, from moved points and the same faces. Split over threads when there are many.
 fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[Source]) -> Vec<Vertex> {
     let mut out = vec![Vertex { pos: [0.0; 3], normal: [0.0; 3] }; sources.len()];
+    refresh_vertices_into(&mut out, pos, faces, sources);
+    out
+}
+
+/// [`refresh_vertices`] written into `out` (same length as `sources`), so the caller can hand it the GPU staging
+/// memory directly instead of building a Vec that is copied again. Every entry is fully overwritten.
+fn refresh_vertices_into<P: Point, I: Index>(out: &mut [Vertex], pos: &[P], faces: &[Vec<I>], sources: &[Source]) {
+    debug_assert_eq!(out.len(), sources.len());
     let fill = |out: &mut [Vertex], src: &[Source]| {
         for (v, &(p, f)) in out.iter_mut().zip(src) {
             v.pos = pos[p as usize].xyz();
-            if f != NONE {
-                v.normal = face_normal(pos, &faces[f as usize]).to_array();
-            }
+            v.normal = if f != NONE { face_normal(pos, &faces[f as usize]).to_array() } else { [0.0; 3] };
         }
     };
     const PER_THREAD: usize = 50_000;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(sources.len() / PER_THREAD).max(1);
     if threads == 1 {
-        fill(&mut out, sources);
-        return out;
+        fill(out, sources);
+        return;
     }
     let per = sources.len().div_ceil(threads);
     std::thread::scope(|scope| {
@@ -355,7 +361,6 @@ fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[
             scope.spawn(move || fill(o, s));
         }
     });
-    out
 }
 
 struct Part {
@@ -551,6 +556,14 @@ impl Renderer {
             return false;
         }
         for part in &mesh.parts {
+            // Fill the queue's staging memory in place: no 48 MB Vec (2M polys) and no second copy into staging.
+            let size = (part.sources.len() * std::mem::size_of::<Vertex>()) as u64;
+            if let Some(mut view) = wgpu::BufferSize::new(size).and_then(|n| self.queue.write_buffer_with(&part.verts, 0, n)) {
+                if let Ok(out) = bytemuck::try_cast_slice_mut::<u8, Vertex>(&mut view) {
+                    refresh_vertices_into(out, pos, faces, &part.sources);
+                    continue;
+                }
+            }
             let verts = refresh_vertices(pos, faces, &part.sources);
             self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&verts));
         }
