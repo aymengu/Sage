@@ -8,6 +8,10 @@ struct Globals {
     ground: vec4<f32>,    // rgb = hemisphere colour from below
     base: vec4<f32>,      // rgb = surface colour, a = opacity
     wire: vec4<f32>,      // premultiplied wire colour
+    picked_wire: vec4<f32>,
+    point: vec4<f32>,
+    picked_point: vec4<f32>,
+    screen: vec4<f32>,    // viewport w, h, point size in pixels
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -58,4 +62,48 @@ fn vs_wire(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_wire() -> @location(0) vec4<f32> {
     return g.wire;
+}
+
+@fragment
+fn fs_picked_wire() -> @location(0) vec4<f32> {
+    return g.picked_wire;
+}
+
+struct PtOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) k: vec2<f32>,
+};
+
+// Points: one screen-space quad per instance, flag 0 = not drawn, 1 = point, 2 = picked point.
+@vertex
+fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @location(1) flag: u32) -> PtOut {
+    var o: PtOut;
+    if (flag == 0u) {
+        o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);   // outside the clip volume
+        o.color = vec4<f32>(0.0);
+        o.k = vec2<f32>(0.0);
+        return o;
+    }
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+    let k = corners[vi];
+    var c = g.view_proj * vec4<f32>(pos, 1.0);
+    c.z = c.z - 3e-5 * c.w;   // a little more than the wire, so a point wins over its own edges
+    let half = g.screen.z * 0.5;
+    c.x = c.x + k.x * half * 2.0 / g.screen.x * c.w;
+    c.y = c.y + k.y * half * 2.0 / g.screen.y * c.w;
+    o.pos = c;
+    o.color = select(g.point, g.picked_point, flag >= 2u);
+    o.k = k;
+    return o;
+}
+
+@fragment
+fn fs_point(i: PtOut) -> @location(0) vec4<f32> {
+    if (dot(i.k, i.k) > 1.0) {
+        discard;
+    }
+    return i.color;
 }
