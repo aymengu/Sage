@@ -154,6 +154,7 @@ impl Blender {
         self.view.overlays = base == name;
         self.edit = base.contains("edit");
         self.sculpt = base.starts_with("sculpt") || multires;
+        self.stroke = None;
         self.view.shading = if base.starts_with("wire") { 0 } else { 1 };
         self.view.yaw = 66.0 * D2R;
         self.view.dist = 6.0;
@@ -240,11 +241,13 @@ impl Blender {
             self.view.yaw += 0.02;
         } else if name.ends_with("stroke") {
             if let Some(a) = self.vp {
-                // A short back-and-forth stroke over the middle of the object.
-                let t = (step % 20) as f32 - 10.0;
+                // A back-and-forth stroke over the middle of the object, one mouse event per frame, through
+                // `sculpt_move` like a real drag (spaced dabs, so `sculpt_stamp` is all dabs of the frame).
+                let ph = (step % 40) as f32;
+                let t = if ph < 20.0 { ph } else { 40.0 - ph } - 10.0;
                 self.mouse = [a[0] + a[2] / 2.0 + t * 4.0, a[1] + a[3] / 2.0];
                 let _s = span("sculpt_stamp");
-                self.sculpt_at(a, self.mouse, [4.0, 0.0]);
+                self.sculpt_move(a, self.mouse, [4.0, 0.0]);
             }
         }
     }
