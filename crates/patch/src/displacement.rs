@@ -5,9 +5,9 @@
 //! sculpted have a tile, so an untouched cage costs nothing. `uploads` hands the tiles to
 //! `PatchRenderer::set_displacement`.
 //!
-//! Brushes work in a patch's own uv, one patch at a time: a stamp near a patch edge does not continue into the
-//! neighbouring patch (that needs the cage's adjacency and the neighbour's uv frame, a later step), so tiles can
-//! disagree along shared edges until the app applies a stamp to both sides.
+//! `stamp` works in a patch's own uv, one patch at a time: near a patch edge it does not continue into the
+//! neighbouring patch. [`crate::brush::stamp_across`] does that, through the cage's adjacency and the uv map
+//! across each shared edge, so tiles agree along seams.
 
 use crate::renderer::DISP_TILE_SAMPLES;
 use std::collections::BTreeMap;
