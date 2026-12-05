@@ -346,6 +346,7 @@ impl Blender {
             cv: self.ed.mesh.pos.clone(),
             sel: chosen,
             others: vec![],
+            prop: None,
             pre: Some(Box::new(EditPre { mesh, sel, sel_mode: self.ed.mode, kind, n: 1, unit, status: String::new(), edge: None, phase: 0, even: false, flip: false, guide: None, sticky: None })),
             back: None,
             label: "",

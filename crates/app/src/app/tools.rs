@@ -1,5 +1,6 @@
 //! Picking, edit-mode selection, G/R/S modal transforms, sculpting, gizmo.
 
+use crate::app::MoveOther;
 use crate::prelude::*;
 use super::occlude::Occluder;
 use forge_geometry::Region;
@@ -522,7 +523,7 @@ impl Blender {
                 return;
             }
             // No undo step yet: the mesh edit commits as one step when the move is confirmed.
-            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, others: vec![], pre: None, back: None, label: "" });
+            self.modal = Some(Modal { obj: false, mode, ax: -1, start: self.mouse, i: 1, pos: self.obj_pos(self.mesh_slot), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel, others: vec![], prop: None, pre: None, back: None, label: "" });
         } else {
             let Some(i) = self.sel else { return };
             if !self.visible(i) {
@@ -534,13 +535,26 @@ impl Blender {
             }
             self.begin_xf(nm);
             // G moves every selected object together (not one whose parent is selected too: it follows that parent).
-            let others: Vec<(usize, V3)> = if mode == 'g' && !self.ancestor_selected(i) {
+            let others: Vec<MoveOther> = if mode == 'g' && !self.ancestor_selected(i) {
                 let ids = self.selected_ids();
-                self.sel_slots().into_iter().filter(|j| *j != i && self.exists(*j) && !self.ancestor_in(*j, &ids)).map(|j| (j, self.obj_pos(j))).collect()
+                self.sel_slots()
+                    .into_iter()
+                    .filter(|j| *j != i && self.exists(*j) && !self.ancestor_in(*j, &ids))
+                    .map(|j| {
+                        let p0 = self.obj_pos(j);
+                        let par = self.parent_world(j);
+                        MoveOther {
+                            id: self.objs[j],
+                            base: self.base_xf(j),
+                            org: par.map_or(p0, |p| p.transform_point3(Vec3::from(p0)).to_array()),
+                            par_inv: par.map(|p| p.inverse()),
+                        }
+                    })
+                    .collect()
             } else {
                 vec![]
             };
-            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], others, pre: None, back: None, label: "" });
+            self.modal = Some(Modal { obj: true, mode, ax: -1, start: self.mouse, i, pos: self.obj_pos(i), rot: self.cube_rot(), scl: self.cube_scl(), cv: self.ed.mesh.pos.clone(), sel: vec![], others, prop: None, pre: None, back: None, label: "" });
         }
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
@@ -556,14 +570,17 @@ impl Blender {
         }
         let cv = std::mem::take(&mut mo.cv);
         let sel = std::mem::take(&mut mo.sel);
+        let others = std::mem::take(&mut mo.others);
         let back = mo.back.take();
         let mut m = mo.clone();
         m.cv = cv;
         m.sel = sel;
+        m.others = others;
         self.modal_move(&m);
         if let Some(mo) = self.modal.as_mut() {
             mo.cv = m.cv;
             mo.sel = m.sel;
+            mo.others = m.others;
             mo.back = back;
         }
     }
@@ -595,14 +612,21 @@ impl Blender {
                 }
                 // Back into the parent's space (a child of a moved / turned parent follows the mouse in the world).
                 let np = Transform::world_point_to_parent(par, Vec3::from(nw)).to_array();
-                self.live_xf(m.i, Some(np), None, None);
                 // The other selected objects move by the same world step the active one really made (snap included).
+                // All of them go into the document as ONE change (`Timeline::live_transforms`), not one op each.
                 let step = sub(nw, org);
-                for (j, p0) in &m.others {
-                    let pj = self.parent_world(*j);
-                    let oj = pj.map_or(*p0, |p| p.transform_point3(Vec3::from(*p0)).to_array());
-                    let npj = Transform::world_point_to_parent(pj, Vec3::from(add(oj, step))).to_array();
-                    self.live_xf(*j, Some(npj), None, None);
+                let mut items = Vec::with_capacity(m.others.len() + 1);
+                let mut t = self.base_xf(m.i);
+                t.translation = Vec3::from(np);
+                items.push((self.objs[m.i], t));
+                for o in &m.others {
+                    let w = Vec3::from(add(o.org, step));
+                    let mut t = o.base;
+                    t.translation = o.par_inv.map_or(w, |inv| inv.transform_point3(w));
+                    items.push((o.id, t));
+                }
+                if let Err(e) = self.tl.live_transforms(&mut self.proj, items) {
+                    self.say(format!("Transform: {e}"));
                 }
             } else {
                 let l0 = rotinv(self.dir_to_parent(self.mesh_slot, w), self.cube_rot());
@@ -612,16 +636,28 @@ impl Blender {
                 }
                 if self.gv("prop_on", 0.0) > 0.5 {
                     let rad = self.gv("prop_r", 1.5).max(0.05);
-                    for k2 in 0..self.ed.mesh.pos.len() {
-                        if m.sel.contains(&k2) {
-                            continue;
+                    // The weights are worked out once per radius (they depend only on where the points started);
+                    // each mouse event then only moves the points that follow. It used to compare every unpicked
+                    // point with every picked one on every event.
+                    let cached = self.modal.as_ref().and_then(|mo| mo.prop.as_ref()).filter(|(r, _)| *r == rad).map(|(_, w)| w.clone());
+                    let w = match cached {
+                        Some(w) => w,
+                        None => {
+                            // A new radius: points that followed the old one go back to where they started first.
+                            if let Some((_, old)) = self.modal.as_ref().and_then(|mo| mo.prop.as_ref()) {
+                                for (k2, _) in old.iter() {
+                                    self.ed.mesh.pos[*k2] = m.cv[*k2];
+                                }
+                            }
+                            let w = std::rc::Rc::new(forge_geometry::proportional_weights(&m.cv, &m.sel, rad));
+                            if let Some(mo) = self.modal.as_mut() {
+                                mo.prop = Some((rad, w.clone()));
+                            }
+                            w
                         }
-                        let dmin = m.sel.iter().map(|s| {
-                            let e = sub(m.cv[k2], m.cv[*s]);
-                            dot(e, e).sqrt()
-                        }).fold(f32::MAX, f32::min);
-                        let tt = (1.0 - dmin / rad).clamp(0.0, 1.0);
-                        self.ed.mesh.pos[k2] = add(m.cv[k2], mul(l, tt * tt * (3.0 - 2.0 * tt)));
+                    };
+                    for (k2, tt) in w.iter() {
+                        self.ed.mesh.pos[*k2] = add(m.cv[*k2], mul(l, *tt));
                     }
                 }
             }

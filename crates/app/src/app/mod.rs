@@ -45,6 +45,29 @@ pub(crate) struct Snap {
     /// Which slot the edit session works on (`Blender.mesh_slot`), so undo and redo put it back.
     pub(crate) mesh_slot: usize,
 }
+/// What the outliner's rows depend on: the project state, the slot list and the folded rows.
+#[derive(Clone, PartialEq)]
+pub(crate) struct OutKey {
+    uid: u64,
+    revision: u64,
+    slots: Vec<ObjectId>,
+    collapsed: Vec<ObjectId>,
+}
+
+/// One of the other selected objects in an Object Mode G, with everything a mouse event needs worked out ONCE when
+/// the move starts (their parents cannot move during it: a selected object's selected ancestors are left out), so an
+/// event is one multiply-add per object, not a pose lookup, a world matrix and a matrix inverse each.
+#[derive(Clone)]
+pub(crate) struct MoveOther {
+    pub(crate) id: ObjectId,
+    /// Its transform at the start (a move only changes the translation).
+    pub(crate) base: Transform,
+    /// Where its origin is in the world at the start.
+    pub(crate) org: V3,
+    /// The inverse of its parent's world matrix (`None` = top level: world space is its space).
+    pub(crate) par_inv: Option<Mat4>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Modal {
     pub(crate) obj: bool,
@@ -57,8 +80,12 @@ pub(crate) struct Modal {
     pub(crate) scl: V3,
     pub(crate) cv: Vec<V3>,
     pub(crate) sel: Vec<usize>,
-    /// Object G: the other selected objects that move with the active one, with their own start positions.
-    pub(crate) others: Vec<(usize, V3)>,
+    /// Object G: the other selected objects that move with the active one (see `MoveOther`).
+    pub(crate) others: Vec<MoveOther>,
+    /// Edit Mode G with proportional editing: the weights of the unpicked points that follow, for the radius they
+    /// were worked out with. They depend only on the start positions (`cv`), so ONE pass serves the whole move
+    /// (`forge_geometry::proportional_weights`); a new radius makes a new list.
+    pub(crate) prop: Option<(f32, std::rc::Rc<Vec<(usize, f32)>>)>,
     /// Set while an inset / bevel / loop cut runs (it rebuilds its result from this).
     pub(crate) pre: Option<Box<EditPre>>,
     /// Esc puts this back instead of only undoing the move: the mesh, selection and select mode from
@@ -141,6 +168,9 @@ pub(crate) struct Blender {
     pub(crate) rename: Option<(usize, String)>,
     /// Outliner: objects whose children are folded away, first visible row, and where the panel is (for the wheel and drops).
     pub(crate) collapsed: Vec<ObjectId>,
+    /// The outliner's rows (slot, depth) with the state they were made for (`Blender::outliner_rows`), so a frame
+    /// that changes nothing does not rebuild the list of every object.
+    pub(crate) out_rows: std::cell::RefCell<Option<(OutKey, std::rc::Rc<Vec<(usize, usize)>>)>>,
     pub(crate) out_scroll: usize,
     pub(crate) out_rect: Option<R4>,
     /// The scene file (Ctrl S writes here), the open file dialog, and whether the last Open / New already warned about unsaved changes.
@@ -243,6 +273,7 @@ impl Blender {
             clipboard: Clipboard::load(),
             rename: None,
             collapsed: vec![],
+            out_rows: std::cell::RefCell::new(None),
             out_scroll: 0,
             out_rect: None,
             file: None,

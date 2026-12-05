@@ -1,0 +1,31 @@
+#232: Shift+D / G with very many objects, and proportional editing on dense meshes.
+Headless, release build, 2 vCPU sandbox, one run each (noisy at the 10 % level). Nothing here was seen on screen or
+on a real GPU. Reproduce:
+  cargo run --release -p forge-core --example dup_objects_bench -- 1000 4000 10000 100000
+  cargo run --release -p forge-geometry --example prop_bench -- 10000 100000 1000000
+
+Object Mode, K selected cubes duplicated (the scene then holds 2K objects), then 60 mouse events of G, then undo.
+
+  K = 4000                    before      after
+  undo of the duplicate       87.8 ms      1.3 ms   (was quadratic: 1000 -> 5.0, 2000 -> 19.1, 4000 -> 87.8 ms)
+  K = 100000
+  names + ops                119.8 ms    121 ms
+  run the batch (one step)    65.3 ms     72 ms
+  undo of the duplicate     ~55 s est.    48 ms     (before: extrapolated from 4x per doubling, not run)
+  redo of the duplicate           n/a    101 ms
+  outliner rows, per frame    16.6 ms     26 ms     (one run noise; the app now caches it, see README)
+  60 G events                748.3 ms    480.6 ms   (12.5 -> 8.0 ms per event; the document side only)
+  close the drag group         6.0 ms     8.8 ms
+  undo of the whole drag     781.5 ms     6.7 ms    (the group kept one inverse per object per event)
+
+What is left at 100k objects: about 80 ns per object per event for the BTreeMap lookup in `SetTransforms`.
+
+Edit Mode G with proportional editing (O), radius 0.3, cube sphere, a share of the points picked.
+`old` = every unpicked point against every picked one on every mouse event.
+
+  points      picked   weights once    one event    old rule per event
+  10k         1 %          11.9 ms      0.061 ms        2.9 ms
+  100k        1 %          26.6 ms      0.83 ms       310.6 ms
+  100k        10 %         34.4 ms      0.92 ms     > 4e8 steps, not run
+  1M          1 %         337.6 ms      8.7 ms      > 4e8 steps, not run
+  1M          10 %       1156.7 ms      5.2 ms      > 4e8 steps, not run
