@@ -928,7 +928,7 @@ mod tests {
             }
         }
         let idx: Vec<u32> = (0..v.len() as u32).collect();
-        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: mesh.face_count() };
+        let mut out = GpuMesh { parts: vec![], triangles: 0, bytes: 0, points: pos.len(), faces: mesh.face_count(), last: vec![] };
         r.push_part(&mut out, &v, &idx, vec![]);
         out
     }
