@@ -10,7 +10,7 @@ use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
 use sage_patch::{exact_fit, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer};
-use forge_render::{GpuMesh, RenderParams, Renderer, ScreenView};
+use forge_render::{GpuMesh, GpuWire, RenderParams, Renderer, ScreenView};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -72,6 +72,11 @@ pub(crate) struct GpuView {
     imp_gpu: Option<(u32, GpuMesh)>,
     /// The edited mesh on the GPU: its geometry key, the fingerprint of its faces, the buffers.
     cube_gpu: Option<(Vec<u32>, u64, GpuMesh)>,
+    /// The edit mesh's edges as GPU lines (`Blender::gpu_wire_wanted`): hash of faces + loose edges, the geometry key the
+    /// points were written for, the buffers.
+    wire_gpu: Option<(u64, Vec<u32>, GpuWire)>,
+    /// The last picture was drawn with the GPU wire, so the CPU edit edges are skipped (`draw_edit`).
+    pub(crate) wire_on: bool,
     /// The other mesh objects of the scene, uploaded once per change of their world points (keyed by object).
     others_gpu: BTreeMap<ObjectId, (Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
@@ -119,6 +124,8 @@ impl GpuView {
             imp_gen: 0,
             imp_gpu: None,
             cube_gpu: None,
+            wire_gpu: None,
+            wire_on: false,
             others_gpu: BTreeMap::new(),
             pending: None,
             patch_on: false,
@@ -145,6 +152,7 @@ impl GpuView {
             self.retired.push(old);
         }
         self.key.clear();
+        self.wire_on = false;
     }
 
     /// Bytes of mesh vertex / index buffers held on the GPU (reported by the benchmark).
@@ -451,6 +459,12 @@ impl Blender {
         self.view.shading == 0 && self.view.xray
     }
 
+    /// Draw the edit edges with the GPU (`forge_render::GpuWire`, depth-tested by the GPU) instead of cutting them
+    /// against the CPU depth buffer: Scene > Patches > GPU Edit Wire, Edit Mode in a solid / material view.
+    pub(crate) fn gpu_wire_wanted(&self) -> bool {
+        self.gv("gpu_wire", 0.0) > 0.5 && self.gpu.on && !self.wire_only() && !self.gpu.patch_on && self.editing() && self.view.overlays && self.visible(self.mesh_slot)
+    }
+
     /// The edited mesh's points in world space for the GPU (empty when the mesh is hidden).
     fn gpu_world(&self, cube_vis: bool) -> Vec<Vec3> {
         if cube_vis {
@@ -601,7 +615,16 @@ impl Blender {
             && !self.view.xray
             && !self.gpu.has_import()
             && others.is_empty(); // the patch surface draws one mesh; with more in the scene the plain solid shows them all
-        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32, mr.unwrap_or(0)];
+        let wire_on = self.gpu_wire_wanted() && !use_patch;
+        let wire_key = {
+            let mut wh = forge_geometry::fast::Fp::new();
+            wh.u64(faces_key).usize(self.ed.mesh.loose.len());
+            for (a, c) in &self.ed.mesh.loose {
+                wh.usize(*a).usize(*c);
+            }
+            wh.finish()
+        };
+        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32, mr.unwrap_or(0), wire_on as u32];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
             pr.e[0], pr.e[1], pr.e[2], pr.b.r[0], pr.b.r[1], pr.b.r[2],
@@ -704,6 +727,7 @@ impl Blender {
                 self.gpu.settling = !self.gpu.patch_exact_done;
                 self.gpu.key = k;
             }
+            self.gpu.wire_on = false;
             return;
         }
         self.gpu.settling = false;
@@ -746,6 +770,30 @@ impl Blender {
                 self.gpu.others_gpu.insert(id, (key, renderer.upload(&m)));
             }
         }
+        // The GPU wire: the unique edges of the edit mesh as line indices over its points, written again when only the
+        // points moved (same faces and loose edges), dropped when the setting is off.
+        if wire_on && have_world {
+            let up_to_date = self.gpu.wire_gpu.as_ref().is_some_and(|w| w.0 == wire_key && w.1 == gk);
+            if !up_to_date {
+                let world = self.cube_world(&self.ed.mesh.pos);
+                let mut ok = false;
+                if let Some((k0, gk0, w)) = self.gpu.wire_gpu.as_mut() {
+                    if *k0 == wire_key && renderer.update_wire_points(w, &world) {
+                        gk0.clone_from(&gk);
+                        ok = true;
+                    }
+                }
+                if !ok {
+                    let n = world.len();
+                    let face_edges = forge_geometry::edit_visibility::unique_face_edges_cached(&self.ed.mesh.faces, faces_key);
+                    let mut edges: Vec<(u32, u32)> = face_edges.iter().copied().filter(|(a, c)| (*a as usize) < n && (*c as usize) < n).collect();
+                    edges.extend(self.ed.mesh.loose.iter().filter(|(a, c)| *a < n && *c < n).map(|(a, c)| (*a as u32, *c as u32)));
+                    self.gpu.wire_gpu = renderer.upload_wire(&world, &edges).map(|w| (wire_key, gk.clone(), w));
+                }
+            }
+        } else {
+            self.gpu.wire_gpu = None;
+        }
         drop(span_up);
         let mut meshes: Vec<&GpuMesh> = vec![];
         if cube_vis {
@@ -759,7 +807,13 @@ impl Blender {
         meshes.extend(self.gpu.others_gpu.values().map(|(_, m)| m));
 
         let span_draw = super::bench::span("gpu_draw_readback");
-        let mut pixels = renderer.render_view_uploaded(&meshes, &view, &params, w, h);
+        let wire = if wire_on { self.gpu.wire_gpu.as_ref().map(|w| &w.2) } else { None };
+        let mut pixels = match wire {
+            // The CPU wire colour: 0x0a0a0a on the shaded surface.
+            Some(wg) => renderer.render_view_wire(&meshes, &[wg], [10.0 / 255.0, 10.0 / 255.0, 10.0 / 255.0, 1.0], &view, &params, w, h),
+            None => renderer.render_view_uploaded(&meshes, &view, &params, w, h),
+        };
+        let wire_drawn = wire.is_some();
         drop(span_draw);
         let _span_img = super::bench::span("gpu_image");
         // gpui wants premultiplied BGRA; the renderer outputs premultiplied RGBA.
@@ -772,6 +826,7 @@ impl Blender {
         if let Some(old) = self.gpu.frame.replace(img) {
             self.gpu.retired.push(old);
         }
+        self.gpu.wire_on = wire_drawn;
         self.gpu.key = k;
     }
 }
