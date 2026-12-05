@@ -600,14 +600,14 @@ impl Blender {
     /// GPU) instead of cutting them against the CPU depth buffer: Scene > Patches > GPU Edit Wire, Edit Mode in a
     /// solid / material view.
     pub(crate) fn gpu_wire_wanted(&self) -> bool {
-        self.gv("gpu_wire", 0.0) > 0.5 && self.gpu.on && !self.wire_only() && !self.gpu.patch_on && self.editing() && self.view.overlays && self.visible(self.mesh_slot)
+        self.gpu_overlay_setting() && self.gpu.on && !self.wire_only() && !self.gpu.patch_on && self.editing() && self.view.overlays && self.visible(self.mesh_slot)
     }
 
     /// Object Mode in solid / material view with GPU Edit Wire on: the selected objects' orange outline is drawn by the GPU
     /// (thick depth-tested segments of the silhouette edges, `Renderer::upload_outline`) instead of being cut against the CPU
     /// depth fill. Same conditions as the CPU outline in `draw_cube`.
     pub(crate) fn gpu_outline_wanted(&self) -> bool {
-        self.gv("gpu_wire", 0.0) > 0.5
+        self.gpu_overlay_setting()
             && self.gpu.on
             && !self.gpu.patch_on
             && !self.editing()
