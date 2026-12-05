@@ -1068,7 +1068,7 @@ impl Blender {
                     }
                 }
                 if let Some(m) = self.mods.get(i) {
-                    jk.extend([i as u32, m.mode as u32, m.weld as u32]);
+                    jk.extend([i as u32, m.mode as u32, m.weld as u32, m.bevel as u32, m.segs as u32]);
                 }
                 if self.gpu.join_gpu.as_ref().is_none_or(|(old, _)| *old != jk) {
                     let mesh = self.join_eval(i).ok().and_then(|j| {

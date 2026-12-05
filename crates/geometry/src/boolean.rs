@@ -36,6 +36,8 @@ fn len(a: P) -> f64 { dot(a, a).sqrt() }
 struct Soup {
     /// Polygons with their own corner positions (welded at the end).
     polys: Vec<Vec<P>>,
+    /// Which mesh each polygon came from (0 = first, 1 = second); the seam runs where the two meet.
+    tags: Vec<u8>,
 }
 
 struct Side<'a> {
@@ -253,6 +255,12 @@ fn split_side(me: &Side, other: &Side, eps: f64) -> (Vec<(usize, Vec<P>)>, Vec<V
 
 /// `a` op `b`. Positions in, polygons out. `max_work` bounds (triangles of a) x (triangles of b).
 pub fn boolean(a_pos: &[[f32; 3]], a_faces: &[Vec<usize>], b_pos: &[[f32; 3]], b_faces: &[Vec<usize>], op: BoolOp, max_work: usize) -> Result<(Vec<[f32; 3]>, Vec<Vec<usize>>), String> {
+    boolean_seam(a_pos, a_faces, b_pos, b_faces, op, max_work).map(|(p, f, _)| (p, f))
+}
+
+/// [`boolean`] that also returns the **seam**: the edges (low, high) where a face of `a` meets a face of `b`, i.e. the line
+/// along which the two meshes were cut. A closed seam loop is what a bevel across the join runs along.
+pub fn boolean_seam(a_pos: &[[f32; 3]], a_faces: &[Vec<usize>], b_pos: &[[f32; 3]], b_faces: &[Vec<usize>], op: BoolOp, max_work: usize) -> Result<(Vec<[f32; 3]>, Vec<Vec<usize>>, Vec<(usize, usize)>), String> {
     let (a, b) = (Side::new(a_pos, a_faces), Side::new(b_pos, b_faces));
     if a.tris.is_empty() || b.tris.is_empty() {
         return Err("both meshes need faces".into());
@@ -261,7 +269,7 @@ pub fn boolean(a_pos: &[[f32; 3]], a_faces: &[Vec<usize>], b_pos: &[[f32; 3]], b
         return Err("too many faces for a boolean".into());
     }
     let eps = 1e-9 * a.scale().max(b.scale()) + 1e-12;
-    let mut soup = Soup { polys: vec![] };
+    let mut soup = Soup { polys: vec![], tags: vec![] };
     for (side, other, is_a) in [(&a, &b, true), (&b, &a, false)] {
         let (whole, pieces) = split_side(side, other, eps);
         let keep = |poly: &Vec<P>| -> Option<bool> {
@@ -278,26 +286,54 @@ pub fn boolean(a_pos: &[[f32; 3]], a_faces: &[Vec<usize>], b_pos: &[[f32; 3]], b
                 let mut p = poly;
                 if flip { p.reverse(); }
                 soup.polys.push(p);
+                soup.tags.push(if is_a { 0 } else { 1 });
             }
         }
     }
-    Ok(finish(soup, eps.max(1e-7 * a.scale().max(b.scale()))))
+    let (pos, faces, tags) = finish(soup, eps.max(1e-7 * a.scale().max(b.scale())));
+    let seam = seam_edges(&faces, &tags);
+    Ok((pos, faces, seam))
+}
+
+/// Edges (low, high) used by exactly two faces whose tags differ.
+fn seam_edges(faces: &[Vec<usize>], tags: &[u8]) -> Vec<(usize, usize)> {
+    let mut by_edge: HashMap<(usize, usize), Vec<u8>> = HashMap::new();
+    for (f, t) in faces.iter().zip(tags) {
+        for i in 0..f.len() {
+            let (a, c) = (f[i], f[(i + 1) % f.len()]);
+            by_edge.entry((a.min(c), a.max(c))).or_default().push(*t);
+        }
+    }
+    let mut seam: Vec<(usize, usize)> = by_edge.into_iter().filter(|(_, t)| t.len() == 2 && t[0] != t[1]).map(|(e, _)| e).collect();
+    seam.sort_unstable();
+    seam
+}
+
+/// Bevels `edges` of the mesh (width in the mesh's own units, `segments` rows, `round` = circular profile) with the edit
+/// mesh's bevel. Every edge must have two faces and touch ordinary closed corners; otherwise the reason comes back.
+pub fn bevel_edges(pos: &[[f32; 3]], faces: &[Vec<usize>], edges: &[(usize, usize)], width: f32, segments: usize, round: bool) -> Result<(Vec<[f32; 3]>, Vec<Vec<usize>>), String> {
+    let mut m = crate::EditMesh { pos: pos.to_vec(), faces: faces.to_vec(), ..Default::default() };
+    let mut sel = crate::Selection::default();
+    sel.edges.extend(edges.iter().copied());
+    m.bevel_with(&sel, width, segments, round)?;
+    Ok((m.pos, m.faces))
 }
 
 /// Weld, insert points that lie on a neighbour's edge, drop collapsed faces, compact.
-fn finish(soup: Soup, tol: f64) -> (Vec<[f32; 3]>, Vec<Vec<usize>>) {
+fn finish(soup: Soup, tol: f64) -> (Vec<[f32; 3]>, Vec<Vec<usize>>, Vec<u8>) {
     let key = |p: P| -> [i64; 3] { [(p[0] / tol).round() as i64, (p[1] / tol).round() as i64, (p[2] / tol).round() as i64] };
     let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
     let mut pos: Vec<P> = vec![];
     let mut faces: Vec<Vec<usize>> = vec![];
-    for poly in &soup.polys {
+    let mut tags: Vec<u8> = vec![];
+    for (poly, tag) in soup.polys.iter().zip(&soup.tags) {
         let mut f: Vec<usize> = vec![];
         for p in poly {
             let id = *ids.entry(key(*p)).or_insert_with(|| { pos.push(*p); pos.len() - 1 });
             if f.last() != Some(&id) { f.push(id); }
         }
         while f.len() > 1 && f.first() == f.last() { f.pop(); }
-        if f.len() >= 3 { faces.push(f); }
+        if f.len() >= 3 { faces.push(f); tags.push(*tag); }
     }
     // Spatial grid of the points for the edge insertion.
     let mut lo = [f64::MAX; 3];
@@ -346,7 +382,7 @@ fn finish(soup: Soup, tol: f64) -> (Vec<[f32; 3]>, Vec<Vec<usize>>) {
             *v = remap[*v];
         }
     }
-    (out_pos, faces)
+    (out_pos, faces, tags)
 }
 
 #[cfg(test)]
@@ -448,6 +484,67 @@ mod tests {
             match op {
                 BoolOp::Union => assert!(v > vs && v < vs + 1.0, "union {v} vs sphere {vs}"),
                 BoolOp::Difference => assert!(v < vs && v > vs - 1.0, "difference {v} vs sphere {vs}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_seam_is_a_closed_loop_between_the_two_meshes() {
+        let (ap, af) = cube([0.0; 3], 1.0);
+        let (bp, bf) = cube([0.5, 0.4, 0.3], 1.0);
+        let (p, f, seam) = boolean_seam(&ap, &af, &bp, &bf, BoolOp::Union, 1 << 20).unwrap();
+        assert!(seam.len() >= 6, "seam has {} edges", seam.len());
+        // Every point on the seam has exactly two seam edges: loops, no loose ends or forks.
+        let mut deg: HashMap<usize, usize> = HashMap::new();
+        for (a, c) in &seam {
+            *deg.entry(*a).or_default() += 1;
+            *deg.entry(*c).or_default() += 1;
+        }
+        assert!(deg.values().all(|d| *d == 2), "seam degrees {:?}", deg);
+        assert!(closed(&f) && !p.is_empty());
+        // Apart meshes have no seam.
+        let (cp, cf) = cube([5.0, 0.0, 0.0], 1.0);
+        let (_, _, none) = boolean_seam(&ap, &af, &cp, &cf, BoolOp::Union, 1 << 20).unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn bevel_along_the_seam_keeps_a_closed_surface() {
+        let sph = crate::quad_sphere(1.0, 2);
+        let (cp, cf) = cube([0.4, -0.45, -0.4], 1.0);
+        for op in [BoolOp::Union, BoolOp::Difference] {
+            let (p, f, seam) = boolean_seam(&sph.pos, &sph.faces, &cp, &cf, op, 1 << 22).unwrap();
+            assert!(!seam.is_empty());
+            let v0 = volume(&p, &f);
+            match bevel_edges(&p, &f, &seam, 0.04, 3, true) {
+                Ok((bp, bf)) => {
+                    assert!(closed(&bf), "{op:?}: bevelled surface is not closed");
+                    assert!(bf.len() > f.len(), "{op:?}: no rows were added");
+                    let v1 = volume(&bp, &bf);
+                    assert!((v1 - v0).abs() < 0.1 * v0.abs(), "{op:?}: volume {v1} vs {v0}");
+                }
+                Err(e) => panic!("{op:?}: bevel refused: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_along_the_seam_works_on_cubes_and_spheres_at_several_sizes() {
+        let (ap, af) = cube([0.0; 3], 1.0);
+        let (bp, bf) = cube([0.5, 0.4, 0.3], 1.0);
+        let s1 = crate::quad_sphere(1.0, 2);
+        let s2 = crate::quad_sphere(0.8, 2);
+        let s2p: Vec<[f32; 3]> = s2.pos.iter().map(|p| [p[0] + 0.9, p[1], p[2]]).collect();
+        let pairs = [("cubes", (&ap, &af), (&bp, &bf)), ("spheres", (&s1.pos, &s1.faces), (&s2p, &s2.faces))];
+        for (name, a, b) in pairs {
+            for op in [BoolOp::Union, BoolOp::Difference] {
+                let (p, f, seam) = boolean_seam(a.0, a.1, b.0, b.1, op, 1 << 22).unwrap();
+                for (w, s, round) in [(0.01, 1, false), (0.03, 3, true), (0.08, 4, true), (0.2, 2, true)] {
+                    let (bp2, bf2) = bevel_edges(&p, &f, &seam, w, s, round).unwrap_or_else(|e| panic!("{name} {op:?} w={w} s={s}: {e}"));
+                    assert!(closed(&bf2), "{name} {op:?} w={w} s={s}: not closed");
+                    assert!(bf2.len() > f.len());
+                    assert!((volume(&bp2, &bf2) - volume(&p, &f)).abs() < 0.05, "{name} {op:?} w={w}: volume moved");
+                }
             }
         }
     }
