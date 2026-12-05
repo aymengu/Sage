@@ -10,7 +10,7 @@ use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
 use sage_patch::{exact_fit, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer};
-use forge_render::{GpuMesh, GpuWire, RenderParams, Renderer, ScreenView};
+use forge_render::{GpuMesh, GpuWire, RenderParams, Renderer, ScreenView, WireStyle};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -77,6 +77,8 @@ pub(crate) struct GpuView {
     wire_gpu: Option<(u64, Vec<u32>, GpuWire)>,
     /// The last picture was drawn with the GPU wire, so the CPU edit edges are skipped (`draw_edit`).
     pub(crate) wire_on: bool,
+    /// Selection key the GPU point flags and picked edges of `wire_gpu` were written for (`None` = not written yet).
+    wire_marks: Option<u64>,
     /// The other mesh objects of the scene, uploaded once per change of their world points (keyed by object).
     others_gpu: BTreeMap<ObjectId, (Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
@@ -126,6 +128,7 @@ impl GpuView {
             cube_gpu: None,
             wire_gpu: None,
             wire_on: false,
+            wire_marks: None,
             others_gpu: BTreeMap::new(),
             pending: None,
             patch_on: false,
@@ -459,8 +462,14 @@ impl Blender {
         self.view.shading == 0 && self.view.xray
     }
 
-    /// Draw the edit edges with the GPU (`forge_render::GpuWire`, depth-tested by the GPU) instead of cutting them
-    /// against the CPU depth buffer: Scene > Patches > GPU Edit Wire, Edit Mode in a solid / material view.
+    /// The last picture holds the GPU wire, points and picked edges: the CPU draws none of them (`draw_edit`).
+    pub(crate) fn gpu_marks(&self) -> bool {
+        self.gpu.wire_on && self.gpu_wire_wanted()
+    }
+
+    /// Draw the edit edges, vertex points and picked edges with the GPU (`forge_render::GpuWire`, depth-tested by the
+    /// GPU) instead of cutting them against the CPU depth buffer: Scene > Patches > GPU Edit Wire, Edit Mode in a
+    /// solid / material view.
     pub(crate) fn gpu_wire_wanted(&self) -> bool {
         self.gv("gpu_wire", 0.0) > 0.5 && self.gpu.on && !self.wire_only() && !self.gpu.patch_on && self.editing() && self.view.overlays && self.visible(self.mesh_slot)
     }
@@ -624,7 +633,8 @@ impl Blender {
             }
             wh.finish()
         };
-        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32, mr.unwrap_or(0), wire_on as u32];
+        let sel_key = if wire_on { self.selection_key() } else { 0 };
+        let mut k: Vec<u32> = vec![w, h, s.to_bits(), self.view.shading as u32, self.view.xray as u32, pr.ortho as u32, self.gpu.imp_gen, use_patch as u32, patch_px.to_bits(), patch_heat as u32, mr.unwrap_or(0), wire_on as u32, sel_key as u32, (sel_key >> 32) as u32];
         for f in [
             pr.fp, pr.cx - area[0], pr.cy - area[1], pr.dist, mc[0], mc[1], mc[2],
             pr.e[0], pr.e[1], pr.e[2], pr.b.r[0], pr.b.r[1], pr.b.r[2],
@@ -789,10 +799,32 @@ impl Blender {
                     let mut edges: Vec<(u32, u32)> = face_edges.iter().copied().filter(|(a, c)| (*a as usize) < n && (*c as usize) < n).collect();
                     edges.extend(self.ed.mesh.loose.iter().filter(|(a, c)| *a < n && *c < n).map(|(a, c)| (*a as u32, *c as u32)));
                     self.gpu.wire_gpu = renderer.upload_wire(&world, &edges).map(|w| (wire_key, gk.clone(), w));
+                    self.gpu.wire_marks = None;
+                }
+            }
+            // Points (vertex mode only, like the CPU overlay; above DENSE_POINTS only the picked ones) and the picked
+            // edges, written again only when the selection changed.
+            if self.gpu.wire_marks != Some(sel_key) {
+                if let Some((_, _, wg)) = self.gpu.wire_gpu.as_mut() {
+                    let sel = &self.ed.select;
+                    let n = self.ed.mesh.pos.len();
+                    let mut flags = vec![0u32; n];
+                    if self.ed.mode == SelectMode::Vertex {
+                        let dense = n > DENSE_POINTS;
+                        for (i, f) in flags.iter_mut().enumerate() {
+                            *f = if sel.verts.get(i).copied().unwrap_or(false) { 2 } else if dense { 0 } else { 1 };
+                        }
+                    }
+                    let picked: Vec<(u32, u32)> = sel.edges.iter().map(|(a, c)| (*a as u32, *c as u32)).collect();
+                    if renderer.set_point_flags(wg, &flags) {
+                        renderer.set_picked_edges(wg, &picked);
+                        self.gpu.wire_marks = Some(sel_key);
+                    }
                 }
             }
         } else {
             self.gpu.wire_gpu = None;
+            self.gpu.wire_marks = None;
         }
         drop(span_up);
         let mut meshes: Vec<&GpuMesh> = vec![];
@@ -810,7 +842,11 @@ impl Blender {
         let wire = if wire_on { self.gpu.wire_gpu.as_ref().map(|w| &w.2) } else { None };
         let mut pixels = match wire {
             // The CPU wire colour: 0x0a0a0a on the shaded surface.
-            Some(wg) => renderer.render_view_wire(&meshes, &[wg], [10.0 / 255.0, 10.0 / 255.0, 10.0 / 255.0, 1.0], &view, &params, w, h),
+            Some(wg) => {
+                let rgb = |c: u32| [(c >> 16) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0];
+                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), point_px: 6.5 * s };
+                renderer.render_view_overlay(&meshes, &[wg], &style, &view, &params, w, h)
+            }
             None => renderer.render_view_uploaded(&meshes, &view, &params, w, h),
         };
         let wire_drawn = wire.is_some();
