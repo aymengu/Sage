@@ -23,7 +23,18 @@ fn main() {
                 titlebar: Some(TitlebarOptions { title: Some("Sage".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_window, cx| cx.new(|cx| Blender::new(cx)),
+            |window, cx| {
+                let view = cx.new(|cx| Blender::new(cx));
+                // The window's close button asks like File > Quit does: with unsaved changes only a second try closes.
+                let v = view.clone();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    v.update(cx, |b, cx| {
+                        cx.notify();
+                        b.discard_confirmed("Close")
+                    })
+                });
+                view
+            },
         )
         .unwrap();
         cx.activate(true);

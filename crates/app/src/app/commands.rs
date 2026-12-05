@@ -98,7 +98,11 @@ impl Blender {
             Cmd::SaveAs => self.save_cmd(true, cx),
             Cmd::Open => self.open_cmd(cx),
             Cmd::OpenRecent(i) => self.open_recent(i),
-            Cmd::Quit => cx.quit(),
+            Cmd::Quit => {
+                if self.discard_confirmed("Quit") {
+                    cx.quit();
+                }
+            }
             Cmd::UiUp => self.ui_step(1),
             Cmd::UiDown => self.ui_step(-1),
             Cmd::UiReset => self.ui_step(0),

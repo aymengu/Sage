@@ -46,14 +46,22 @@ impl Blender {
         }
     }
 
-    /// The first press with unsaved changes only warns; the second one goes ahead.
-    fn discard_confirmed(&mut self, what: &str) -> bool {
-        if !self.unsaved() || self.discard_ok {
-            self.discard_ok = false;
+    /// The first press with unsaved changes only warns; a second one soon after, with nothing changed in between,
+    /// goes ahead (`forge_core::DiscardGuard`).
+    pub(crate) fn discard_confirmed(&mut self, what: &str) -> bool {
+        if !self.unsaved() {
+            self.discard.clear();
             return true;
         }
-        self.discard_ok = true;
-        self.say(format!("Unsaved changes: press {what} again to discard them"));
+        // The working copy is not in the revision until it is committed: fingerprint it too.
+        let mut fp = forge_geometry::fast::Fp::new();
+        fp.points(&self.ed.mesh.pos);
+        fp.faces(&self.ed.mesh.faces);
+        let state = (self.proj.uid(), self.proj.revision() ^ fp.finish().rotate_left(17));
+        if self.discard.confirm(what, state, Instant::now()) {
+            return true;
+        }
+        self.say(format!("Unsaved changes: press {what} again within 5 s to discard them"));
         false
     }
 
@@ -111,7 +119,7 @@ impl Blender {
     fn write_file(&mut self, path: &Path) {
         match self.proj.save_as(path) {
             Ok(()) => {
-                self.discard_ok = false;
+                self.discard.clear();
                 self.file = Some(path.to_path_buf());
                 self.remember_file(path);
                 self.say(format!("Saved {}", path.display()));
@@ -204,7 +212,8 @@ impl Blender {
         self.meas.clear();
         self.frame = 1;
         self.playing = 0;
-        self.discard_ok = false;
+        self.discard.clear();
+        self.forget_scene_state();
         self.file = file;
     }
 }

@@ -76,6 +76,11 @@ impl Project {
     /// History is not saved (a loaded project starts with an empty undo stack). Meshes no object uses
     /// (left by delete / join / separate) are not written.
     pub fn save_file(&self, path: &std::path::Path) -> Result<(), LoadError> {
+        // JSON has no NaN / infinity (they are written as `null`, which does not load): refuse instead of replacing a
+        // good file with one that cannot be opened.
+        if let Some(what) = self.doc.non_finite() {
+            return Err(LoadError::Json(format!("{what} holds a number that is not finite; undo the last change and save again")));
+        }
         let io = |e: std::io::Error| LoadError::Io(e.to_string());
         let json = self.doc.without_unused_meshes().to_json().map_err(|e| LoadError::Json(e.to_string()))?;
         let mut tmp = path.as_os_str().to_owned();
@@ -264,6 +269,19 @@ impl Project {
     /// Call after the document was written somewhere (`save_as` does it): the current state is clean.
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.state);
+    }
+
+    /// How many undo steps are kept.
+    pub fn history_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Drop the OLDEST undo step (and the meshes its inverse holds). For an owner that limits how far back undo goes
+    /// (`Timeline`): without it every committed mesh edit stays in memory for the whole session.
+    pub fn forget_oldest_undo(&mut self) {
+        if !self.undo.is_empty() {
+            self.undo.remove(0);
+        }
     }
 
     pub fn clear_history(&mut self) {

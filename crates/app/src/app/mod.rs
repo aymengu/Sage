@@ -176,7 +176,7 @@ pub(crate) struct Blender {
     /// The scene file (Ctrl S writes here), the open file dialog, and whether the last Open / New already warned about unsaved changes.
     pub(crate) file: Option<std::path::PathBuf>,
     pub(crate) file_job: Option<(files::FileJob, Box<dyn FnMut() -> gpu_view::Pick>)>,
-    pub(crate) discard_ok: bool,
+    pub(crate) discard: forge_core::DiscardGuard,
     /// File > Open Recent: the scene files last saved or opened (kept in `recent.json`, see `files::config_file`).
     pub(crate) recent: RecentFiles,
     /// The title last given to the window (set only when it changes).
@@ -278,7 +278,7 @@ impl Blender {
             out_rect: None,
             file: None,
             file_job: None,
-            discard_ok: false,
+            discard: Default::default(),
             recent: files::load_recent(),
             title: String::new(),
             edit: false,
