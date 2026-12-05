@@ -347,12 +347,60 @@ pub fn silhouette_edges_cached(faces: &[Vec<usize>], front: &[bool], vert_count:
 
 /// Fingerprint of a face list alone (what `silhouette_edges_cached_keyed` and the normals cache are keyed on).
 pub fn faces_key(faces: &[Vec<usize>]) -> u64 {
-    Fp::new().faces(faces).finish()
+    // A big list is hashed in fixed-size blocks (the same blocks on every machine) on several threads, and the block
+    // hashes are folded in order. It is only a fingerprint: equal faces give the same value, a changed face a new one.
+    const BLOCK: usize = 1 << 16;
+    if faces.len() < 4 * BLOCK {
+        return Fp::new().faces(faces).finish();
+    }
+    let parts = block_hashes(faces, BLOCK, |c| Fp::new().faces(c).finish());
+    let mut h = Fp::new();
+    h.usize(faces.len());
+    for x in parts {
+        h.u64(x);
+    }
+    h.finish()
+}
+
+/// Hashes each `block`-sized run of `items` with `f`, on several threads when there are many runs; the hashes come
+/// back in block order.
+fn block_hashes<T: Sync>(items: &[T], block: usize, f: impl Fn(&[T]) -> u64 + Sync) -> Vec<u64> {
+    let blocks: Vec<&[T]> = items.chunks(block).collect();
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8).min(blocks.len()).max(1);
+    if threads == 1 {
+        return blocks.iter().map(|b| f(*b)).collect();
+    }
+    let per = blocks.len().div_ceil(threads);
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = blocks
+            .chunks(per)
+            .map(|group| {
+                let f = &f;
+                sc.spawn(move || group.iter().map(|b| f(*b)).collect::<Vec<u64>>())
+            })
+            .collect();
+        let mut out = Vec::with_capacity(blocks.len());
+        for h in hs {
+            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        out
+    })
 }
 
 /// Fingerprint of a point list alone.
 pub fn points_key(points: &[[f32; 3]]) -> u64 {
-    Fp::new().points(points).finish()
+    // Same scheme as `faces_key`: fixed blocks, several threads, block hashes folded in order.
+    const BLOCK: usize = 1 << 17;
+    if points.len() < 4 * BLOCK {
+        return Fp::new().points(points).finish();
+    }
+    let parts = block_hashes(points, BLOCK, |c| Fp::new().points(c).finish());
+    let mut h = Fp::new();
+    h.usize(points.len());
+    for x in parts {
+        h.u64(x);
+    }
+    h.finish()
 }
 
 /// `silhouette_edges_cached` with the face fingerprint (`faces_key(faces)`) already computed by the caller, so a
