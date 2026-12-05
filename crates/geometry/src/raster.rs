@@ -163,6 +163,50 @@ impl DepthBuffer {
         FaceProbe::Draw
     }
 
+    /// A buffer made from nearness values rendered elsewhere (the GPU's depth buffer): `near` holds `w * h` values,
+    /// row-major, one per cell, `-inf` where nothing was drawn. Cell `(i, j)` covers the same screen square as in a
+    /// buffer made by [`DepthBuffer::new`] with the same `x0, y0, cell`. The tilt (`slope`) the CPU fill gets from each
+    /// triangle's plane is taken from the neighbours: per axis the SMALLER of the two one-sided differences, so a
+    /// silhouette (one side far away) does not look like a steep face. Returns `None` when `near` is the wrong size.
+    pub fn from_nearness(x0: f32, y0: f32, cell: f32, w: usize, h: usize, near: Vec<f32>) -> Option<Self> {
+        if w == 0 || h == 0 || near.len() != w * h {
+            return None;
+        }
+        let mut slope = vec![0.0_f32; w * h];
+        let at = |x: usize, y: usize| near[y * w + x];
+        let step = |a: f32, b: f32| if a.is_finite() && b.is_finite() { (a - b).abs() } else { f32::INFINITY };
+        let axis = |lo: Option<f32>, hi: Option<f32>| match (lo, hi) {
+            (Some(l), Some(h)) => l.min(h),
+            (Some(v), None) | (None, Some(v)) => v,
+            (None, None) => 0.0,
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let c = at(x, y);
+                if !c.is_finite() {
+                    continue;
+                }
+                let side = |d: f32| if d.is_finite() { Some(d) } else { None };
+                let gx = axis(
+                    if x > 0 { side(step(c, at(x - 1, y))) } else { None },
+                    if x + 1 < w { side(step(c, at(x + 1, y))) } else { None },
+                );
+                let gy = axis(
+                    if y > 0 { side(step(c, at(x, y - 1))) } else { None },
+                    if y + 1 < h { side(step(c, at(x, y + 1))) } else { None },
+                );
+                slope[y * w + x] = gx + gy;
+            }
+        }
+        let cell = if cell.is_finite() && cell > 0.0 { cell } else { 1.0 };
+        Some(Self { x0, y0, cell, w, h, d: near, slope })
+    }
+
+    /// Cells across and down.
+    pub fn cells(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
     /// An empty buffer with the same rectangle and cell size.
     pub fn like(&self) -> Self {
         Self { x0: self.x0, y0: self.y0, cell: self.cell, w: self.w, h: self.h, d: vec![f32::NEG_INFINITY; self.d.len()], slope: vec![0.0; self.d.len()] }
@@ -717,5 +761,36 @@ mod tests {
                 assert_eq!(buf.probe_face(&sv, &f), old, "face {f:?} cell {cell}");
             }
         }
+    }
+
+    #[test]
+    fn nearness_from_outside_matches_the_cpu_fill_and_takes_tilt_from_neighbours() {
+        // The same tilted triangle, filled by `triangle` and given as a plain nearness image.
+        let mut cpu = DepthBuffer::new(0.0, 0.0, 16.0, 16.0, 1.0);
+        cpu.triangle([0.0, 0.0, 1.0], [16.0, 0.0, 1.0], [0.0, 16.0, 3.0]);
+        let near: Vec<f32> = (0..16 * 16).map(|k| cpu.d[k]).collect();
+        let img = DepthBuffer::from_nearness(0.0, 0.0, 1.0, 16, 16, near).unwrap();
+        assert_eq!(img.cells(), (16, 16));
+        // A point on the plane is visible, one clearly behind it is not, on both buffers.
+        for b in [&cpu, &img] {
+            assert!(b.visible(4.5, 4.5, 1.0 + 4.5 / 16.0 * 2.0, 1e-4));
+            assert!(!b.visible(4.5, 4.5, 0.5, 1e-4));
+        }
+        // The tilt is about the same as the plane's (dn/dy = 2/16 per cell), not a silhouette's.
+        let k = 8 * 16 + 8;
+        assert!((img.slope[k] - cpu.slope[k]).abs() < 0.05, "{} vs {}", img.slope[k], cpu.slope[k]);
+        // A step down to a far face does not count as tilt (the smaller side wins).
+        let mut near = vec![5.0_f32; 8 * 8];
+        for y in 0..8 {
+            for x in 4..8 {
+                near[y * 8 + x] = 1.0;
+            }
+        }
+        let step = DepthBuffer::from_nearness(0.0, 0.0, 1.0, 8, 8, near).unwrap();
+        assert_eq!(step.slope[3 * 8 + 3], 0.0);
+        // Empty cells stay empty and a wrong size is refused.
+        let hole = DepthBuffer::from_nearness(0.0, 0.0, 1.0, 2, 1, vec![f32::NEG_INFINITY, 2.0]).unwrap();
+        assert!(hole.visible(0.5, 0.5, -100.0, 0.0));
+        assert!(DepthBuffer::from_nearness(0.0, 0.0, 1.0, 2, 2, vec![0.0; 3]).is_none());
     }
 }

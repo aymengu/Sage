@@ -118,6 +118,21 @@ impl ScreenView {
         }
     }
 
+    /// What the overlay's CPU depth test calls nearness (`1 / z` in perspective, `-z` orthographic, `z` = distance along
+    /// `forward`) for a hardware depth value `d` in 0..1 as `render_depth` returns it; `-inf` where nothing was drawn
+    /// (`d >= 1`).
+    pub fn nearness_from_depth(&self, d: f32) -> f32 {
+        if !(d < 1.0) {
+            return f32::NEG_INFINITY;
+        }
+        if self.ortho {
+            -((d - 0.5) * 2.0 * self.far)
+        } else {
+            let (n, f) = (self.near, self.far);
+            (f - d * (f - n)) / (f * n)
+        }
+    }
+
     /// World -> clip matrix for a `width` x `height` target (wgpu depth range 0..1).
     pub fn view_proj(&self, width: f32, height: f32) -> Mat4 {
         let view = Mat4::from_cols(
@@ -609,6 +624,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
+    /// Depth only, one sample, no colour: `render_depth` (the depth the overlay's picking reads back).
+    depth_only: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
     picked_wire: wgpu::RenderPipeline,
     tint: wgpu::RenderPipeline,
@@ -731,6 +748,32 @@ impl Renderer {
         };
         let opaque = make("mesh_opaque", false);
         let translucent = make("mesh_translucent", true);
+        let depth_only = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh_depth_only"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                })],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+            multiview_mask: None,
+            cache: None,
+        });
 
         // The wire: line list over plain points, drawn after the solid in the same pass, blended, never written to
         // depth. wgpu allows no depth bias on lines, so `vs_wire` pulls the line toward the camera itself (z-fighting).
@@ -839,6 +882,7 @@ impl Renderer {
             queue,
             opaque,
             translucent,
+            depth_only,
             wire,
             picked_wire,
             tint,
@@ -1164,6 +1208,93 @@ impl Renderer {
         wire.tint_count = tris.len() as u32;
     }
 
+    /// The depth of `meshes` alone, no colour, no multisampling: `width * height` values row-major (row 0 on top), each
+    /// the hardware depth 0..1 at the pixel's centre, `1.0` where nothing is drawn. Turn a value into the overlay's
+    /// nearness with [`ScreenView::nearness_from_depth`]. Faces are not culled and nothing is shaded, so this costs a
+    /// vertex pass plus the rasteriser; the same `view` the picture was drawn with gives the depth of that picture.
+    pub fn render_depth(&self, meshes: &[&GpuMesh], view: &ScreenView, width: u32, height: u32) -> Vec<f32> {
+        let (width, height) = (width.max(1), height.max(1));
+        let g = Globals {
+            view_proj: view.view_proj(width as f32, height as f32).to_cols_array_2d(),
+            eye: [view.eye.x, view.eye.y, view.eye.z, if view.ortho { 0.0 } else { 1.0 }],
+            fwd: [view.forward.x, view.forward.y, view.forward.z, 0.0],
+            key_dir: [0.0; 4],
+            up: [0.0; 4],
+            sky: [0.0; 4],
+            ground: [0.0; 4],
+            base: [0.0; 4],
+            wire: [0.0; 4],
+            picked_wire: [0.0; 4],
+            tint: [0.0; 4],
+            point: [0.0; 4],
+            picked_point: [0.0; 4],
+            screen: [width as f32, height as f32, 0.0, 0.0],
+        };
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let depth = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth_only"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let dview = depth.create_view(&Default::default());
+        let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("depth_readback"),
+            size: (padded * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &dview,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.depth_only);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            for part in meshes.iter().flat_map(|m| m.parts.iter()) {
+                pass.set_vertex_buffer(0, part.verts.slice(..));
+                pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..part.count, 0, 0..1);
+            }
+        }
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &depth, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+            },
+            size,
+        );
+        self.queue.submit([enc.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map failed"));
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("map range");
+        let mut out = Vec::with_capacity((width * height) as usize);
+        for row in 0..height {
+            let s = (row * padded) as usize;
+            out.extend(data[s..s + (width * 4) as usize].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        }
+        drop(data);
+        readback.unmap();
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
@@ -1386,6 +1517,125 @@ mod tests {
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2);
         assert!(close(corner, BG), "corner should be background, got {corner:?}");
         assert!(!close(center, BG), "cube should cover the center, got {center:?}");
+    }
+
+    #[test]
+    fn render_depth_gives_the_distance_of_what_is_drawn() {
+        let r = match Renderer::new() {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let m = Mesh::cube(1.0);
+        let h = 1.0_f32; // `Mesh::cube(1.0)` reaches 1 on every axis
+        let gm = r.upload(&m);
+        let (w, hh) = (64u32, 64u32);
+        for ortho in [false, true] {
+            let view = ScreenView {
+                eye: Vec3::new(0.0, 0.0, -5.0),
+                right: Vec3::X,
+                up: Vec3::Y,
+                forward: Vec3::Z,
+                focal_px: 60.0,
+                center_px: [32.0, 32.0],
+                ortho,
+                dist: 5.0,
+                near: 0.05,
+                far: 1000.0,
+            };
+            let d = r.render_depth(&[&gm], &view, w, hh);
+            assert_eq!(d.len(), (w * hh) as usize);
+            let at = |x: u32, y: u32| view.nearness_from_depth(d[(y * w + x) as usize]);
+            // The corner sees nothing, the middle sees the front face, `5 - h` away.
+            assert_eq!(at(0, 0), f32::NEG_INFINITY);
+            let z = 5.0 - h;
+            let want = if ortho { -z } else { 1.0 / z };
+            let got = at(32, 32);
+            assert!((got - want).abs() < want.abs() * 1e-3, "ortho {ortho}: nearness {got}, wanted {want}");
+        }
+        // Nothing uploaded: all background.
+        let d = r.render_depth(&[], &ScreenView { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Y, forward: Vec3::Z, focal_px: 10.0, center_px: [4.0, 4.0], ortho: false, dist: 1.0, near: 0.05, far: 1000.0 }, 8, 8);
+        assert!(d.iter().all(|v| *v == 1.0));
+    }
+
+    /// The overlay's picking reads a depth buffer; the GPU's (`render_depth` + `DepthBuffer::from_nearness`) must tell
+    /// the same points hidden or visible as the CPU triangle fill, on a scene where one cube partly hides another.
+    #[test]
+    fn the_gpu_depth_buffer_agrees_with_the_cpu_fill() {
+        use forge_geometry::raster::{fill_projected, DepthBuffer};
+        let r = match Renderer::new() {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let cube = Mesh::cube(1.0);
+        let (mut pos, mut polys) = (vec![], vec![]);
+        for off in [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(1.4, 0.3, 2.5)] {
+            let base = pos.len() as u32;
+            pos.extend(cube.positions().iter().map(|p| *p + off));
+            polys.extend(cube.iter_faces().map(|f| f.iter().map(|&i| i + base).collect::<Vec<u32>>()));
+        }
+        let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
+        let two = Mesh::from_polygons(pos.clone(), &refs).unwrap();
+        let gm = r.upload(&two);
+        // An off-axis perspective view of 128 x 128 units, one buffer cell per 2 units (64 x 64 pixels on the GPU).
+        let (cell, units) = (2.0_f32, 128.0_f32);
+        let fwd = Vec3::new(0.25, 0.9, 0.35).normalize();
+        let right = fwd.cross(Vec3::Z).normalize();
+        let up = right.cross(fwd);
+        let eye = Vec3::new(0.0, -9.0, -3.0) - Vec3::new(0.0, -1.0, 0.0);
+        let mk = |k: f32| ScreenView { eye, right, up, forward: fwd, focal_px: 150.0 / k, center_px: [64.0 / k, 64.0 / k], ortho: false, dist: 9.0, near: 0.05, far: 1000.0 };
+        let (unit_view, gpu_view) = (mk(1.0), mk(cell));
+        let n = (units / cell) as u32;
+        let near: Vec<f32> = r.render_depth(&[&gm], &gpu_view, n, n).iter().map(|&d| gpu_view.nearness_from_depth(d)).collect();
+        let gpu = DepthBuffer::from_nearness(0.0, 0.0, cell, n as usize, n as usize, near).unwrap();
+        // The CPU buffer, filled the way the app does.
+        let sv: Vec<[f32; 3]> = pos
+            .iter()
+            .map(|p| {
+                let d = *p - unit_view.eye;
+                let q = Vec3::new(d.dot(right), d.dot(up), d.dot(fwd));
+                [unit_view.center_px[0] + q.x / q.z * unit_view.focal_px, unit_view.center_px[1] - q.y / q.z * unit_view.focal_px, 1.0 / q.z]
+            })
+            .collect();
+        let faces: Vec<Vec<usize>> = polys.iter().map(|f| f.iter().map(|&i| i as usize).collect()).collect();
+        let mut cpu = DepthBuffer::new(0.0, 0.0, units, units, cell);
+        assert!(fill_projected(&mut cpu, &sv, &faces).is_empty());
+        // Points all through the volume; hidden-or-visible must match nearly everywhere (the two rasterisers may differ
+        // on a cell the triangle edge only just touches).
+        let (mut total, mut differ, mut hidden) = (0, 0, 0);
+        let mut seed = 12345u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for _ in 0..4000 {
+            let p = Vec3::new(rnd() * 5.0 - 2.0, rnd() * 3.0 - 1.5, rnd() * 5.0 - 1.5);
+            let d = p - unit_view.eye;
+            let q = Vec3::new(d.dot(right), d.dot(up), d.dot(fwd));
+            if q.z < 0.2 {
+                continue;
+            }
+            let (x, y, nn) = (unit_view.center_px[0] + q.x / q.z * unit_view.focal_px, unit_view.center_px[1] - q.y / q.z * unit_view.focal_px, 1.0 / q.z);
+            if !(0.0..units).contains(&x) || !(0.0..units).contains(&y) {
+                continue;
+            }
+            let bias = nn.abs() * 0.004 + 1e-6;
+            total += 1;
+            hidden += !cpu.visible(x, y, nn, bias) as u32;
+            differ += (cpu.visible(x, y, nn, bias) != gpu.visible(x, y, nn, bias)) as u32;
+        }
+        assert!(total > 1500, "the sample should cover the screen: {total}");
+        assert!(hidden > 150 && hidden < total - 150, "the scene must hide some points and show some: {hidden} of {total} hidden");
+        eprintln!("gpu depth vs cpu fill: {differ} of {total} differ, {hidden} hidden");
+        assert!(differ * 100 <= total, "{differ} of {total} points are hidden on one buffer and visible on the other");
+        // The cubes' own corners: the front cube's are seen by both buffers, never hidden by themselves.
+        let seen = |b: &DepthBuffer, p: Vec3| {
+            let d = p - unit_view.eye;
+            let q = Vec3::new(d.dot(right), d.dot(up), d.dot(fwd));
+            let nn = 1.0 / q.z;
+            b.visible(unit_view.center_px[0] + q.x / q.z * unit_view.focal_px, unit_view.center_px[1] - q.y / q.z * unit_view.focal_px, nn, nn.abs() * 0.004 + 1e-6)
+        };
+        let both = pos.iter().filter(|&&p| seen(&cpu, p) == seen(&gpu, p)).count();
+        assert!(both >= pos.len() - 1, "corners: {both} of {} agree", pos.len());
     }
 
     #[test]

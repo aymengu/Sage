@@ -72,6 +72,9 @@ pub(crate) struct GpuView {
     imp_gpu: Option<(u32, GpuMesh)>,
     /// The edited mesh on the GPU: its geometry key, the fingerprint of its faces, the buffers.
     cube_gpu: Option<(Vec<u32>, u64, GpuMesh)>,
+    /// What `cube_gpu` was last written for: the edit mesh's (points, faces) fingerprints and where the object transform
+    /// sends the origin and the unit points. `Blender::gpu_edit_mesh` hands the mesh out only while both still match.
+    cube_for: Option<((u64, u64), [V3; 4])>,
     /// The edit mesh's edges as GPU lines (`Blender::gpu_wire_wanted`): hash of faces + loose edges, the geometry key the
     /// points were written for, the buffers.
     wire_gpu: Option<(u64, Vec<u32>, GpuWire)>,
@@ -144,6 +147,7 @@ impl GpuView {
             imp_gen: 0,
             imp_gpu: None,
             cube_gpu: None,
+            cube_for: None,
             wire_gpu: None,
             wire_on: false,
             wire_marks: None,
@@ -587,6 +591,19 @@ impl Blender {
         self.gv("gpu_wire", 0.0) > 0.5 && self.gpu.on && !self.wire_only() && !self.gpu.patch_on && self.editing() && self.view.overlays && self.visible(self.mesh_slot)
     }
 
+    /// Where the edit object's transform sends the origin and the three unit points (an affine map is fixed by them).
+    fn cube_unit_points(&self) -> [V3; 4] {
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|p| self.cube_t(p))
+    }
+
+    /// The edit mesh as the GPU holds it, only while it is the mesh as it is NOW (same points and faces, same object
+    /// transform): picking runs between frames and must never read a picture of an older mesh.
+    pub(crate) fn gpu_edit_mesh(&self) -> Option<&GpuMesh> {
+        let (fp, xf) = self.gpu.cube_for?;
+        let (_, _, mesh) = self.gpu.cube_gpu.as_ref()?;
+        (fp == self.edit_mesh_fp() && xf == self.cube_unit_points()).then_some(mesh)
+    }
+
     /// The edited mesh's points in world space for the GPU (empty when the mesh is hidden).
     fn gpu_world(&self, cube_vis: bool) -> Vec<Vec3> {
         if cube_vis {
@@ -914,6 +931,10 @@ impl Blender {
             if !moved {
                 self.gpu.cube_gpu = Some((gk.clone(), faces_key, renderer.upload_faces(&world, faces)));
             }
+        }
+        if have_world && self.gpu.cube_gpu.as_ref().is_some_and(|c| c.0 == gk) {
+            let v = (self.edit_mesh_fp(), self.cube_unit_points());
+            self.gpu.cube_for = Some(v);
         }
         if let Some(imp) = &self.gpu.imported {
             if self.gpu.imp_gpu.as_ref().map(|(g, _)| *g != self.gpu.imp_gen).unwrap_or(true) {
