@@ -47,6 +47,8 @@ pub(crate) enum Act {
     /// Join modifier: add every other selected mesh to its targets / remove target `.1` of row `.0`.
     ModTargetAdd(usize),
     ModTargetDel(usize, usize),
+    /// Join modifier row, mode: 0 Join (weld), 1 Union, 2 Difference.
+    ModJoinMode(usize, u8),
     Sec(&'static str),
     Toggle(&'static str),
     Set(&'static str, usize),
