@@ -338,8 +338,8 @@ fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[
     out
 }
 
-/// [`refresh_vertices`] written into `out` (same length as `sources`), so the caller can hand it the GPU staging
-/// memory directly instead of building a Vec that is copied again. Every entry is fully overwritten.
+/// [`refresh_vertices`] written into `out` (same length as `sources`), so the caller can reuse one buffer
+/// across calls instead of allocating a new Vec each time. Every entry is fully overwritten.
 fn refresh_vertices_into<P: Point, I: Index>(out: &mut [Vertex], pos: &[P], faces: &[Vec<I>], sources: &[Source]) {
     debug_assert_eq!(out.len(), sources.len());
     let fill = |out: &mut [Vertex], src: &[Source]| {
@@ -403,6 +403,8 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     samples: u32,
     info: String,
+    /// Vertex scratch reused by `update_points`, so a sculpt stroke does not allocate and zero tens of MB each time.
+    scratch: std::sync::Mutex<Vec<Vertex>>,
 }
 
 impl Renderer {
@@ -516,7 +518,7 @@ impl Renderer {
         let opaque = make("mesh_opaque", false);
         let translucent = make("mesh_translucent", true);
 
-        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples, info })
+        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples, info, scratch: std::sync::Mutex::new(Vec::new()) })
     }
 
     /// Render with the simple orbit camera and default look. Returns tightly packed
@@ -556,16 +558,10 @@ impl Renderer {
             return false;
         }
         for part in &mesh.parts {
-            // Fill the queue's staging memory in place: no 48 MB Vec (2M polys) and no second copy into staging.
-            let size = (part.sources.len() * std::mem::size_of::<Vertex>()) as u64;
-            if let Some(mut view) = wgpu::BufferSize::new(size).and_then(|n| self.queue.write_buffer_with(&part.verts, 0, n)) {
-                if let Ok(out) = bytemuck::try_cast_slice_mut::<u8, Vertex>(&mut view) {
-                    refresh_vertices_into(out, pos, faces, &part.sources);
-                    continue;
-                }
-            }
-            let verts = refresh_vertices(pos, faces, &part.sources);
-            self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&verts));
+            let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+            scratch.resize(part.sources.len(), Vertex { pos: [0.0; 3], normal: [0.0; 3] });
+            refresh_vertices_into(&mut scratch, pos, faces, &part.sources);
+            self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&scratch));
         }
         true
     }
