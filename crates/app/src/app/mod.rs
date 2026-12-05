@@ -298,6 +298,11 @@ impl Blender {
         *self.pv.get(k).unwrap_or(&d)
     }
 
+    /// Scene > Patches > GPU Edit Wire: the GPU draws the edit and Object Mode overlay (default ON; off = the CPU overlay).
+    pub(crate) fn gpu_overlay_setting(&self) -> bool {
+        self.gv("gpu_wire", 1.0) > 0.5
+    }
+
     pub(crate) fn sv(&mut self, k: &str, v: f32) {
         self.pv.insert(k.to_string(), v);
     }

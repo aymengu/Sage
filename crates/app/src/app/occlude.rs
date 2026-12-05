@@ -344,7 +344,7 @@ impl Blender {
     /// holds each of those meshes as it is NOW (else `None` and the caller fills on the CPU). Imported models are not
     /// part of it, as on the CPU.
     pub(crate) fn occluder_scene_gpu(&self, pr: &Proj) -> Option<Occluder> {
-        if self.view.xray || self.gv("gpu_wire", 0.0) <= 0.5 || !self.gpu.on || self.gpu.patch_on {
+        if self.view.xray || !self.gpu_overlay_setting() || !self.gpu.on || self.gpu.patch_on {
             return None;
         }
         let mut meshes: Vec<&GpuMesh> = vec![];
