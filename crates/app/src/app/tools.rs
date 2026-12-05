@@ -712,6 +712,10 @@ impl Blender {
 
     // ── sculpt ──
     pub(crate) fn sculpt_at(&mut self, area: R4, pt: [f32; 2], dl: [f32; 2]) {
+        // At a Multiresolution level a Draw / Clay stroke goes into the height tiles, not the cage points.
+        if self.multires_stroke(area, pt) {
+            return;
+        }
         let pr = self.proj(area);
         let rad = self.gv("brush_size", 100.0).max(4.0);
         let k = (self.gv("brush_str", 0.5) * 4.0 * 0.03).min(0.4);

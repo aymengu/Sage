@@ -9,7 +9,7 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use sage_patch::{exact_fit, short_count, Cage, GpuCage, PatchCtrl, PatchParams, PatchProjection, PatchRenderer};
+use sage_patch::{exact_fit, short_count, Cage, DispStore, GpuCage, PatchCtrl, PatchParams, PatchPick, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, GpuWire, RenderParams, Renderer, ScreenView, WireStyle};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -87,6 +87,18 @@ pub(crate) struct GpuView {
     patch: Option<PatchRenderer>,
     patch_failed: bool,
     patch_gpu: Option<(Vec<u32>, GpuCage)>,
+    /// Multires sculpt: the exact patches of `patch_gpu` (same key) for picking and dabs; `None` while only a preview is shown.
+    pick: Option<(Vec<u32>, PatchPick)>,
+    /// Multires sculpt: the height tiles per GPU-cage patch, the topology (faces fingerprint) they belong to, a counter
+    /// that moves with every change, and what was last given to the GPU (cage key, counter, tiles shown).
+    pub(crate) disp: DispStore,
+    disp_topo: u64,
+    disp_gen: u64,
+    disp_applied: Option<(Vec<u32>, u64, bool)>,
+    /// The last frame was drawn by the patch surface (a stroke can be picked on it).
+    patch_drawn: bool,
+    /// "Still fitting" was already shown for this wait.
+    disp_wait_said: bool,
     exact_job: Option<ExactJob>,
     /// One-line stats of the last patch frame, for the viewport overlay.
     pub(crate) patch_info: String,
@@ -135,6 +147,13 @@ impl GpuView {
             patch: None,
             patch_failed: false,
             patch_gpu: None,
+            pick: None,
+            disp: DispStore::new(),
+            disp_topo: 0,
+            disp_gen: 0,
+            disp_applied: None,
+            patch_drawn: false,
+            disp_wait_said: false,
             exact_job: None,
             patch_info: String::new(),
             patch_polys: None,
@@ -216,6 +235,55 @@ impl Blender {
         self.gpu.patch_on = true;
         self.gpu.drop_frame();
         self.say("Patch surface: on (Shift+P to switch back; perspective only, no X-ray, no import)");
+    }
+
+    /// A sculpt stroke at a Multiresolution level: a Draw / Clay dab goes into the height tiles (`DispStore`) instead
+    /// of moving cage points, so the sculpt survives SDiv changes and costs nothing on untouched patches. Returns
+    /// whether it handled the stroke; `false` = nothing to do here (no Multiresolution shown, the patch surface is not
+    /// what is on screen, or a Grab / Smooth brush, which still move cage points).
+    ///
+    /// The dab is picked on the base surface (`PatchPick`), its radius is the brush's screen radius at the hit and its
+    /// height a fraction of that radius (a guess, tune on screen). Not undoable, saved or baked yet (see the Handoff).
+    pub(crate) fn multires_stroke(&mut self, area: R4, pt: [f32; 2]) -> bool {
+        if self.multires_level().is_none() || !self.gpu.patch_drawn || !matches!(self.brush, 0 | 1 | 8) {
+            return false;
+        }
+        let ready = self.gpu.patch_exact_done && self.gpu.patch_gpu.as_ref().zip(self.gpu.pick.as_ref()).is_some_and(|((k, _), (pk, _))| k == pk);
+        if !ready {
+            // Only a quick preview is shown (the cage just changed): there are no exact patches to dab yet.
+            if !self.gpu.disp_wait_said {
+                self.gpu.disp_wait_said = true;
+                self.say("Multires: the exact surface is still being fitted, dab again in a moment");
+            }
+            return true;
+        }
+        self.gpu.disp_wait_said = false;
+        let pr = self.proj(area);
+        let (o, d) = if pr.ortho {
+            let a = (pt[0] - pr.cx) * pr.dist / pr.fp;
+            let b = -(pt[1] - pr.cy) * pr.dist / pr.fp;
+            ([0, 1, 2].map(|i| pr.e[i] + pr.b.r[i] * a + pr.b.u[i] * b), pr.b.f)
+        } else {
+            let a = (pt[0] - pr.cx) / pr.fp;
+            let b = -(pt[1] - pr.cy) / pr.fp;
+            (pr.e, [0, 1, 2].map(|i| pr.b.r[i] * a + pr.b.u[i] * b + pr.b.f[i]))
+        };
+        let rad_px = self.gv("brush_size", 100.0).max(4.0);
+        let k = (self.gv("brush_str", 0.5) * 4.0 * 0.03).min(0.4);
+        let sign = if self.gv("dir", 0.0) > 0.5 { -1.0_f32 } else { 1.0 };
+        let (ortho, dist, fp) = (pr.ortho, pr.dist, pr.fp);
+        let Some((_, pick)) = self.gpu.pick.as_ref() else { return true };
+        let hit = pick.dab_with(&mut self.gpu.disp, Vec3::from(o), Vec3::from(d), |h| {
+            // `d` has a forward component of 1, so `t` is the distance along the view direction.
+            let depth = if ortho { dist } else { h.t };
+            let radius = rad_px * depth.max(0.05) / fp;
+            (radius, sign * k * 0.25 * radius)
+        });
+        if hit.is_some() {
+            self.gpu.disp_gen += 1;
+            self.gpu.drop_frame();
+        }
+        true
     }
 
     /// The modifier stack changed: when a Multiresolution is shown at level 1 or more, make sure the patch renderer and the GPU
@@ -425,6 +493,7 @@ impl Blender {
         }
         let (cage, ctrl) = done;
         self.gpu.patch_exact_done = true;
+        self.gpu.pick = ctrl.as_ref().and_then(|c| PatchPick::new(&cage, c.clone())).map(|p| (key.clone(), p));
         let Some(patch) = self.gpu.patch.as_ref() else { return false };
         match patch.upload_exact(&cage, ctrl) {
             Ok(g) => {
@@ -687,7 +756,19 @@ impl Blender {
                 let no_creases = BTreeMap::new();
                 let cage = make_cage(&self.ed.mesh.faces, &world, if mr_no_creases { &no_creases } else { &self.ed.mesh.creases }, if live { 24 } else { 100 });
                 let old = self.gpu.patch_gpu.take().map(|(_, g)| g);
-                let up = cage.and_then(|c| if live { patch.upload_preview(&c, old) } else { patch.upload(&c) }.ok());
+                // The exact fit is done here (as `upload` would), so its patches can be kept for sculpting.
+                let mut pick = None;
+                let up = cage.and_then(|c| {
+                    if live {
+                        patch.upload_preview(&c, old)
+                    } else {
+                        let ctrl = exact_fit(&c);
+                        pick = ctrl.as_ref().and_then(|k| PatchPick::new(&c, k.clone()));
+                        patch.upload_exact(&c, ctrl)
+                    }
+                    .ok()
+                });
+                self.gpu.pick = pick.map(|p| (gk.clone(), p));
                 match up {
                     Some(g) => {
                         self.gpu.patch_gpu = Some((gk, g));
@@ -700,7 +781,30 @@ impl Blender {
                     }
                 }
             }
-            let Some((_, cage_gpu)) = self.gpu.patch_gpu.as_ref() else { return };
+            // Multires sculpt tiles. A different topology means the patch ids mean something else: drop them. Tiles go to
+            // the GPU cage when it is the exact one and the Multiresolution modifier is shown, and again whenever the
+            // GPU cage was rebuilt or the store changed.
+            if faces_key != self.gpu.disp_topo {
+                self.gpu.disp.clear();
+                self.gpu.disp_topo = faces_key;
+                self.gpu.disp_gen += 1;
+            }
+            let Some((cage_key, cage_gpu)) = self.gpu.patch_gpu.as_mut() else { return };
+            let mut tile_note = String::new();
+            if self.gpu.patch_exact_done && self.gpu.pick.as_ref().is_some_and(|(pk, _)| pk == cage_key) {
+                let want = (cage_key.clone(), self.gpu.disp_gen, mr.is_some());
+                if self.gpu.disp_applied.as_ref() != Some(&want) {
+                    let tiles = if mr.is_some() { self.gpu.disp.uploads() } else { vec![] };
+                    if let Err(e) = patch.set_displacement(cage_gpu, &tiles) {
+                        tile_note = format!("  (tiles refused: {e:?})");
+                    }
+                    self.gpu.disp_applied = Some(want);
+                }
+            }
+            let cage_gpu = &*cage_gpu;
+            if mr.is_some() && !self.gpu.disp.is_empty() && tile_note.is_empty() {
+                tile_note = format!("  {} sculpt tiles", self.gpu.disp.len());
+            }
             let camera = PatchProjection::from_screen(
                 view.eye, view.right, view.up, view.forward, view.focal_px, view.center_px, w as f32, h as f32, NR,
             )
@@ -714,7 +818,7 @@ impl Blender {
             // The budget controller moves the LOD scale between frames; a still camera would
             // otherwise freeze on its first, possibly far over-budget, frame.
             let converging = patch.lod_scale() != f.stats.lod_scale;
-            self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}{}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale, if self.gpu.patch_exact_done { "" } else { "  (preview)" });
+            self.gpu.patch_info = format!("{} quads  L{}  LOD x{:.1}{}{}", f.stats.drawn_quads as u64, f.stats.lmax, f.stats.lod_scale, if self.gpu.patch_exact_done { "" } else { "  (preview)" }, tile_note);
             // Polygons (quads): what was drawn this frame, and what the surface holds at its deepest level.
             self.gpu.patch_polys = Some((f.stats.drawn_quads, patch_count * 4f64.powi(f.stats.lmax as i32)));
             let mut pixels = f.rgba;
@@ -738,9 +842,11 @@ impl Blender {
                 self.gpu.key = k;
             }
             self.gpu.wire_on = false;
+            self.gpu.patch_drawn = true;
             return;
         }
         self.gpu.settling = false;
+        self.gpu.patch_drawn = false;
 
         let Some(renderer) = self.gpu.renderer.as_ref() else { return };
         let t0 = Instant::now();
