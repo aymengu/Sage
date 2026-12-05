@@ -7,7 +7,7 @@
 //! overlays. Grid, cube edges, gizmos and text stay on the display list so they line up.
 
 use crate::prelude::*;
-use forge_geometry::glam::Vec3;
+use forge_geometry::glam::{Mat3, Vec3};
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
 use sage_patch::{exact_fit, short_count, Cage, DispStore, GpuCage, TileDelta, PatchCtrl, PatchParams, PatchPick, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, GpuOutline, GpuWire, RenderParams, Renderer, ScreenView, WireStyle};
@@ -274,7 +274,8 @@ impl Blender {
     /// what is on screen, or a Grab / Smooth brush, which still move cage points).
     ///
     /// The dab is picked on the base surface (`PatchPick`), its radius is the brush's screen radius at the hit and its
-    /// height a fraction of that radius (a guess, tune on screen). Not undoable, saved or baked yet (see the Handoff).
+    /// height a fraction of that radius (a guess, tune on screen). Undoable, baked by Apply /
+    /// Del Lower (`bake_sculpt`), not saved yet (see the Handoff).
     pub(crate) fn multires_stroke(&mut self, area: R4, pt: [f32; 2]) -> bool {
         if self.multires_level().is_none() || !self.gpu.patch_drawn || !matches!(self.brush, 0 | 1 | 8) {
             return false;
@@ -360,6 +361,32 @@ impl Blender {
         self.gpu.drop_frame();
         self.say(if redo { "Redo sculpt stroke" } else { "Undo sculpt stroke" });
         true
+    }
+
+    /// Moves the points of the baked mesh `m` at `level` by the sculpt in the height tiles, so Apply / Del Lower keep it.
+    /// The tiles are measured on the cage the surface is drawn from (world space, no creases), rebuilt here so a hidden
+    /// or not yet refitted surface cannot give a stale one. Does nothing without tiles for this topology.
+    pub(crate) fn bake_sculpt(&self, m: &EditMesh, level: u32, pos: &mut [V3]) -> Result<(), String> {
+        if self.gpu.disp.is_empty() || self.gpu.disp_topo != self.edit_mesh_fp().1 {
+            return Ok(());
+        }
+        let fail = || "the sculpt cannot be baked on this mesh".to_string();
+        // World -> the mesh's space for directions: the object transform is affine.
+        let o = Vec3::from(self.cube_t([0.0; 3]));
+        let col = |a: V3| Vec3::from(self.cube_t(a)) - o;
+        let lin = Mat3::from_cols(col([1.0, 0.0, 0.0]), col([0.0, 1.0, 0.0]), col([0.0, 0.0, 1.0]));
+        if lin.determinant().abs() < 1e-9 {
+            return Err("the object has zero scale".into());
+        }
+        let inv = lin.inverse();
+        let world: Vec<Vec3> = self.cube_world(&m.pos).into_iter().map(Vec3::from).collect();
+        let cage = make_cage(&m.faces, &world, &BTreeMap::new(), 100).ok_or_else(fail)?;
+        let pick = exact_fit(&cage).and_then(|c| PatchPick::new(&cage, c)).ok_or_else(fail)?;
+        let offsets = sage_patch::multires::sculpt_offsets(&m.faces, level, &pick, &self.gpu.disp).filter(|o| o.len() == pos.len()).ok_or_else(fail)?;
+        for (p, d) in pos.iter_mut().zip(offsets) {
+            *p = (Vec3::from(*p) + inv * d).to_array();
+        }
+        Ok(())
     }
 
     /// Drop every height tile and the stroke history (another scene is being shown).
