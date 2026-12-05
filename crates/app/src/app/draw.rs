@@ -184,8 +184,8 @@ impl Blender {
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
         let wire_col = if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) };
         // The GPU already drew the edges into the solid image (`gpu_wire_wanted`, depth-tested there): the CPU does not
-        // cut them against its depth buffer; the same goes for picked edges, vertex points and the face tint. Face dots and the
-        // depth buffer used for picking stay on the CPU.
+        // cut them against its depth buffer; the same goes for picked edges, vertex points, X-ray face dots and the face
+        // tint. Only the depth buffer used for picking stays on the CPU.
         let gpu_wire = self.gpu_marks();
         let no_segs: std::rc::Rc<Vec<[f32; 4]>> = Default::default();
         let segs = if gpu_wire { &no_segs } else { ov.segs(self, pr) };
@@ -194,7 +194,7 @@ impl Blender {
         // once into one image (kept until the view, the mesh or the selection changes) and that is painted instead.
         let dense_dots = match self.ed.mode {
             SelectMode::Vertex if !gpu_wire => ov.points(self, pr).shown,
-            SelectMode::Face if self.view.xray => ov.face_dots(self, pr).len(),
+            SelectMode::Face if self.view.xray && !gpu_wire => ov.face_dots(self, pr).len(),
             _ => 0,
         };
         // With the GPU wire `segs` is empty, but the picked edges can still be many: they decide the dense image then.
@@ -222,7 +222,8 @@ impl Blender {
     fn edit_dots(&self, ov: &super::overlay_cache::EditOverlay, pr: &Proj) -> EditDots {
         let mut out = EditDots::default();
         match self.ed.mode {
-            SelectMode::Face if self.view.xray => {
+            // With the GPU wire the X-ray face dots are in the GPU image (`gpu_view.rs`), so the CPU draws none.
+            SelectMode::Face if self.view.xray && !self.gpu_marks() => {
                 let dots = ov.face_dots(self, pr);
                 if dots.len() > DENSE_POINTS {
                     for i in &self.ed.select.faces {

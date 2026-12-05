@@ -61,7 +61,7 @@ struct Globals {
     tint: [f32; 4],
     point: [f32; 4],
     picked_point: [f32; 4],
-    /// width, height, point size in physical pixels, unused
+    /// width, height, point size in physical pixels, face dot size in physical pixels
     screen: [f32; 4],
 }
 
@@ -597,6 +597,14 @@ pub struct GpuWire {
     /// Triangle indices of the picked faces (`set_tint_triangles`).
     tint: Option<wgpu::Buffer>,
     tint_count: u32,
+    /// X-ray face dots (`set_face_dots`): their own positions and flags, drawn without a depth test.
+    fdots: Option<FaceDots>,
+}
+
+struct FaceDots {
+    pos: wgpu::Buffer,
+    flags: wgpu::Buffer,
+    count: u32,
 }
 
 /// Colours (straight RGBA, alpha 1 = solid) and size of the GPU edit overlay. An alpha of 0 switches a part off.
@@ -610,6 +618,8 @@ pub struct WireStyle {
     pub tint: [f32; 4],
     /// Diameter of a point in physical pixels (0 = no points).
     pub point_px: f32,
+    /// Diameter of a face dot in physical pixels (0 = no face dots). They use `point` / `picked_point` colours.
+    pub face_dot_px: f32,
 }
 
 impl GpuWire {
@@ -630,6 +640,8 @@ pub struct Renderer {
     picked_wire: wgpu::RenderPipeline,
     tint: wgpu::RenderPipeline,
     points: wgpu::RenderPipeline,
+    /// Like `points` but with no depth test (X-ray face dots).
+    face_dots: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     samples: u32,
@@ -830,12 +842,12 @@ impl Renderer {
 
         // Points: one instance per mesh point (position + flag), a screen-space quad of 6 vertices each, round in the
         // fragment shader. Same depth rule as the wire.
-        let points = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh_points"),
+        let make_points = |label: &str, vs: &str, compare: wgpu::CompareFunction| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_point"),
+                entry_point: Some(vs),
                 compilation_options: Default::default(),
                 buffers: &[
                     Some(wgpu::VertexBufferLayout {
@@ -868,7 +880,7 @@ impl Renderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(compare),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -876,6 +888,9 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let points = make_points("mesh_points", "vs_point", wgpu::CompareFunction::LessEqual);
+        // X-ray face dots sit on the faces' middles and show through everything, like the CPU ones.
+        let face_dots = make_points("mesh_face_dots", "vs_face_dot", wgpu::CompareFunction::Always);
 
         Ok(Self {
             device,
@@ -887,6 +902,7 @@ impl Renderer {
             picked_wire,
             tint,
             points,
+            face_dots,
             globals,
             bind_group,
             samples,
@@ -1138,6 +1154,7 @@ impl Renderer {
             picked_count: 0,
             tint: None,
             tint_count: 0,
+            fdots: None,
         })
     }
 
@@ -1206,6 +1223,28 @@ impl Renderer {
         self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(tris));
         wire.tint = Some(buf);
         wire.tint_count = tris.len() as u32;
+    }
+
+    /// Replaces the X-ray face dots: one 3D position and one flag per dot (0 = not drawn, 1 = dot, 2 = picked dot, the
+    /// `point` / `picked_point` colours at `WireStyle::face_dot_px`). They are drawn with no depth test. An empty list,
+    /// a length mismatch or a list that would not fit this device clears them.
+    pub fn set_face_dots<P: Point>(&self, wire: &mut GpuWire, pos: &[P], flags: &[u32]) {
+        wire.fdots = None;
+        if pos.is_empty() || pos.len() != flags.len() || (pos.len() * 12) as u64 > self.device.limits().max_buffer_size {
+            return;
+        }
+        let pts: Vec<[f32; 3]> = pos.iter().map(|p| p.xyz()).collect();
+        let make = |label, data: &[u8]| {
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: data.len() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buf, 0, data);
+            buf
+        };
+        wire.fdots = Some(FaceDots { pos: make("face_dot_pos", bytemuck::cast_slice(&pts)), flags: make("face_dot_flags", bytemuck::cast_slice(flags)), count: pos.len() as u32 });
     }
 
     /// The depth of `meshes` alone, no colour, no multisampling: `width * height` values row-major (row 0 on top), each
@@ -1331,7 +1370,7 @@ impl Renderer {
             tint: premul(style.tint),
             point: premul(style.point),
             picked_point: premul(style.picked_point),
-            screen: [width as f32, height as f32, style.point_px.max(0.0), 0.0],
+            screen: [width as f32, height as f32, style.point_px.max(0.0), style.face_dot_px.max(0.0)],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -1451,6 +1490,16 @@ impl Renderer {
                         pass.set_vertex_buffer(0, w.points.slice(..));
                         pass.set_vertex_buffer(1, w.flags.slice(..));
                         pass.draw(0..6, 0..w.npoints as u32);
+                    }
+                }
+                if style.face_dot_px > 0.0 && (style.point[3] > 0.0 || style.picked_point[3] > 0.0) {
+                    pass.set_pipeline(&self.face_dots);
+                    for w in wires {
+                        if let Some(fd) = &w.fdots {
+                            pass.set_vertex_buffer(0, fd.pos.slice(..));
+                            pass.set_vertex_buffer(1, fd.flags.slice(..));
+                            pass.draw(0..6, 0..fd.count);
+                        }
                     }
                 }
             }
@@ -2086,6 +2135,7 @@ mod tests {
             picked_point: blue,
             tint: [0.0; 4],
             point_px: 11.0,
+            face_dot_px: 0.0,
         };
         let is_blue = |p: &[u8]| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
         let is_green = |p: &[u8]| p[1] > 200 && p[0] < 60 && p[2] < 60 && p[3] > 200;
@@ -2124,6 +2174,42 @@ mod tests {
         r.set_picked_edges(&mut wire, &[]);
         let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
         assert_eq!(count(&img, &is_green), 0);
+    }
+
+    #[test]
+    fn gpu_face_dots_show_through_the_solid() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (200u32, 200u32);
+        let m = Mesh::cube(1.0);
+        let edges = cube_edges(&m);
+        let view = app_view(0.7, 0.5, 8.0, Vec3::ZERO, 500.0, [100.0, 100.0], false);
+        let solid = r.upload(&m);
+        let mut wire = r.upload_wire(m.positions(), &edges).expect("wire fits");
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        let style = WireStyle { point: blue, picked_point: blue, face_dot_px: 16.0, ..Default::default() };
+        let is_blue = |p: &[u8]| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
+        let count = |im: &[u8]| im.chunks(4).filter(|p| is_blue(p)).count();
+        let draw = |wire: &GpuWire| r.render_view_overlay(&[&solid], &[wire], &style, &view, &transparent(), w, h);
+        assert_eq!(count(&draw(&wire)), 0, "no dots until set");
+        // A dot in the middle of the opaque cube is hidden by every face, a normal point there would not show: the
+        // face dot has no depth test.
+        r.set_face_dots(&mut wire, &[[0.0f32, 0.0, 0.0], [0.5, 0.5, 0.5]], &[2, 1]);
+        let n = count(&draw(&wire));
+        assert!(n > 200, "face dots show through the solid, got {n}");
+        // Flag 0 hides a dot; a length mismatch and an empty list clear them.
+        r.set_face_dots(&mut wire, &[[0.0f32, 0.0, 0.0]], &[0]);
+        assert_eq!(count(&draw(&wire)), 0);
+        r.set_face_dots(&mut wire, &[[0.0f32, 0.0, 0.0]], &[1, 1]);
+        assert_eq!(count(&draw(&wire)), 0);
+        r.set_face_dots(&mut wire, &[[0.0f32, 0.0, 0.0]], &[1]);
+        assert!(count(&draw(&wire)) > 100);
+        r.set_face_dots::<[f32; 3]>(&mut wire, &[], &[]);
+        assert_eq!(count(&draw(&wire)), 0);
+        // face_dot_px 0 switches them off.
+        r.set_face_dots(&mut wire, &[[0.0f32, 0.0, 0.0]], &[1]);
+        let off = WireStyle { face_dot_px: 0.0, ..style };
+        let img = r.render_view_overlay(&[&solid], &[&wire], &off, &view, &transparent(), w, h);
+        assert_eq!(count(&img), 0);
     }
 
     #[test]

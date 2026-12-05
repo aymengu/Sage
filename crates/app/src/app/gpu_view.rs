@@ -82,6 +82,8 @@ pub(crate) struct GpuView {
     pub(crate) wire_on: bool,
     /// Selection key the GPU point flags and picked edges of `wire_gpu` were written for (`None` = not written yet).
     wire_marks: Option<u64>,
+    /// Key (selection + geometry + dense flag) the X-ray face dots of `wire_gpu` were written for; 0 = none are there.
+    wire_dots: u64,
     /// The other mesh objects of the scene, uploaded once per change of their world points (keyed by object).
     others_gpu: BTreeMap<ObjectId, (Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
@@ -151,6 +153,7 @@ impl GpuView {
             wire_gpu: None,
             wire_on: false,
             wire_marks: None,
+            wire_dots: 0,
             others_gpu: BTreeMap::new(),
             pending: None,
             patch_on: false,
@@ -973,6 +976,7 @@ impl Blender {
                     edges.extend(self.ed.mesh.loose.iter().filter(|(a, c)| *a < n && *c < n).map(|(a, c)| (*a as u32, *c as u32)));
                     self.gpu.wire_gpu = renderer.upload_wire(&world, &edges).map(|w| (wire_key, gk.clone(), w));
                     self.gpu.wire_marks = None;
+                    self.gpu.wire_dots = 0;
                 }
             }
             // Points (vertex mode only, like the CPU overlay; above DENSE_POINTS only the picked ones) and the picked
@@ -1006,9 +1010,23 @@ impl Blender {
                     }
                 }
             }
+            // X-ray face dots (face mode only, like the CPU overlay): a fixed point on every face, worked out in the face's
+            // own plane (`interior_point_3d`), so they do not depend on the view. Written again when the selection or the
+            // geometry changed, cleared when the mode or X-ray leaves them.
+            let want_dots = self.ed.mode == SelectMode::Face && self.view.xray;
+            let dots_key = if want_dots { (sel_key ^ gkh.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15) | 1 } else { 0 };
+            if self.gpu.wire_dots != dots_key && self.gpu.wire_gpu.is_some() {
+                // Worked out before the wire is borrowed (`cube_world` borrows the whole app).
+                let (pos, flags) = if want_dots { self.face_dot_points() } else { (vec![], vec![]) };
+                if let Some((_, _, wg)) = self.gpu.wire_gpu.as_mut() {
+                    renderer.set_face_dots(wg, &pos, &flags);
+                    self.gpu.wire_dots = dots_key;
+                }
+            }
         } else {
             self.gpu.wire_gpu = None;
             self.gpu.wire_marks = None;
+            self.gpu.wire_dots = 0;
         }
         drop(span_up);
         let mut meshes: Vec<&GpuMesh> = vec![];
@@ -1028,7 +1046,7 @@ impl Blender {
             // The CPU wire colour: 0x0a0a0a on the shaded surface.
             Some(wg) => {
                 let rgb = |c: u32| [(c >> 16) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0];
-                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), tint: { let mut t = rgb(0xffa028); t[3] = 0.28; t }, point_px: 6.5 * s };
+                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), tint: { let mut t = rgb(0xffa028); t[3] = 0.28; t }, point_px: 6.5 * s, face_dot_px: 4.6 * s };
                 renderer.render_view_overlay(&meshes, &[wg], &style, &view, &params, w, h)
             }
             None => renderer.render_view_uploaded(&meshes, &view, &params, w, h),
@@ -1048,6 +1066,34 @@ impl Blender {
         }
         self.gpu.wire_on = wire_drawn;
         self.gpu.key = k;
+    }
+}
+
+impl Blender {
+    /// The X-ray face dots for the GPU wire: a world-space point on every face (above `DENSE_POINTS` faces only the picked
+    /// ones) and a flag per dot, 1 = dot, 2 = picked. Same spot as the CPU dots (`EditOverlay::face_dots`).
+    fn face_dot_points(&self) -> (Vec<V3>, Vec<u32>) {
+        let world = self.cube_world(&self.ed.mesh.pos);
+        let sel = &self.ed.select;
+        let dense = self.ed.mesh.faces.len() > DENSE_POINTS;
+        let mut pos: Vec<V3> = Vec::with_capacity(self.ed.mesh.faces.len());
+        let mut flags: Vec<u32> = Vec::with_capacity(self.ed.mesh.faces.len());
+        let mut p: Vec<V3> = Vec::with_capacity(8);
+        for (i, f) in self.ed.mesh.faces.iter().enumerate() {
+            let picked = sel.faces.contains(&i);
+            if dense && !picked {
+                continue;
+            }
+            p.clear();
+            p.extend(f.iter().filter_map(|k| world.get(*k).copied()));
+            if p.len() != f.len() || p.is_empty() {
+                continue;
+            }
+            let on_face = forge_geometry::polygon2d::interior_point_3d(&p).unwrap_or_else(|| mul(p.iter().fold([0.0_f32; 3], |a, q| add(a, *q)), 1.0 / p.len() as f32));
+            pos.push(on_face);
+            flags.push(if picked { 2 } else { 1 });
+        }
+        (pos, flags)
     }
 }
 

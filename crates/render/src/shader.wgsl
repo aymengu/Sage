@@ -77,8 +77,7 @@ struct PtOut {
 };
 
 // Points: one screen-space quad per instance, flag 0 = not drawn, 1 = point, 2 = picked point.
-@vertex
-fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @location(1) flag: u32) -> PtOut {
+fn point_vertex(vi: u32, pos: vec3<f32>, flag: u32, size: f32) -> PtOut {
     var o: PtOut;
     if (flag == 0u) {
         o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);   // outside the clip volume
@@ -92,13 +91,24 @@ fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @locati
     let k = corners[vi];
     var c = g.view_proj * vec4<f32>(pos, 1.0);
     c.z = c.z - 3e-5 * c.w;   // a little more than the wire, so a point wins over its own edges
-    let half = g.screen.z * 0.5;
+    let half = size * 0.5;
     c.x = c.x + k.x * half * 2.0 / g.screen.x * c.w;
     c.y = c.y + k.y * half * 2.0 / g.screen.y * c.w;
     o.pos = c;
     o.color = select(g.point, g.picked_point, flag >= 2u);
     o.k = k;
     return o;
+}
+
+@vertex
+fn vs_point(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @location(1) flag: u32) -> PtOut {
+    return point_vertex(vi, pos, flag, g.screen.z);
+}
+
+// Face dots: the same quads at their own size, drawn by a pipeline that does not depth-test (X-ray only).
+@vertex
+fn vs_face_dot(@builtin(vertex_index) vi: u32, @location(0) pos: vec3<f32>, @location(1) flag: u32) -> PtOut {
+    return point_vertex(vi, pos, flag, g.screen.w);
 }
 
 @fragment
