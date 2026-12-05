@@ -535,7 +535,8 @@ impl Blender {
             self.begin_xf(nm);
             // G moves every selected object together (not one whose parent is selected too: it follows that parent).
             let others: Vec<(usize, V3)> = if mode == 'g' && !self.ancestor_selected(i) {
-                self.sel_slots().into_iter().filter(|j| *j != i && self.exists(*j) && !self.ancestor_selected(*j)).map(|j| (j, self.obj_pos(j))).collect()
+                let ids = self.selected_ids();
+                self.sel_slots().into_iter().filter(|j| *j != i && self.exists(*j) && !self.ancestor_in(*j, &ids)).map(|j| (j, self.obj_pos(j))).collect()
             } else {
                 vec![]
             };
@@ -544,11 +545,31 @@ impl Blender {
         self.say(format!("{nm} - X / Y / Z axis, click or Enter confirm, Esc cancel"));
     }
 
+    /// Runs on every mouse move of a G / R / S. The modal carries whole-mesh data (`cv`: every start point, `sel`:
+    /// every moved index, `back`: a copy of the whole mesh from before an extrude / duplicate), so it must not be
+    /// cloned here: cloning it made each mouse event cost O(mesh) and a duplicate move got slower with every
+    /// polygon. The three are MOVED out of the modal for the length of the update and put back after it.
     pub(crate) fn modal_update(&mut self) {
-        let (Some(m), Some(area)) = (self.modal.clone(), self.vp) else { return };
-        if m.pre.is_some() {
+        let Some(mo) = self.modal.as_mut() else { return };
+        if mo.pre.is_some() {
             return self.edit_op_update();
         }
+        let cv = std::mem::take(&mut mo.cv);
+        let sel = std::mem::take(&mut mo.sel);
+        let back = mo.back.take();
+        let mut m = mo.clone();
+        m.cv = cv;
+        m.sel = sel;
+        self.modal_move(&m);
+        if let Some(mo) = self.modal.as_mut() {
+            mo.cv = m.cv;
+            mo.sel = m.sel;
+            mo.back = back;
+        }
+    }
+
+    fn modal_move(&mut self, m: &Modal) {
+        let Some(area) = self.vp else { return };
         let d = [self.mouse[0] - m.start[0], self.mouse[1] - m.start[1]];
         let pr = self.proj(area);
         let t = d[0] - d[1];

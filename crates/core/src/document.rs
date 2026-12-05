@@ -3,7 +3,7 @@ use crate::ids::{MeshId, ObjectId};
 use forge_geometry::{Mesh, MeshError};
 use forge_geometry::glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -253,6 +253,13 @@ impl Document {
         };
         (1u32..).map(|i| format!("{stem}.{i:03}")).find(|n| !taken(n)).expect("u32 range is not exhausted")
     }
+    /// Names for a whole batch of new objects (Shift+D on a selection, Separate): the taken names are collected
+    /// once. [`Document::unique_name_avoiding`] rescans every object for every candidate name, which made
+    /// naming K copies cost about K^3 (1000 copies 1.6 s, 3000 copies 40 s).
+    pub fn name_pool(&self) -> NamePool {
+        NamePool { taken: self.objects().map(|(_, o)| o.name.clone()).collect(), next: HashMap::new() }
+    }
+
     pub fn animation(&self, id: ObjectId) -> Option<&Animation> {
         self.animation.get(&id)
     }
@@ -409,5 +416,32 @@ impl Document {
     }
     pub(crate) fn set_selection(&mut self, ids: Vec<ObjectId>) {
         self.selection = ids;
+    }
+}
+
+/// The names taken by the document and by the batch being built; see [`Document::name_pool`].
+pub struct NamePool {
+    taken: HashSet<String>,
+    /// Per stem, the first `.NNN` number that may still be free (every lower one is taken: names are only added).
+    next: HashMap<String, u32>,
+}
+
+impl NamePool {
+    /// Same answer as [`Document::unique_name_avoiding`] with the batch's earlier names as `extra`: `base` when it
+    /// is free, else `stem.001`, `stem.002`... (the lowest free number), and the name is taken from then on.
+    pub fn unique(&mut self, base: &str) -> String {
+        if !self.taken.contains(base) {
+            self.taken.insert(base.to_string());
+            return base.to_string();
+        }
+        let stem = match base.rsplit_once('.') {
+            Some((stem, tail)) if tail.len() == 3 && tail.bytes().all(|b| b.is_ascii_digit()) => stem,
+            _ => base,
+        };
+        let start = self.next.get(stem).copied().unwrap_or(1);
+        let (i, name) = (start..).map(|i| (i, format!("{stem}.{i:03}"))).find(|(_, n)| !self.taken.contains(n)).expect("u32 range is not exhausted");
+        self.next.insert(stem.to_string(), i + 1);
+        self.taken.insert(name.clone());
+        name
     }
 }
