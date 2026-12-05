@@ -108,6 +108,30 @@ fn clip_segments(segs: Vec<[f32; 4]>, vp: Option<R4>) -> Segs {
     )
 }
 
+/// Splits `0..n` into one range per thread (a single range below `PAR_MIN` items) and joins what `f` returns, in
+/// order, so the result equals the serial `f(0..n)`.
+fn par_ranges<T: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
+    const PAR_MIN: usize = 50_000;
+    let threads = if n < PAR_MIN { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()).min(8) };
+    if threads <= 1 {
+        return f(0..n);
+    }
+    let per = n.div_ceil(threads);
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                let f = &f;
+                sc.spawn(move || f((t * per).min(n)..((t + 1) * per).min(n)))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for h in hs {
+            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        out
+    })
+}
+
 /// A cheap hash of a set of numbers, to tell a changed selection from the same one.
 fn hash_pairs<'a>(n: usize, it: impl Iterator<Item = &'a (usize, usize)>) -> u64 {
     let mut h = Fp::new();
@@ -144,21 +168,28 @@ impl EditOverlay {
         let verts = self.verts(b);
         let dense = edges.len() > DENSE_EDGES;
         // First pass: cheap, one projection per edge. Which edges are worth the (dearer) hidden-part cut?
-        let mut cand: Vec<(f32, u32)> = Vec::with_capacity(edges.len().min(1 << 20));
-        for (i, (a, c)) in edges.iter().enumerate() {
-            let Some(l) = pr.line(verts[*a], verts[*c]) else { continue };
-            if let Some(r) = b.vp {
-                // Wholly beyond one side of the viewport: nothing of it could show.
-                if (l[0] < r[0] && l[2] < r[0]) || (l[0] > r[0] + r[2] && l[2] > r[0] + r[2]) || (l[1] < r[1] && l[3] < r[1]) || (l[1] > r[1] + r[3] && l[3] > r[1] + r[3]) {
+        // Threaded over runs of edges (each edge is independent); the runs are joined in order, so `cand` is the
+        // same list the serial loop built.
+        let vp = b.vp;
+        let mut cand: Vec<(f32, u32)> = par_ranges(edges.len(), |r| {
+            let mut out = Vec::with_capacity(r.len().min(1 << 20));
+            for i in r {
+                let (a, c) = edges[i];
+                let Some(l) = pr.line(verts[a], verts[c]) else { continue };
+                if let Some(r) = vp {
+                    // Wholly beyond one side of the viewport: nothing of it could show.
+                    if (l[0] < r[0] && l[2] < r[0]) || (l[0] > r[0] + r[2] && l[2] > r[0] + r[2]) || (l[1] < r[1] && l[3] < r[1]) || (l[1] > r[1] + r[3] && l[3] > r[1] + r[3]) {
+                        continue;
+                    }
+                }
+                let len = (l[2] - l[0]).hypot(l[3] - l[1]);
+                if dense && len < DENSE_MIN_EDGE_PX {
                     continue;
                 }
+                out.push((len, i as u32));
             }
-            let len = (l[2] - l[0]).hypot(l[3] - l[1]);
-            if dense && len < DENSE_MIN_EDGE_PX {
-                continue;
-            }
-            cand.push((len, i as u32));
-        }
+            out
+        });
         if dense && cand.len() > MAX_DRAWN_EDGES {
             cand.select_nth_unstable_by(MAX_DRAWN_EDGES, |x, y| y.0.total_cmp(&x.0));
             cand.truncate(MAX_DRAWN_EDGES);
@@ -299,7 +330,7 @@ impl EditOverlay {
             let verts = self.verts(b);
             let _s = super::bench::span("edit_points");
             let dense = vis.iter().filter(|v| **v).count() > DENSE_POINTS;
-            let screen: Vec<[f32; 2]> = (0..verts.len()).map(|k| if vis[k] { pr.pt(verts[k]).unwrap_or([f32::NAN; 2]) } else { [f32::NAN; 2] }).collect();
+            let screen: Vec<[f32; 2]> = par_ranges(verts.len(), |r| r.map(|k| if vis[k] { pr.pt(verts[k]).unwrap_or([f32::NAN; 2]) } else { [f32::NAN; 2] }).collect());
             let shown = screen.iter().filter(|q: &&[f32; 2]| !q[0].is_nan()).count();
             Points { dense, shown, screen }
         })
