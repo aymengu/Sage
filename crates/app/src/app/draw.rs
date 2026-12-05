@@ -143,7 +143,9 @@ impl Blender {
         // selected object's silhouette (hidden where another object is in front of it). Kept between frames
         // until the view or the mesh changes (`overlay_cache.rs`).
         if v.shading != 0 && !v.xray && !self.wire_only() {
-            if sel {
+            // Like Blender, no selection outline while sculpting (it was the largest cost of a sculpt frame on a dense
+            // mesh: the depth fill + silhouette search after every stamp). View setting `sculpt_outline` = 1 brings it back.
+            if sel && (!self.sculpt || self.gv("sculpt_outline", 0.0) > 0.5) {
                 let (segs, paths) = self.outline_segments(pr);
                 d.lines_cached(&segs, 2.0, c(0xffa028), &paths);
             }
