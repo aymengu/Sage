@@ -750,40 +750,51 @@ impl Blender {
         // under the brush (`FrontDepth`), so the far side of the mesh, which projects into the same circle, is left alone.
         let xf = self.slot_xf(self.mesh_slot);
         let xfr = &xf;
-        let block_sum = |c: &[V3]| {
+        // One pass over every point: the centroid, the depth of the surface under the brush (`FrontDepth`), and the points
+        // that project inside the circle (index, screen distance, view depth). The stamp below then only visits those, so
+        // its cost follows the brush, not the mesh (#229; before, it projected every point a second time).
+        let block_sum = |base: usize, c: &[V3]| {
             let mut s = [0.0_f64; 3];
             let mut fd = FrontDepth::default();
-            for v in c {
+            let mut hits: Vec<(u32, f32, f32)> = Vec::new();
+            for (i, v) in c.iter().enumerate() {
                 s[0] += v[0] as f64;
                 s[1] += v[1] as f64;
                 s[2] += v[2] as f64;
                 let q = pr.q(xfr.apply(*v));
                 if pr.ok(q) {
                     let sp = pr.s(q);
-                    fd.add((sp[0] - pt[0]).hypot(sp[1] - pt[1]), rad, q[2]);
+                    let dd = (sp[0] - pt[0]).hypot(sp[1] - pt[1]);
+                    fd.add(dd, rad, q[2]);
+                    if dd <= rad {
+                        hits.push(((base + i) as u32, dd, q[2]));
+                    }
                 }
             }
-            (s, fd)
+            (s, fd, hits)
         };
-        let mut sums = vec![([0.0_f64; 3], FrontDepth::default()); n.div_ceil(BLOCK)];
+        type Block = ([f64; 3], FrontDepth, Vec<(u32, f32, f32)>);
+        let mut sums: Vec<Block> = (0..n.div_ceil(BLOCK)).map(|_| ([0.0; 3], FrontDepth::default(), Vec::new())).collect();
         if threads == 1 {
-            for (s, c) in sums.iter_mut().zip(pos.chunks(BLOCK)) {
-                *s = block_sum(c);
+            for (bi, (s, c)) in sums.iter_mut().zip(pos.chunks(BLOCK)).enumerate() {
+                *s = block_sum(bi * BLOCK, c);
             }
         } else {
             let per = sums.len().div_ceil(threads);
             let bs = &block_sum;
             std::thread::scope(|sc| {
-                for (ss, cs) in sums.chunks_mut(per).zip(pos.chunks(per * BLOCK)) {
+                for (ti, (ss, cs)) in sums.chunks_mut(per).zip(pos.chunks(per * BLOCK)).enumerate() {
                     sc.spawn(move || {
-                        for (s, c) in ss.iter_mut().zip(cs.chunks(BLOCK)) {
-                            *s = bs(c);
+                        for (bi, (s, c)) in ss.iter_mut().zip(cs.chunks(BLOCK)).enumerate() {
+                            *s = bs((ti * per + bi) * BLOCK, c);
                         }
                     });
                 }
             });
         }
-        let (tot, front) = sums.iter().fold(([0.0_f64; 3], FrontDepth::default()), |(a, f), (s, g)| ([a[0] + s[0], a[1] + s[1], a[2] + s[2]], f.merge(*g)));
+        // Blocks are in point order, so the hits are sorted by index.
+        let hits: Vec<(u32, f32, f32)> = sums.iter_mut().flat_map(|b| std::mem::take(&mut b.2)).collect();
+        let (tot, front) = sums.iter().fold(([0.0_f64; 3], FrontDepth::default()), |(a, f), (s, g, _)| ([a[0] + s[0], a[1] + s[1], a[2] + s[2]], f.merge(*g)));
         // The deepest a point may be and still be brushed: the surface under the centre plus 1.5 brush radii (world).
         let (ortho, dist, fp) = (pr.ortho, pr.dist, pr.fp);
         let cutoff = front.cutoff(|d| rad * (if ortho { dist } else { d.max(0.05) }) / fp);
@@ -795,16 +806,12 @@ impl Blender {
         let (rot, scl, par) = (self.cube_rot(), self.cube_scl(), self.parent_world(self.mesh_slot));
         let grab = matches!(self.brush, 2 | 6);
         let brush = self.brush;
-        let stamp = |chunk: &mut [V3]| {
-            for p in chunk.iter_mut() {
+        // `chunk` holds the points from index `first` on; `hs` the hits that fall in it.
+        let stamp = |chunk: &mut [V3], first: usize, hs: &[(u32, f32, f32)]| {
+            for &(i, dd, z) in hs {
+                let p = &mut chunk[i as usize - first];
                 let old = *p;
-                let q = pr.q(xf.apply(old));
-                if !pr.ok(q) || q[2] > cutoff {
-                    continue;
-                }
-                let s = pr.s(q);
-                let dd = (s[0] - pt[0]).hypot(s[1] - pt[1]);
-                if dd > rad {
+                if z > cutoff {
                     continue;
                 }
                 let t = 1.0 - dd / rad;
@@ -821,7 +828,7 @@ impl Blender {
                     }
                     3 => new = add(old, mul(sub(cen, old), (f * k * 2.0).min(1.0))),
                     2 | 6 if grab => {
-                        let depth = (if pr.ortho { pr.dist } else { q[2] }).max(0.05);
+                        let depth = (if pr.ortho { pr.dist } else { z }).max(0.05);
                         let kk = depth / pr.fp;
                         let w = [0, 1, 2].map(|n: usize| pr.b.r[n] * dl[0] * kk - pr.b.u[n] * dl[1] * kk);
                         let l0 = rotinv(Transform::world_dir_to_parent(par, Vec3::from(w)).to_array(), rot);
@@ -833,14 +840,19 @@ impl Blender {
                 *p = new.map(|x| x.clamp(-4.0, 4.0));
             }
         };
-        if threads == 1 {
-            stamp(&mut pos);
+        // A big brush over a dense mesh can still hit many points: split them by point range across threads.
+        if hits.len() < PAR_MIN || threads == 1 {
+            stamp(&mut pos, 0, &hits);
         } else {
             let per = n.div_ceil(threads);
             let st = &stamp;
+            let hr = &hits;
             std::thread::scope(|sc| {
-                for c in pos.chunks_mut(per) {
-                    sc.spawn(move || st(c));
+                for (ci, c) in pos.chunks_mut(per).enumerate() {
+                    let (lo, hi) = (ci * per, ci * per + c.len());
+                    let a = hr.partition_point(|h| (h.0 as usize) < lo);
+                    let b = hr.partition_point(|h| (h.0 as usize) < hi);
+                    sc.spawn(move || st(c, lo, &hr[a..b]));
                 }
             });
         }
