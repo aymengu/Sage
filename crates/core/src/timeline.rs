@@ -43,15 +43,18 @@ pub struct Timeline<S> {
     open: Option<u64>,
     /// How many of the oldest steps the limit has dropped so far (see [`Timeline::position`]).
     dropped: usize,
+    /// How many new steps have been pushed (undo / redo do not count; see [`Timeline::pushed`]).
+    pushed: usize,
 }
 
 impl<S> Timeline<S> {
     /// `limit` is the most steps kept (the oldest fall off).
     pub fn new(limit: usize) -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), open: None, dropped: 0 }
+        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), open: None, dropped: 0, pushed: 0 }
     }
 
     fn push_step(&mut self, snap: Option<S>, mesh: bool) {
+        self.pushed += 1;
         self.undo.push(Step { snap, mesh });
         if self.undo.len() > self.limit {
             self.undo.remove(0);
@@ -236,6 +239,7 @@ impl<S> Timeline<S> {
         self.redo.clear();
         self.open = None;
         self.dropped = 0;
+        self.pushed = 0;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -252,6 +256,12 @@ impl<S> Timeline<S> {
 
     /// Where the newest step sits in the whole history: `len()` plus the steps the limit has dropped. Unlike `len()` it still
     /// grows once the limit is reached, so it can mark "the state after step N" for things kept outside the timeline.
+    /// How many new steps were pushed since the last `clear`. Undo and redo leave it alone, so a value that changed means
+    /// a new step ended the redo chain.
+    pub fn pushed(&self) -> usize {
+        self.pushed
+    }
+
     pub fn position(&self) -> usize {
         self.dropped + self.undo.len()
     }
