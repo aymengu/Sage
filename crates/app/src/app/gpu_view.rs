@@ -88,6 +88,8 @@ pub(crate) struct GpuView {
     wire_dots: u64,
     /// The other mesh objects of the scene, uploaded once per change of their world points (keyed by object).
     others_gpu: BTreeMap<ObjectId, (Vec<u32>, GpuMesh)>,
+    /// The Join modifier's result in world space (key = base geometry + targets + settings), drawn in place of the base and its targets.
+    join_gpu: Option<(Vec<u32>, GpuMesh)>,
     pending: Option<Box<dyn FnMut() -> Pick>>,
     /// Patch-surface mode (Shift+P) and its renderer, created on first use.
     pub(crate) patch_on: bool,
@@ -165,6 +167,7 @@ impl GpuView {
             wire_marks: None,
             wire_dots: 0,
             others_gpu: BTreeMap::new(),
+            join_gpu: None,
             pending: None,
             patch_on: false,
             patch: None,
@@ -207,7 +210,7 @@ impl GpuView {
 
     /// Bytes of mesh vertex / index buffers held on the GPU (reported by the benchmark).
     pub(crate) fn mesh_bytes(&self) -> u64 {
-        let all = self.cube_gpu.iter().map(|c| &c.2).chain(self.imp_gpu.iter().map(|c| &c.1)).chain(self.others_gpu.values().map(|c| &c.1));
+        let all = self.cube_gpu.iter().map(|c| &c.2).chain(self.imp_gpu.iter().map(|c| &c.1)).chain(self.others_gpu.values().map(|c| &c.1)).chain(self.join_gpu.iter().map(|c| &c.1));
         all.map(GpuMesh::buffer_bytes).sum()
     }
 
@@ -734,7 +737,10 @@ impl Blender {
         self.gpu.settling = false;
         let cube_vis = self.visible(self.mesh_slot);
         // The other mesh objects of the scene, read from the document .
-        let others: Vec<(usize, ObjectId, Vec<u32>)> = self.others().into_iter().filter_map(|i| self.gpu_geometry(i).map(|(id, key)| (i, id, key))).collect();
+        // A Join modifier that shows its result: the base and its targets are not drawn, the joined mesh is (`join_view`).
+        let jv = self.join_view();
+        let hidden: Vec<usize> = jv.map(|i| self.join_slots(i)).unwrap_or_default();
+        let others: Vec<(usize, ObjectId, Vec<u32>)> = self.others().into_iter().filter(|i| !hidden.contains(i)).filter_map(|i| self.gpu_geometry(i).map(|(id, key)| (i, id, key))).collect();
         if !self.gpu.on || self.wire_only() || (!cube_vis && !self.gpu.has_import() && others.is_empty()) || area[2] < 2.0 || area[3] < 2.0 {
             if self.gpu.frame.is_some() {
                 self.gpu.drop_frame();
@@ -825,6 +831,7 @@ impl Blender {
             && !pr.ortho
             && !self.view.xray
             && !self.gpu.has_import()
+            && jv.is_none()
             && others.is_empty(); // the patch surface draws one mesh; with more in the scene the plain solid shows them all
         let wire_on = self.gpu_wire_wanted() && !use_patch;
         let wire_key = {
@@ -1051,6 +1058,30 @@ impl Blender {
                 self.gpu.others_gpu.insert(id, (key, renderer.upload(&m)));
             }
         }
+        // The Join result: worked out again only when the base, a target or a setting changed.
+        match jv {
+            Some(i) => {
+                let mut jk = gk.clone();
+                for s in &hidden {
+                    if let Some((_, k)) = self.gpu_geometry(*s) {
+                        jk.extend(k);
+                    }
+                }
+                if let Some(m) = self.mods.get(i) {
+                    jk.extend([i as u32, m.mode as u32, m.weld as u32]);
+                }
+                if self.gpu.join_gpu.as_ref().is_none_or(|(old, _)| *old != jk) {
+                    let mesh = self.join_eval(i).ok().and_then(|j| {
+                        let verts: Vec<Vec3> = self.cube_world(&j.pos).into_iter().map(Vec3::from).collect();
+                        let polys: Vec<Vec<u32>> = j.faces.iter().map(|f| f.iter().map(|k| *k as u32).collect()).collect();
+                        let refs: Vec<&[u32]> = polys.iter().map(|p| p.as_slice()).collect();
+                        Mesh::from_polygons(verts, &refs).ok()
+                    });
+                    self.gpu.join_gpu = mesh.map(|m| (jk, renderer.upload(&m)));
+                }
+            }
+            None => self.gpu.join_gpu = None,
+        }
         // The GPU wire: the unique edges of the edit mesh as line indices over its points, written again when only the
         // points moved (same faces and loose edges), dropped when the setting is off.
         if wire_on && have_world {
@@ -1125,7 +1156,11 @@ impl Blender {
         }
         drop(span_up);
         let mut meshes: Vec<&GpuMesh> = vec![];
-        if cube_vis {
+        // With a Join result on screen it replaces the base (a result that could not be worked out leaves the base drawn).
+        let joined = self.gpu.join_gpu.as_ref().map(|j| &j.1);
+        if let Some(m) = joined {
+            meshes.push(m);
+        } else if cube_vis {
             if let Some((_, _, m)) = &self.gpu.cube_gpu {
                 meshes.push(m);
             }

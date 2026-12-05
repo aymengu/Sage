@@ -507,6 +507,28 @@ impl Blender {
         }
     }
 
+    /// Mesh slots (other than the active one) that Join row `i` lists as targets.
+    pub(crate) fn join_slots(&self, i: usize) -> Vec<usize> {
+        let Some(m) = self.mods.get(i).filter(|m| m.kind == 2) else { return vec![] };
+        m.targets.iter().filter_map(|id| self.objs.iter().position(|o| o == id)).filter(|s| *s != self.mesh_slot && self.is_mesh(*s)).collect()
+    }
+
+    /// The Join row whose result the viewport draws instead of the base and its targets: the first shown one with a live target,
+    /// outside Edit Mode and only while the result is small enough to work out live (the same limits as the readout).
+    pub(crate) fn join_view(&self) -> Option<usize> {
+        if self.editing() || !self.visible(self.mesh_slot) || !self.is_mesh(self.mesh_slot) {
+            return None;
+        }
+        let i = self.mods.iter().position(|m| m.kind == 2 && m.show && !m.targets.is_empty())?;
+        let slots = self.join_slots(i);
+        if slots.is_empty() {
+            return None;
+        }
+        let live_max = if self.mods[i].mode == 0 { JOIN_LIVE_FACES } else { BOOL_LIVE_FACES };
+        let present: usize = slots.iter().map(|s| self.world_face_count(*s)).sum();
+        (self.ed.mesh.faces.len() + present <= live_max).then_some(i)
+    }
+
     /// Add every other selected mesh to the targets of Join row `i`.
     pub(crate) fn mod_target_add(&mut self, i: usize) {
         let base = self.mesh_slot;
