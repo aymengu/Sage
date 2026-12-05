@@ -7,6 +7,7 @@ struct Globals {
     sky: vec4<f32>,       // rgb = hemisphere colour from above
     ground: vec4<f32>,    // rgb = hemisphere colour from below
     base: vec4<f32>,      // rgb = surface colour, a = opacity
+    wire: vec4<f32>,      // premultiplied wire colour
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -43,4 +44,15 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let lit = g.base.rgb * (hemi + vec3<f32>(key));
     let a = g.base.a;
     return vec4<f32>(min(lit, vec3<f32>(1.0)) * a, a);   // premultiplied alpha
+}
+
+// Wire: the mesh's edges as lines over its points, one flat colour.
+@vertex
+fn vs_wire(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return g.view_proj * vec4<f32>(pos, 1.0);
+}
+
+@fragment
+fn fs_wire() -> @location(0) vec4<f32> {
+    return g.wire;
 }
