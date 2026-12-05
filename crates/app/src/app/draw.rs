@@ -183,7 +183,11 @@ impl Blender {
         }
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
         let wire_col = if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) };
-        let segs = ov.segs(self, pr);
+        // The GPU already drew the edges into the solid image (`gpu_wire_wanted`, depth-tested there): the CPU does not
+        // cut them against its depth buffer. Picked edges, points and the tint stay on the CPU for now.
+        let gpu_wire = self.gpu.wire_on && self.gpu_wire_wanted();
+        let no_segs: std::rc::Rc<Vec<[f32; 4]>> = Default::default();
+        let segs = if gpu_wire { &no_segs } else { ov.segs(self, pr) };
         let chosen = ov.chosen(self, pr);
         // A dense mesh has more edges and points than gpui can take as vector primitives every frame: they are drawn
         // once into one image (kept until the view, the mesh or the selection changes) and that is painted instead.
@@ -192,7 +196,9 @@ impl Blender {
             SelectMode::Face if self.view.xray => ov.face_dots(self, pr).len(),
             _ => 0,
         };
-        if segs.len() > RASTER_ABOVE || dense_dots > RASTER_ABOVE {
+        // With the GPU wire `segs` is empty, but the picked edges can still be many: they decide the dense image then.
+        let drawn_lines = if gpu_wire { chosen.as_ref().map_or(0, |c| c.0.len()) } else { segs.len() };
+        if drawn_lines > RASTER_ABOVE || dense_dots > RASTER_ABOVE {
             if self.draw_edit_image(d, &ov, pr, segs, chosen.as_ref().map(|c| &c.0), wire_col) {
                 return;
             }
@@ -259,7 +265,7 @@ impl Blender {
         }
         let (w, h) = (((area[2] * s).round() as u32).max(1), ((area[3] * s).round() as u32).max(1));
         let mut k = forge_geometry::fast::Fp::new();
-        k.u64(ov.key).u64(self.selection_key()).bool(self.view.xray).bool(self.wire_only()).usize(w as usize).usize(h as usize).f32(s);
+        k.u64(ov.key).u64(self.selection_key()).usize(segs.len()).bool(self.view.xray).bool(self.wire_only()).usize(w as usize).usize(h as usize).f32(s);
         let rgb = |col: u32| [(col >> 16) as u8, (col >> 8) as u8, col as u8];
         let wire = if self.wire_only() { rgb(0xf2f2f2) } else { rgb(0x0a0a0a) };
         let _ = wire_col;

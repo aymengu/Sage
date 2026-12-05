@@ -193,6 +193,7 @@ impl Blender {
                     self.p_check_on(d, cx, cw, y, "Fast Edit Preview", self.gpu.patch_fast, Act::Cmd(Cmd::PatchFast));
                     self.p_slider(d, cx, cw, y, "Detail (px)", "patch_px", 3.0, 1.0, 8.0, 1, "");
                     self.p_check(d, cx, cw, y, "LOD Heat Tint", "patch_heat", false);
+                    self.p_check(d, cx, cw, y, "GPU Edit Wire", "gpu_wire", false);
                     d.text(cx, *y + 8.0, "Smaller px = finer surface. Shift+P toggles.", 9.0, c(0x777777), 0);
                     *y += 18.0;
                 }
