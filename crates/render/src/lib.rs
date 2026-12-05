@@ -659,12 +659,20 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     samples: u32,
     info: String,
+    /// The device can copy a depth texture into a buffer (`render_depth`); a software or GL device may not.
+    depth_copy: bool,
     /// Vertex scratch reused by `update_points`, so a sculpt stroke does not allocate and zero tens of MB each time.
     scratch: std::sync::Mutex<Vec<Vertex>>,
 }
 
 impl Renderer {
     /// GPU name, backend, device type and driver, for benchmark reports.
+    /// Whether [`Renderer::render_depth`] works on this device. When it does not (some software and GL devices cannot copy
+    /// a depth texture into a buffer) calling it would be a wgpu validation panic: use the CPU depth fill instead.
+    pub fn can_render_depth(&self) -> bool {
+        self.depth_copy
+    }
+
     pub fn adapter_info(&self) -> &str {
         &self.info
     }
@@ -688,6 +696,7 @@ impl Renderer {
             .await
             .map_err(|_| RenderError::NoAdapter)?;
         let ai = adapter.get_info();
+        let depth_copy = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES);
         let info = format!("{} | {:?} | {:?} | driver {} {}", ai.name, ai.backend, ai.device_type, ai.driver, ai.driver_info);
         // The default limits cap a buffer at 256 MiB, which a mesh of a few million polygons passes: take what the
         // adapter really offers (`upload` splits anything bigger still).
@@ -958,6 +967,7 @@ impl Renderer {
             bind_group,
             samples,
             info,
+            depth_copy,
             scratch: std::sync::Mutex::new(Vec::new()),
         })
     }
@@ -1681,6 +1691,10 @@ mod tests {
             Ok(r) => r,
             Err(_) => return,
         };
+        // A device that cannot copy a depth texture into a buffer (some software devices) has nothing to check.
+        if !r.can_render_depth() {
+            return;
+        }
         let m = Mesh::cube(1.0);
         let h = 1.0_f32; // `Mesh::cube(1.0)` reaches 1 on every axis
         let gm = r.upload(&m);
@@ -1722,6 +1736,10 @@ mod tests {
             Ok(r) => r,
             Err(_) => return,
         };
+        // A device that cannot copy a depth texture into a buffer (some software devices) has nothing to check.
+        if !r.can_render_depth() {
+            return;
+        }
         let cube = Mesh::cube(1.0);
         let (mut pos, mut polys) = (vec![], vec![]);
         for off in [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(1.4, 0.3, 2.5)] {

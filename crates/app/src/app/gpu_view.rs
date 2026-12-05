@@ -135,6 +135,11 @@ pub(crate) struct GpuView {
 }
 
 impl GpuView {
+    /// The GPU copy of another mesh object and the geometry key it was uploaded for.
+    pub(crate) fn others_gpu_entry(&self, id: ObjectId) -> Option<(&Vec<u32>, &GpuMesh)> {
+        self.others_gpu.get(&id).map(|(k, m)| (k, m))
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             on: true,
