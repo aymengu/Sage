@@ -393,10 +393,18 @@ impl Blender {
         let sel = &self.ed.select;
         let mut h = Fp::new();
         h.usize(self.ed.mode as usize).usize(sel.verts.len());
-        for (k, on) in sel.verts.iter().enumerate() {
-            if *on {
-                h.usize(k);
+        // Most points are not picked: blocks with nothing picked are skipped by one `any` (vectorised), the hash
+        // sees the same indices in the same order as a plain walk.
+        let mut base = 0;
+        for blk in sel.verts.chunks(64) {
+            if blk.iter().any(|on| *on) {
+                for (j, on) in blk.iter().enumerate() {
+                    if *on {
+                        h.usize(base + j);
+                    }
+                }
             }
+            base += blk.len();
         }
         h.usize(sel.edges.len());
         for (a, b) in &sel.edges {
