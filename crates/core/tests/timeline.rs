@@ -620,3 +620,20 @@ fn position_keeps_counting_after_the_limit_drops_steps() {
     tl.clear();
     assert_eq!(tl.position(), 0);
 }
+
+#[test]
+fn pushed_counts_new_steps_not_undo_or_redo() {
+    let mut s = Sim::new(2);
+    s.mv();
+    s.mv();
+    s.mv();
+    assert_eq!(s.tl.pushed(), 3, "a step the limit dropped still counts as pushed");
+    assert!(s.undo());
+    assert!(s.redo());
+    assert_eq!(s.tl.pushed(), 3, "undo and redo are not new steps");
+    assert!(s.undo());
+    s.mv();
+    assert_eq!(s.tl.pushed(), 4, "a new step after an undo ends the redo chain and counts");
+    s.tl.clear();
+    assert_eq!(s.tl.pushed(), 0);
+}

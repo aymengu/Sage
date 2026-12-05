@@ -105,6 +105,8 @@ pub(crate) struct GpuView {
     /// in the `Timeline` (the store is not a document), so the marker orders them against its steps.
     pub(crate) disp_undo: Vec<(usize, TileDelta)>,
     pub(crate) disp_redo: Vec<(usize, TileDelta)>,
+    /// `Timeline::pushed` when the newest stroke went onto `disp_redo`: a new step since then ends the redo chain, as in the Timeline.
+    disp_redo_at: usize,
     /// A stroke is being recorded by `disp` (from its first dab to the mouse release).
     disp_recording: bool,
     disp_applied: Option<(Vec<u32>, u64, bool)>,
@@ -172,6 +174,7 @@ impl GpuView {
             disp: DispStore::new(),
             disp_undo: Vec::new(),
             disp_redo: Vec::new(),
+            disp_redo_at: 0,
             disp_recording: false,
             disp_topo: 0,
             disp_gen: 0,
@@ -338,11 +341,17 @@ impl Blender {
     /// since), it is undone / redone here and `true` is returned; otherwise the caller undoes a `Timeline` step.
     pub(crate) fn multires_undo_redo(&mut self, redo: bool) -> bool {
         let g = &mut self.gpu;
+        if redo && g.disp_redo_at != self.tl.pushed() {
+            g.disp_redo.clear();
+        }
         let (from, to) = if redo { (&mut g.disp_redo, &mut g.disp_undo) } else { (&mut g.disp_undo, &mut g.disp_redo) };
         if !from.last().is_some_and(|(n, _)| *n == self.tl.position()) {
             return false;
         }
         let Some((n, d)) = from.pop() else { return false };
+        if !redo {
+            g.disp_redo_at = self.tl.pushed();
+        }
         to.push((n, g.disp.swap(d)));
         g.disp_gen += 1;
         self.gpu.drop_frame();
