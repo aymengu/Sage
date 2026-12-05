@@ -417,9 +417,6 @@ impl Blender {
         self.ann.clear();
         self.meas.clear();
         self.tl.clear();
-        self.gpu.disp.clear();
-        self.gpu.disp_undo.clear();
-        self.gpu.disp_redo.clear();
         (self.proj, self.ed, self.objs) = cube_project();
         self.sculpt = false;
         self.edit = false;
@@ -433,5 +430,18 @@ impl Blender {
         self.view = View::new();
         self.frame = 1;
         self.playing = 0;
+        self.forget_scene_state();
+    }
+
+    /// App state that names things in the OLD scene, dropped by New and Open: height tiles and their undo, the modifier
+    /// stack (a Join row's targets are object ids, which the next scene reuses for other objects) and the extra selection.
+    pub(crate) fn forget_scene_state(&mut self) {
+        self.sel_more.clear();
+        self.mods.clear();
+        self.mod_sel = 0;
+        self.mod_orig = None;
+        self.drag = None;
+        self.forget_sculpt_tiles();
+        self.multires_changed();
     }
 }

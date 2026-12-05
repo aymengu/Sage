@@ -53,21 +53,28 @@ impl<S> Timeline<S> {
         Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), open: None, dropped: 0, pushed: 0 }
     }
 
-    fn push_step(&mut self, snap: Option<S>, mesh: bool) {
+    fn push_step(&mut self, project: &mut Project, snap: Option<S>, mesh: bool) {
         self.pushed += 1;
         self.undo.push(Step { snap, mesh });
-        if self.undo.len() > self.limit {
-            self.undo.remove(0);
+        self.trim(project);
+        self.redo.clear();
+    }
+
+    /// Drop steps past the limit, together with the project history that belonged to them.
+    fn trim(&mut self, project: &mut Project) {
+        while self.undo.len() > self.limit {
+            if self.undo.remove(0).mesh {
+                project.forget_oldest_undo();
+            }
             self.dropped += 1;
         }
-        self.redo.clear();
     }
 
     /// A step that changes app state only. Call it BEFORE the change with the state as it is now.
     /// (Closes an open [`Timeline::begin`] group first, so steps stay in the order they happened.)
     pub fn push(&mut self, project: &mut Project, before: S) {
         self.seal(project);
-        self.push_step(Some(before), false);
+        self.push_step(project, Some(before), false);
     }
 
     /// Start an undoable change whose document ops come later and often (an object drag, a slider):
@@ -79,7 +86,7 @@ impl<S> Timeline<S> {
         self.seal(project);
         project.begin_group(label);
         self.open = Some(project.revision());
-        self.push_step(Some(before), false);
+        self.push_step(project, Some(before), false);
     }
 
     /// Run a document op inside the open [`Timeline::begin`] group (it joins that step). With no
@@ -163,14 +170,14 @@ impl<S> Timeline<S> {
         match commit(ed, project, label) {
             Ok(changed) => {
                 if changed || before.is_some() {
-                    self.push_step(before, changed);
+                    self.push_step(project, before, changed);
                 }
                 Ok(changed)
             }
             Err(e) => {
                 ed.discard(project);
                 if before.is_some() {
-                    self.push_step(before, false);
+                    self.push_step(project, before, false);
                 }
                 Err(e)
             }
@@ -187,7 +194,7 @@ impl<S> Timeline<S> {
     pub fn execute(&mut self, project: &mut Project, label: &str, op: Box<dyn Op>, before: Option<S>) -> Result<(), OpError> {
         self.seal(project);
         project.execute_boxed(label, op)?;
-        self.push_step(before, true);
+        self.push_step(project, before, true);
         Ok(())
     }
 
@@ -226,10 +233,7 @@ impl<S> Timeline<S> {
             ed.refresh(project);
         }
         self.undo.push(Step { snap: current, mesh });
-        if self.undo.len() > self.limit {
-            self.undo.remove(0);
-            self.dropped += 1;
-        }
+        self.trim(project);
         Some(Moved { restore: step.snap, mesh })
     }
 
@@ -254,14 +258,14 @@ impl<S> Timeline<S> {
         self.undo.len()
     }
 
-    /// Where the newest step sits in the whole history: `len()` plus the steps the limit has dropped. Unlike `len()` it still
-    /// grows once the limit is reached, so it can mark "the state after step N" for things kept outside the timeline.
     /// How many new steps were pushed since the last `clear`. Undo and redo leave it alone, so a value that changed means
     /// a new step ended the redo chain.
     pub fn pushed(&self) -> usize {
         self.pushed
     }
 
+    /// Where the newest step sits in the whole history: `len()` plus the steps the limit has dropped. Unlike `len()` it still
+    /// grows once the limit is reached, so it can mark "the state after step N" for things kept outside the timeline.
     pub fn position(&self) -> usize {
         self.dropped + self.undo.len()
     }

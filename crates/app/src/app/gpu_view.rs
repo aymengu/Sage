@@ -362,6 +362,16 @@ impl Blender {
         true
     }
 
+    /// Drop every height tile and the stroke history (another scene is being shown).
+    pub(crate) fn forget_sculpt_tiles(&mut self) {
+        self.gpu.disp.clear();
+        self.gpu.disp_undo.clear();
+        self.gpu.disp_redo.clear();
+        self.gpu.disp_recording = false;
+        self.gpu.disp_gen += 1;
+        self.gpu.drop_frame();
+    }
+
     /// The modifier stack changed: when a Multiresolution is shown at level 1 or more, make sure the patch renderer and the GPU
     /// solid exist, and draw the next frame fresh.
     pub(crate) fn multires_changed(&mut self) {

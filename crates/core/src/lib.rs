@@ -6,6 +6,7 @@
 //! gives undo/redo, autosave, scripting and (later) collaboration for free.
 
 pub mod animation;
+pub mod discard;
 pub mod document;
 pub mod edit;
 pub mod eval;
@@ -20,6 +21,7 @@ pub mod timeline;
 pub mod tree;
 
 pub use animation::Animation;
+pub use discard::{DISCARD_WINDOW, DiscardGuard};
 pub use document::{CameraData, Document, LightData, LoadError, Object, ObjectKind, Transform};
 pub use edit::EditSession;
 pub use eval::{EvaluatedObject, evaluate_object, evaluate_object_at, evaluate_scene, evaluate_scene_at};

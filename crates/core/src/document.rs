@@ -422,6 +422,35 @@ impl Document {
         Ok(())
     }
 
+    /// The first thing holding a NaN or infinity, if any (such a document cannot be saved as JSON and read back).
+    pub fn non_finite(&self) -> Option<String> {
+        for o in self.objects.values() {
+            let t = &o.transform;
+            let kind_ok = match &o.kind {
+                ObjectKind::Camera(c) => c.fov_y_degrees.is_finite(),
+                ObjectKind::Light(l) => l.energy.is_finite() && l.color.iter().all(|c| c.is_finite()),
+                _ => true,
+            };
+            if !(t.translation.is_finite() && t.rotation.is_finite() && t.scale.is_finite() && kind_ok) {
+                return Some(format!("object {}", o.name));
+            }
+        }
+        if self.animation.values().any(|a| a.position_keys().any(|(_, p)| !p.is_finite())) {
+            return Some("a keyframe".into());
+        }
+        // Only meshes some object uses are written.
+        let used = self.objects.values().filter_map(|o| match &o.kind {
+            ObjectKind::Mesh(m) => self.meshes.get(m).map(|mesh| (o, mesh)),
+            _ => None,
+        });
+        for (o, mesh) in used {
+            if mesh.positions().iter().any(|p| !p.is_finite()) {
+                return Some(format!("the mesh of {}", o.name));
+            }
+        }
+        None
+    }
+
     // ---- writes (crate-private: reachable only via Ops) ----
     pub(crate) fn alloc_id(&mut self) -> u64 {
         let id = self.next_id;

@@ -180,7 +180,7 @@ fn the_limit_drops_the_oldest_steps_and_what_is_left_stays_aligned() {
     assert!(s.undo() && s.undo() && s.undo());
     assert!(!s.undo(), "the timeline ends where its oldest kept step ends");
     assert_eq!(s.state(), (0, 1.0, 1.0), "the dropped step stays applied");
-    assert!(s.p.can_undo(), "the project still remembers it, but nothing reaches it");
+    assert!(!s.p.can_undo(), "the project forgets it too: nothing could reach it, so it only held memory");
     assert!(s.redo() && s.redo() && s.redo());
     assert_eq!(s.state(), (0, 4.0, 4.0));
 }
