@@ -1139,8 +1139,11 @@ impl Blender {
                 let rgb = |c: u32| [(c >> 16) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0];
                 // The CPU outline is 2 UI units wide, orange 0xffa028.
                 let style = WireStyle { outline: rgb(0xffa028), outline_px: 2.0 * s, ..Default::default() };
+                // CPU work (silhouette search over the whole mesh, then a buffer upload): timed apart so the report does not count it as GPU.
+                let span_ol = super::bench::span("outline_gpu_prep");
                 let segs = self.outline_world_segments(&pr);
                 let outline = renderer.upload_outline(&segs);
+                drop(span_ol);
                 let outs: Vec<&GpuOutline> = outline.iter().collect();
                 renderer.render_view_outline(&meshes, &[], &outs, &style, &view, &params, w, h)
             }
