@@ -33,8 +33,9 @@ pub(crate) struct Points {
 /// What the overlay needs from the edit mesh for one view.
 pub(crate) struct EditOverlay {
     pub(crate) key: u64,
-    /// The depth buffer of the edit mesh (`None` in X-ray, or before the viewport is known).
-    pub(crate) occ: Option<Occluder>,
+    /// The depth buffer of the edit mesh (`None` in X-ray, or before the viewport is known). Built on first use
+    /// (`occ`): with GPU Edit Wire the frame itself never needs it, only picking and the CPU overlay do.
+    occ: OnceCell<Option<Occluder>>,
     verts: OnceCell<Vec<V3>>,
     topo: OnceCell<Topo>,
     segs: OnceCell<Segs>,
@@ -147,6 +148,19 @@ fn hash_pairs<'a>(n: usize, it: impl Iterator<Item = &'a (usize, usize)>) -> u64
 }
 
 impl EditOverlay {
+    /// The depth buffer of the edit mesh for this view, filled the first time something asks (picking, the CPU
+    /// overlay); `None` in X-ray or before the viewport is known.
+    pub(crate) fn occ(&self, b: &Blender, pr: &Proj) -> Option<&Occluder> {
+        self.occ
+            .get_or_init(|| {
+                let t = Instant::now();
+                let occ = b.occluder_from(pr, self.verts(b), &b.ed.mesh.faces);
+                b.ovc.prof.occluder_ms.set(t.elapsed().as_secs_f32() * 1e3);
+                occ
+            })
+            .as_ref()
+    }
+
     /// The edit mesh's points in world space (the object transform applied), once per view.
     pub(crate) fn verts(&self, b: &Blender) -> &[V3] {
         self.verts.get_or_init(|| b.cube_world(&b.ed.mesh.pos))
@@ -156,7 +170,7 @@ impl EditOverlay {
     pub(crate) fn topo(&self, b: &Blender, pr: &Proj) -> &Topo {
         self.topo.get_or_init(|| {
             let _s = super::bench::span("edit_topo");
-            b.edit_topo_with(pr, self.verts(b), self.occ.as_ref())
+            b.edit_topo_with(pr, self.verts(b), self.occ(b, pr))
         })
     }
 
@@ -201,7 +215,7 @@ impl EditOverlay {
         }
         // The hidden-part cut of each chosen edge (a run of depth-buffer samples) is independent of the others, so the
         // runs of `cand` go to threads and their segments are joined in order: the same list as the serial loop.
-        let occ = self.occ.as_ref();
+        let occ = self.occ(b, pr);
         let cand = &cand;
         let out: Vec<[f32; 4]> = par_ranges_min(cand.len(), 20_000, |r| {
             let mut out: Vec<[f32; 4]> = Vec::with_capacity(r.len());
@@ -260,7 +274,7 @@ impl EditOverlay {
         let verts = self.verts(b);
         let mut out = vec![];
         for (a, c) in sel.iter().filter(|e| seen.contains(*e)) {
-            match &self.occ {
+            match self.occ(b, pr) {
                 Some(o) => o.segments_into(pr, verts[*a], verts[*c], &mut out),
                 None => out.extend(pr.line(verts[*a], verts[*c])),
             }
@@ -310,7 +324,7 @@ impl EditOverlay {
         for i in sel {
             let Some(f) = b.ed.mesh.faces.get(*i) else { continue };
             let p: Vec<V3> = f.iter().map(|k| verts[*k]).collect();
-            if self.occ.as_ref().is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
+            if self.occ(b, pr).is_some_and(|o| !o.face_mostly_visible(pr, &p)) {
                 continue;
             }
             if let Some(poly) = pr.poly(&p) {
@@ -483,14 +497,12 @@ impl Blender {
                 return ov.clone();
             }
         }
-        let t = Instant::now();
-        // The world points are needed by the occluder and by everything drawn after it: work them out once.
+        // The world points are needed by the occluder and by everything drawn after it: work them out once. The
+        // occluder itself waits until something reads it (`EditOverlay::occ`).
         let verts = self.cube_world(&self.ed.mesh.pos);
-        let occ = self.occluder_from(pr, &verts, &self.ed.mesh.faces);
-        self.ovc.prof.occluder_ms.set(t.elapsed().as_secs_f32() * 1e3);
         let ov = Rc::new(EditOverlay {
             key,
-            occ,
+            occ: OnceCell::new(),
             verts: OnceCell::from(verts),
             topo: OnceCell::new(),
             segs: OnceCell::new(),
