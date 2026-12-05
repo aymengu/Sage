@@ -605,3 +605,18 @@ mod delete_and_add {
         assert_eq!(p.doc().object(l).unwrap(), &Object::default_light());
     }
 }
+
+#[test]
+fn position_keeps_counting_after_the_limit_drops_steps() {
+    let mut p = Project::new();
+    let mut tl: Timeline<i32> = Timeline::new(3);
+    let mut seen = Vec::new();
+    for i in 0..6 {
+        tl.push(&mut p, i);
+        seen.push(tl.position());
+    }
+    assert_eq!(tl.len(), 3, "the limit keeps only the newest steps");
+    assert_eq!(seen, vec![1, 2, 3, 4, 5, 6], "`position` must still change with every new step");
+    tl.clear();
+    assert_eq!(tl.position(), 0);
+}

@@ -73,7 +73,7 @@ impl Blender {
             };
             d.text_outlined(ox, y + hh + 40.0, &format!("Vertices  {}/{}    Edges  {}    Faces  {}/{}{crease}", s.vert_count(), self.ed.mesh.pos.len(), s.edges.len(), s.faces.len(), self.ed.mesh.faces.len()), 10.0, c(0xffffff), 0);
         } else if self.sculpt {
-            d.text_outlined(ox, y + hh + 40.0, "Vertices  8    Faces  6", 10.0, c(0xffffff), 0);
+            d.text_outlined(ox, y + hh + 40.0, &format!("Vertices  {}    Faces  {}", self.ed.mesh.pos.len(), self.ed.mesh.faces.len()), 10.0, c(0xffffff), 0);
         }
         // The rectangle of a box select that is being dragged (a press that has moved a little).
         if let Some(Drag::Box(a, _)) = self.drag {
