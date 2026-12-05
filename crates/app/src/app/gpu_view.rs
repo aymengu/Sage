@@ -816,8 +816,19 @@ impl Blender {
                         }
                     }
                     let picked: Vec<(u32, u32)> = sel.edges.iter().map(|(a, c)| (*a as u32, *c as u32)).collect();
+                    // The tint of the picked faces (face mode): each face as a fan, like the solid.
+                    let mut tris: Vec<u32> = vec![];
+                    if self.ed.mode == SelectMode::Face {
+                        for i in &sel.faces {
+                            let Some(f) = self.ed.mesh.faces.get(*i) else { continue };
+                            for k in 1..f.len().saturating_sub(1) {
+                                tris.extend_from_slice(&[f[0] as u32, f[k] as u32, f[k + 1] as u32]);
+                            }
+                        }
+                    }
                     if renderer.set_point_flags(wg, &flags) {
                         renderer.set_picked_edges(wg, &picked);
+                        renderer.set_tint_triangles(wg, &tris);
                         self.gpu.wire_marks = Some(sel_key);
                     }
                 }
@@ -844,7 +855,7 @@ impl Blender {
             // The CPU wire colour: 0x0a0a0a on the shaded surface.
             Some(wg) => {
                 let rgb = |c: u32| [(c >> 16) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0];
-                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), point_px: 6.5 * s };
+                let style = WireStyle { edge: rgb(0x0a0a0a), picked_edge: rgb(0xffa028), point: rgb(0x101010), picked_point: rgb(0xffa028), tint: { let mut t = rgb(0xffa028); t[3] = 0.28; t }, point_px: 6.5 * s };
                 renderer.render_view_overlay(&meshes, &[wg], &style, &view, &params, w, h)
             }
             None => renderer.render_view_uploaded(&meshes, &view, &params, w, h),

@@ -9,6 +9,7 @@ struct Globals {
     base: vec4<f32>,      // rgb = surface colour, a = opacity
     wire: vec4<f32>,      // premultiplied wire colour
     picked_wire: vec4<f32>,
+    tint: vec4<f32>,
     point: vec4<f32>,
     picked_point: vec4<f32>,
     screen: vec4<f32>,    // viewport w, h, point size in pixels
@@ -106,4 +107,9 @@ fn fs_point(i: PtOut) -> @location(0) vec4<f32> {
         discard;
     }
     return i.color;
+}
+
+@fragment
+fn fs_tint() -> @location(0) vec4<f32> {
+    return g.tint;
 }

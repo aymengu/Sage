@@ -176,7 +176,7 @@ impl Blender {
         let ov = self.edit_overlay(pr);
         // Face mode: selected faces are tinted. Like Blender, the dot in every face's middle only shows in
         // X-ray; otherwise the tint shows which face is picked.
-        if self.ed.mode == SelectMode::Face {
+        if self.ed.mode == SelectMode::Face && !self.gpu_marks() {
             if let Some((polys, paths)) = ov.tint(self, pr) {
                 d.tint_cached(&polys, ca(0xffa028, 0.28), &paths);
             }
@@ -184,8 +184,8 @@ impl Blender {
         // Blender's edit edges are dark on the shaded surface; only the see-through wire (no solid image) needs light ones.
         let wire_col = if self.wire_only() { c(0xf2f2f2) } else { c(0x0a0a0a) };
         // The GPU already drew the edges into the solid image (`gpu_wire_wanted`, depth-tested there): the CPU does not
-        // cut them against its depth buffer; the same goes for picked edges and vertex points. The face tint, face dots and
-        // the depth buffer used for picking stay on the CPU.
+        // cut them against its depth buffer; the same goes for picked edges, vertex points and the face tint. Face dots and the
+        // depth buffer used for picking stay on the CPU.
         let gpu_wire = self.gpu_marks();
         let no_segs: std::rc::Rc<Vec<[f32; 4]>> = Default::default();
         let segs = if gpu_wire { &no_segs } else { ov.segs(self, pr) };

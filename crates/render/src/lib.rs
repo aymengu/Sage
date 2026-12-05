@@ -58,6 +58,7 @@ struct Globals {
     base: [f32; 4],
     wire: [f32; 4],
     picked_wire: [f32; 4],
+    tint: [f32; 4],
     point: [f32; 4],
     picked_point: [f32; 4],
     /// width, height, point size in physical pixels, unused
@@ -578,6 +579,9 @@ pub struct GpuWire {
     flags: wgpu::Buffer,
     picked: Option<wgpu::Buffer>,
     picked_count: u32,
+    /// Triangle indices of the picked faces (`set_tint_triangles`).
+    tint: Option<wgpu::Buffer>,
+    tint_count: u32,
 }
 
 /// Colours (straight RGBA, alpha 1 = solid) and size of the GPU edit overlay. An alpha of 0 switches a part off.
@@ -587,6 +591,8 @@ pub struct WireStyle {
     pub picked_edge: [f32; 4],
     pub point: [f32; 4],
     pub picked_point: [f32; 4],
+    /// Translucent fill of the picked faces.
+    pub tint: [f32; 4],
     /// Diameter of a point in physical pixels (0 = no points).
     pub point_px: f32,
 }
@@ -605,6 +611,7 @@ pub struct Renderer {
     translucent: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
     picked_wire: wgpu::RenderPipeline,
+    tint: wgpu::RenderPipeline,
     points: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -727,7 +734,7 @@ impl Renderer {
 
         // The wire: line list over plain points, drawn after the solid in the same pass, blended, never written to
         // depth. wgpu allows no depth bias on lines, so `vs_wire` pulls the line toward the camera itself (z-fighting).
-        let make_wire = |label: &'static str, fs: &'static str| {
+        let make_wire = |label: &'static str, fs: &'static str, topology: wgpu::PrimitiveTopology| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -752,7 +759,7 @@ impl Renderer {
                     })],
                 }),
                 primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::LineList,
+                    topology,
                     cull_mode: None,
                     ..Default::default()
                 },
@@ -772,8 +779,11 @@ impl Renderer {
                 cache: None,
             })
         };
-        let wire = make_wire("mesh_wire", "fs_wire");
-        let picked_wire = make_wire("mesh_picked_wire", "fs_picked_wire");
+        let wire = make_wire("mesh_wire", "fs_wire", wgpu::PrimitiveTopology::LineList);
+        let picked_wire = make_wire("mesh_picked_wire", "fs_picked_wire", wgpu::PrimitiveTopology::LineList);
+        // The tint of the picked faces: triangles over the wire's points, same depth rule as the wire (it is drawn first,
+        // so the lines and points lie on top of it).
+        let tint = make_wire("mesh_tint", "fs_tint", wgpu::PrimitiveTopology::TriangleList);
 
         // Points: one instance per mesh point (position + flag), a screen-space quad of 6 vertices each, round in the
         // fragment shader. Same depth rule as the wire.
@@ -831,6 +841,7 @@ impl Renderer {
             translucent,
             wire,
             picked_wire,
+            tint,
             points,
             globals,
             bind_group,
@@ -1081,6 +1092,8 @@ impl Renderer {
             flags,
             picked: None,
             picked_count: 0,
+            tint: None,
+            tint_count: 0,
         })
     }
 
@@ -1131,6 +1144,26 @@ impl Renderer {
         wire.picked_count = idx.len() as u32;
     }
 
+    /// Replaces the triangles (index triples into the wire's points) filled with `WireStyle::tint`: the picked faces,
+    /// fanned like the solid. An empty slice, or a list that would not fit this device, clears them.
+    pub fn set_tint_triangles(&self, wire: &mut GpuWire, tris: &[u32]) {
+        wire.tint = None;
+        wire.tint_count = 0;
+        let n = wire.npoints as u32;
+        if tris.len() < 3 || tris.len() % 3 != 0 || tris.iter().any(|i| *i >= n) || (tris.len() * 4) as u64 > self.device.limits().max_buffer_size {
+            return;
+        }
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wire_tint"),
+            size: (tris.len() * 4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(tris));
+        wire.tint = Some(buf);
+        wire.tint_count = tris.len() as u32;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
@@ -1164,6 +1197,7 @@ impl Renderer {
             ],
             wire: premul(style.edge),
             picked_wire: premul(style.picked_edge),
+            tint: premul(style.tint),
             point: premul(style.point),
             picked_point: premul(style.picked_point),
             screen: [width as f32, height as f32, style.point_px.max(0.0), 0.0],
@@ -1252,6 +1286,16 @@ impl Renderer {
                 pass.draw_indexed(0..part.count, 0, 0..1);
             }
             if !wires.is_empty() {
+                if style.tint[3] > 0.0 {
+                    pass.set_pipeline(&self.tint);
+                    for w in wires {
+                        if let (Some(ib), true) = (&w.tint, w.tint_count > 0) {
+                            pass.set_vertex_buffer(0, w.points.slice(..));
+                            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..w.tint_count, 0, 0..1);
+                        }
+                    }
+                }
                 if style.edge[3] > 0.0 {
                     pass.set_pipeline(&self.wire);
                     for w in wires {
@@ -1790,6 +1834,7 @@ mod tests {
             picked_edge: green,
             point: [0.0; 4],
             picked_point: blue,
+            tint: [0.0; 4],
             point_px: 11.0,
         };
         let is_blue = |p: &[u8]| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
@@ -1829,5 +1874,49 @@ mod tests {
         r.set_picked_edges(&mut wire, &[]);
         let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
         assert_eq!(count(&img, &is_green), 0);
+    }
+
+    #[test]
+    fn gpu_tint_fills_front_faces_only() {
+        let Some(r) = renderer() else { return };
+        let (w, h) = (200u32, 200u32);
+        let m = Mesh::cube(1.0);
+        let edges = cube_edges(&m);
+        let view = app_view(0.7, 0.5, 8.0, Vec3::ZERO, 500.0, [100.0, 100.0], false);
+        let solid = r.upload(&m);
+        let mut wire = r.upload_wire(m.positions(), &edges).expect("wire fits");
+        // Every face of the cube as two triangles, found as the triples of corners that are mutually one side apart.
+        let p = m.positions();
+        let side = edges.iter().map(|(a, b)| p[*a as usize].distance(p[*b as usize])).fold(f32::MAX, f32::min);
+        let near = |a: usize, b: usize| (p[a].distance(p[b]) - side).abs() < 1e-3;
+        let mut tris: Vec<u32> = vec![];
+        let n = p.len();
+        for a in 0..n {
+            for b in a + 1..n {
+                for c in b + 1..n {
+                    // Two sides one apart and the diagonal between the ends: half of a face (both halves, so a face is covered twice).
+                    let (ab, bc, ac) = (near(a, b), near(b, c), near(a, c));
+                    if (ab && bc && !ac) || (ab && ac && !bc) || (bc && ac && !ab) {
+                        tris.extend_from_slice(&[a as u32, b as u32, c as u32]);
+                    }
+                }
+            }
+        }
+        assert_eq!(tris.len(), 24 * 3, "four corner triples per face, six faces");
+        let style = WireStyle { tint: [1.0, 0.0, 1.0, 1.0], ..Default::default() };
+        let is_pink = |p: &[u8]| p[0] > 200 && p[2] > 200 && p[1] < 60 && p[3] > 200;
+        let count = |im: &[u8]| im.chunks(4).filter(|p| is_pink(p)).count();
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        assert_eq!(count(&img), 0, "nothing without tint triangles");
+        r.set_tint_triangles(&mut wire, &tris);
+        let img = r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h);
+        let front = count(&img);
+        assert!(front > 2000, "the visible faces are filled, got {front}");
+        let xray = RenderParams { opacity: 0.3, ..transparent() };
+        let all = count(&r.render_view_overlay(&[&solid], &[&wire], &style, &view, &xray, w, h));
+        assert!(all >= front, "X-ray shows at least as much: {all} vs {front}");
+        // A bad list (not a multiple of 3, or an index out of range) clears the tint.
+        r.set_tint_triangles(&mut wire, &[0, 1]);
+        assert_eq!(count(&r.render_view_overlay(&[&solid], &[&wire], &style, &view, &transparent(), w, h)), 0);
     }
 }
