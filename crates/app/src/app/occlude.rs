@@ -9,7 +9,7 @@ use crate::prelude::*;
 use forge_geometry::raster::{for_visible_runs, DepthBuffer};
 use forge_geometry::glam::Vec3;
 use forge_geometry::{polygon2d, EditMesh};
-use forge_render::ScreenView;
+use forge_render::{GpuMesh, ScreenView};
 
 /// How far in front of / behind the stored depth still counts as "on the face" (relative to the depth).
 const BIAS: f32 = 0.004;
@@ -295,7 +295,7 @@ impl Blender {
                 return Some(o.clone());
             }
         }
-        let occ = Rc::new(self.build_occluder_scene(pr)?);
+        let occ = Rc::new(self.occluder_scene_gpu(pr).or_else(|| self.build_occluder_scene(pr))?);
         *self.ovc.scene_occ.borrow_mut() = Some((key, occ.clone()));
         Some(occ)
     }
@@ -334,16 +334,48 @@ impl Blender {
         if self.view.xray || !self.gpu_wire_wanted() {
             return None;
         }
-        let r = self.vp?;
-        let renderer = self.gpu.renderer.as_ref()?;
         let mesh = self.gpu_edit_mesh()?;
         let _s = super::bench::span("occluder_edit_gpu");
+        self.gpu_depth_occluder(pr, &[mesh])
+    }
+
+    /// The same for the whole scene (what `occluder_scene` fills on the CPU): the edit mesh and every other visible mesh,
+    /// drawn by `Renderer::render_depth`, for Object Mode region select. Only with GPU Edit Wire on, and only while the GPU
+    /// holds each of those meshes as it is NOW (else `None` and the caller fills on the CPU). Imported models are not
+    /// part of it, as on the CPU.
+    pub(crate) fn occluder_scene_gpu(&self, pr: &Proj) -> Option<Occluder> {
+        if self.view.xray || self.gv("gpu_wire", 0.0) <= 0.5 || !self.gpu.on || self.gpu.patch_on {
+            return None;
+        }
+        let mut meshes: Vec<&GpuMesh> = vec![];
+        if self.visible(self.mesh_slot) {
+            meshes.push(self.gpu_edit_mesh()?);
+        }
+        for i in self.others() {
+            let (id, key) = self.gpu_geometry(i)?;
+            let (have, mesh) = self.gpu.others_gpu_entry(id)?;
+            if *have != key {
+                return None;
+            }
+            meshes.push(mesh);
+        }
+        let _s = super::bench::span("occluder_scene_gpu");
+        self.gpu_depth_occluder(pr, &meshes)
+    }
+
+    /// Draws `meshes` depth-only at one pixel per buffer cell (so cell (i, j) is the same square of the screen as on the CPU)
+    /// and reads it back as a depth buffer. `None` when the device cannot do it or the buffer would be too big.
+    fn gpu_depth_occluder(&self, pr: &Proj, meshes: &[&GpuMesh]) -> Option<Occluder> {
+        let r = self.vp?;
+        let renderer = self.gpu.renderer.as_ref()?;
+        if !renderer.can_render_depth() {
+            return None;
+        }
         let cell = (r[2].max(r[3]) / 900.0).max(1.0);
         let (cw, ch) = (((r[2] / cell).ceil().max(1.0)) as usize, ((r[3] / cell).ceil().max(1.0)) as usize);
         if cw > 4096 || ch > 4096 {
             return None;
         }
-        // One pixel per buffer cell, so cell (i, j) is the same square of the screen as on the CPU.
         let v3 = |a: V3| Vec3::new(a[0], a[1], a[2]);
         let view = ScreenView {
             eye: v3(pr.e),
@@ -357,7 +389,7 @@ impl Blender {
             near: NR,
             far: 1000.0,
         };
-        let depth = renderer.render_depth(&[mesh], &view, cw as u32, ch as u32);
+        let depth = renderer.render_depth(meshes, &view, cw as u32, ch as u32);
         let near: Vec<f32> = depth.iter().map(|&d| view.nearness_from_depth(d)).collect();
         Some(Occluder { buf: DepthBuffer::from_nearness(r[0], r[1], cell, cw, ch, near)? })
     }
