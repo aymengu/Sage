@@ -45,7 +45,22 @@ pub(crate) fn rss_mib() -> f64 {
     mem_mib("VmRSS")
 }
 
-const SCENARIOS: [&str; 7] = ["object_orbit", "object_still", "edit_orbit", "edit_still", "sculpt_stroke", "sculpt_orbit", "wire_edit_orbit"];
+/// A scenario named `nooverlays_<x>` is scenario `<x>` with the viewport overlays switched off (every other one runs with them on).
+const NO_OVERLAYS: &str = "nooverlays_";
+const SCENARIOS: [&str; 12] = [
+    "object_orbit",
+    "object_still",
+    "edit_orbit",
+    "edit_still",
+    "sculpt_stroke",
+    "sculpt_orbit",
+    "wire_edit_orbit",
+    "nooverlays_object_orbit",
+    "nooverlays_edit_orbit",
+    "nooverlays_edit_still",
+    "nooverlays_sculpt_orbit",
+    "nooverlays_wire_edit_orbit",
+];
 const WARMUP: usize = 3;
 
 pub(crate) struct Bench {
@@ -101,9 +116,11 @@ impl Blender {
         self.ed.mesh.pos = b.base.clone();
         self.ed.select = Selection::none(self.ed.mesh.pos.len());
         self.ed.mode = SelectMode::Vertex;
-        self.edit = name.contains("edit");
-        self.sculpt = name.starts_with("sculpt");
-        self.view.shading = if name.starts_with("wire") { 0 } else { 1 };
+        let base = name.strip_prefix(NO_OVERLAYS).unwrap_or(name);
+        self.view.overlays = base == name;
+        self.edit = base.contains("edit");
+        self.sculpt = base.starts_with("sculpt");
+        self.view.shading = if base.starts_with("wire") { 0 } else { 1 };
         self.view.yaw = 66.0 * D2R;
         self.view.dist = 6.0;
         self.sel = Some(self.mesh_slot);
@@ -189,7 +206,8 @@ impl Blender {
         let stages = SPANS.with(|s| s.borrow().iter().map(|(k, v)| format!("\"{k}\":{:.2}", v / n)).collect::<Vec<_>>().join(","));
         let objects = (0..self.objs.len()).filter(|i| self.visible(*i)).count();
         println!(
-            "{{\"scenario\":\"{name}\",\"polygons\":{},\"objects\":{objects},\"frames\":{},\"seconds\":{wall:.2},\"fps\":{:.2},\"frame_ms\":{:.2},\"median_ms\":{median:.2},\"low1_fps\":{:.2},\"cpu_pct\":{:.0},\"gpu_pct\":null,\"vram_mib\":null,\"mesh_buffers_mib\":{:.0},\"rss_mib\":{:.0},\"peak_rss_mib\":{:.0},\"stages_ms\":{{{stages}}}}}",
+            "{{\"scenario\":\"{name}\",\"overlays\":{},\"polygons\":{},\"objects\":{objects},\"frames\":{},\"seconds\":{wall:.2},\"fps\":{:.2},\"frame_ms\":{:.2},\"median_ms\":{median:.2},\"low1_fps\":{:.2},\"cpu_pct\":{:.0},\"gpu_pct\":null,\"vram_mib\":null,\"mesh_buffers_mib\":{:.0},\"rss_mib\":{:.0},\"peak_rss_mib\":{:.0},\"stages_ms\":{{{stages}}}}}",
+            self.view.overlays,
             self.ed.mesh.faces.len(),
             b.frames.len(),
             1000.0 * n / total.max(1e-9),
