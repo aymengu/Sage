@@ -29,10 +29,52 @@ const STAT_BASE: usize = 50;
 const ARGS_U32: usize = 56;
 const NO_TILE: u32 = 0xFFFF_FFFF;
 const CAP_NONE: u32 = 0xFFFF_FFFF;
-/// Edge of the displacement tile the shaders divide by (no sculpting yet, so no tiles exist).
+/// Edge of the displacement tile the shaders divide by: a tile holds `(DISP_RES + 1)^2` samples.
 const DISP_RES: f32 = 256.0;
+/// Samples in one displacement tile (row-major, `(256 + 1)` per row, x fastest, over the patch's uv square).
+pub const DISP_TILE_SAMPLES: usize = (DISP_RES as usize + 1) * (DISP_RES as usize + 1);
+/// u32 words one tile takes in the `disp` buffer: its f16 samples, padded to an even count (the shader's `tile * stride`).
+const DISP_TILE_WORDS: usize = DISP_TILE_SAMPLES.div_ceil(2);
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// `v` as IEEE half-precision bits, rounded to nearest even; values beyond the f16 range clamp to +-65504 (not infinity).
+fn f32_to_f16(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let a = v.abs();
+    if a >= 65520.0 {
+        return sign | 0x7BFF;
+    }
+    if a < 6.103_515_6e-5 {
+        // Subnormal half (multiples of 2^-24): round to nearest even on the integer count.
+        let n = a * 16_777_216.0;
+        let r = n.round_ties_even() as u32;
+        return sign | r as u16;
+    }
+    let e = ((b >> 23) & 0xFF) as i32 - 127 + 15;
+    let m = b & 0x007F_FFFF;
+    let mut h = ((e as u32) << 10) | (m >> 13);
+    let rest = m & 0x1FFF;
+    if rest > 0x1000 || (rest == 0x1000 && (h & 1) == 1) {
+        h += 1;
+    }
+    sign | h as u16
+}
+
+/// Half-precision bits as f32 (for the exact stored value).
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let e = ((h >> 10) & 0x1F) as i32;
+    let m = (h & 0x3FF) as f32;
+    if e == 0 {
+        sign * m * 5.960_464_5e-8
+    } else if e == 31 {
+        sign * f32::INFINITY
+    } else {
+        sign * (1.0 + m / 1024.0) * 2.0_f32.powi(e - 15)
+    }
+}
 
 #[derive(Debug)]
 pub enum RenderError {
@@ -40,6 +82,8 @@ pub enum RenderError {
     Device(String),
     /// The `lists` buffer for this cage would exceed the GPU's storage-buffer limit.
     TooLarge,
+    /// The displacement tiles given to `set_displacement` are not usable (the text says why).
+    BadDisplacement(String),
 }
 
 impl fmt::Display for RenderError {
@@ -50,6 +94,7 @@ impl fmt::Display for RenderError {
             RenderError::TooLarge => {
                 write!(f, "cage too large for this GPU's storage buffer limit")
             }
+            RenderError::BadDisplacement(e) => write!(f, "displacement not usable: {e}"),
         }
     }
 }
@@ -391,6 +436,8 @@ pub struct GpuCage {
     cbs: wgpu::Buffer,
     caps: wgpu::Buffer,
     ptable: wgpu::Buffer,
+    /// The displacement tiles of this cage (`PatchRenderer::set_displacement`); `None` = no tiles, the shared dummy is bound.
+    disp: Option<wgpu::Buffer>,
     patch_count: u32,
     list_cap: u32,
     exact: bool,
@@ -843,6 +890,63 @@ impl PatchRenderer {
         self.lod_scale
     }
 
+    /// Gives patches of `cage` a displacement tile each: `tiles` is `(patch id, DISP_TILE_SAMPLES heights)`, heights as a
+    /// fraction of the patch's size (`patch_s` in the shaders), moved along the surface normal, bicubic in the patch's uv.
+    /// Patches not listed keep no tile (0). Replaces every earlier tile of this cage; an empty list clears them.
+    /// Heights are stored as f16 (|h| above 65504 is clamped). Errors (nothing changes): a patch id out of range, a patch
+    /// listed twice, a tile of the wrong length or with a NaN / infinite height, or tiles that do not fit the GPU's
+    /// storage-buffer limit.
+    pub fn set_displacement(&self, cage: &mut GpuCage, tiles: &[(u32, &[f32])]) -> Result<(), RenderError> {
+        let pc = cage.patch_count as usize;
+        let mut ptable = vec![NO_TILE; pc];
+        let mut dmax = vec![0u32; pc];
+        for (slot, (pid, h)) in tiles.iter().enumerate() {
+            let pid = *pid as usize;
+            if pid >= pc {
+                return Err(RenderError::BadDisplacement(format!("patch {pid} does not exist (cage has {pc})")));
+            }
+            if ptable[pid] != NO_TILE {
+                return Err(RenderError::BadDisplacement(format!("patch {pid} listed twice")));
+            }
+            if h.len() != DISP_TILE_SAMPLES {
+                return Err(RenderError::BadDisplacement(format!("tile of patch {pid} has {} samples, needs {DISP_TILE_SAMPLES}", h.len())));
+            }
+            if h.iter().any(|v| !v.is_finite()) {
+                return Err(RenderError::BadDisplacement(format!("tile of patch {pid} has a NaN or infinite height")));
+            }
+            ptable[pid] = slot as u32;
+            // The cull pass pads a patch's bounds by this (times `patch_s`); from the stored f16 values, so it is exact.
+            dmax[pid] = h.iter().map(|v| f16_to_f32(f32_to_f16(*v)).abs()).fold(0.0_f32, f32::max).to_bits();
+        }
+        let bytes = (tiles.len() * DISP_TILE_WORDS * 4) as u64;
+        let limits = self.device.limits();
+        if bytes > limits.max_storage_buffer_binding_size as u64 || bytes > limits.max_buffer_size {
+            return Err(RenderError::BadDisplacement(format!("{} tiles need {bytes} bytes, over this GPU's storage-buffer limit", tiles.len())));
+        }
+        if tiles.is_empty() {
+            cage.disp = None;
+        } else {
+            let mut words = vec![0u32; tiles.len() * DISP_TILE_WORDS];
+            for (slot, (_, h)) in tiles.iter().enumerate() {
+                let out = &mut words[slot * DISP_TILE_WORDS..(slot + 1) * DISP_TILE_WORDS];
+                for (k, v) in h.iter().enumerate() {
+                    out[k >> 1] |= (f32_to_f16(*v) as u32) << (16 * (k & 1));
+                }
+            }
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("disp"),
+                size: bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&words));
+            cage.disp = Some(buf);
+        }
+        self.queue.write_buffer(&cage.ptable, 0, bytemuck::cast_slice(&ptable));
+        self.queue.write_buffer(&cage.dmax, 0, bytemuck::cast_slice(&dmax));
+        Ok(())
+    }
+
     /// Upload a cage. Allocates the per-level tile lists the cull pass writes into.
     pub fn upload(&self, cage: &Cage) -> Result<GpuCage, RenderError> {
         self.upload_inner(cage, true, None, None)
@@ -934,6 +1038,7 @@ impl PatchRenderer {
             cbs,
             caps,
             ptable,
+            disp: None,
             patch_count: pc,
             list_cap,
             exact: exact.is_some(),
@@ -1159,7 +1264,7 @@ impl PatchRenderer {
                 be(0, &self.uniform_buf),
                 be(1, &cage.verts),
                 be(2, &cage.quads),
-                be(3, &self.disp),
+                be(3, cage.disp.as_ref().unwrap_or(&self.disp)),
                 be(4, &cage.lists),
                 be(5, &cage.ptable),
             ],
@@ -1875,5 +1980,79 @@ mod tests {
         let f = r.render(&gc, &view, &params, 64, 64);
         assert_eq!(f.stats.drawn_quads, 0.0);
         assert!(is_bg(px(&f, 32, 32), params.background));
+    }
+
+    #[test]
+    fn f16_conversion_matches_known_values_and_round_trips() {
+        for (v, bits) in [(0.0_f32, 0x0000_u16), (1.0, 0x3C00), (-2.0, 0xC000), (0.5, 0x3800), (65504.0, 0x7BFF), (1.0 / 1024.0, 0x1400)] {
+            assert_eq!(f32_to_f16(v), bits, "{v}");
+            assert_eq!(f16_to_f32(bits), v, "{v}");
+        }
+        assert_eq!(f32_to_f16(1.0e9), 0x7BFF, "beyond the range clamps to the largest finite half");
+        assert_eq!(f32_to_f16(-1.0e9), 0xFBFF);
+        assert_eq!(f32_to_f16(2.0_f32.powi(-24)), 0x0001, "smallest subnormal");
+        assert_eq!(f32_to_f16(1.0e-9), 0x0000, "underflow");
+        // Round to nearest even: 1 + 2^-11 is exactly between 1.0 and the next half, and ties go to the even one (1.0).
+        assert_eq!(f32_to_f16(1.0 + 2.0_f32.powi(-11)), 0x3C00);
+        assert_eq!(f32_to_f16(1.0 + 3.0 * 2.0_f32.powi(-11)), 0x3C02);
+        // Every half value survives a trip through f32.
+        for h in (0u16..0x7C00).chain(0x8000..0xFC00) {
+            assert_eq!(f32_to_f16(f16_to_f32(h)), h, "{h:#06x}");
+        }
+    }
+
+    fn flat_tile(h: f32) -> Vec<f32> {
+        vec![h; DISP_TILE_SAMPLES]
+    }
+
+    fn covered_px(f: &Frame, bg: [f32; 4]) -> i64 {
+        (0..(f.width * f.height) as usize).filter(|&i| !is_bg([f.rgba[i * 4], f.rgba[i * 4 + 1], f.rgba[i * 4 + 2]], bg)).count() as i64
+    }
+
+    #[test]
+    fn a_flat_displacement_tile_swells_or_shrinks_the_surface() {
+        let Some(mut r) = gpu() else { return };
+        let cage = cube_cage().refine_to(24).unwrap();
+        let mut gc = r.upload(&cage).unwrap();
+        let view = PatchView::looking_at(vec3(3.0, 2.5, 4.0), Vec3::ZERO);
+        let params = PatchParams { occlusion: false, ..Default::default() };
+        let base = covered_px(&r.render(&gc, &view, &params, 128, 128), params.background);
+        let pc = gc.patch_count();
+        let all = |h: f32| -> Vec<(u32, Vec<f32>)> { (0..pc).map(|p| (p, flat_tile(h))).collect() };
+        let mut cover = |h: f32| {
+            let t = all(h);
+            let refs: Vec<(u32, &[f32])> = t.iter().map(|(p, v)| (*p, v.as_slice())).collect();
+            r.set_displacement(&mut gc, &refs).unwrap();
+            covered_px(&r.render(&gc, &view, &params, 128, 128), params.background)
+        };
+        let (up, down) = (cover(0.2), cover(-0.2));
+        assert!(up > base + base / 20, "outward displacement must grow the silhouette: {up} vs {base}");
+        assert!(down < base - base / 20, "inward displacement must shrink it: {down} vs {base}");
+        // Clearing the tiles gives the undisplaced picture back.
+        r.set_displacement(&mut gc, &[]).unwrap();
+        let again = covered_px(&r.render(&gc, &view, &params, 128, 128), params.background);
+        assert!((again - base).abs() <= base / 100, "cleared tiles must restore the surface: {again} vs {base}");
+    }
+
+    #[test]
+    fn bad_displacement_is_refused_and_changes_nothing() {
+        let Some(r) = gpu() else { return };
+        let cage = cube_cage().refine_to(24).unwrap();
+        let mut gc = r.upload(&cage).unwrap();
+        let good = flat_tile(0.1);
+        let short = vec![0.0_f32; 10];
+        let mut nan = flat_tile(0.1);
+        nan[5] = f32::NAN;
+        let pc = gc.patch_count();
+        for (name, tiles) in [
+            ("missing patch", vec![(pc, good.as_slice())]),
+            ("twice", vec![(0, good.as_slice()), (0, good.as_slice())]),
+            ("short tile", vec![(0, short.as_slice())]),
+            ("nan", vec![(0, nan.as_slice())]),
+        ] {
+            let e = r.set_displacement(&mut gc, &tiles);
+            assert!(matches!(e, Err(RenderError::BadDisplacement(_))), "{name}: {e:?}");
+            assert!(gc.disp.is_none(), "{name}: nothing may have been bound");
+        }
     }
 }
