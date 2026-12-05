@@ -205,8 +205,11 @@ impl Blender {
             self.stack_and_settings(d, x, w, y);
         }
 
-        // The list drops over everything below the button.
+        // The list drops over everything below the button. It is drawn on the overlay layer: text labels are painted
+        // above their layer's rectangles, so on the same layer "No modifiers" and the rows showed through it.
         if open {
+            let prev_layer = d.li;
+            d.li = 1;
             let pr = [x, add_y + 20.0, w, 86.0];
             d.rect(pr, 3.0, c(0x1b1b1b));
             d.frame(pr, 3.0, 1.0, c(0x3a3a3a));
@@ -226,6 +229,7 @@ impl Blender {
             Self::m_icon(d, 5, [ir3[0] + 10.0, ir3[1] + 10.0], c(0xd8d8d8));
             d.text(ir3[0] + 24.0, ir3[1] + 10.0, KINDS[2].0, 10.0, c(0xf0f0f0), 0);
             d.hit(ir3, Act::ModAdd(2));
+            d.li = prev_layer;
         }
     }
 

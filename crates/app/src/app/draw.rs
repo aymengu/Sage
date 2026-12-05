@@ -109,8 +109,9 @@ impl Blender {
             }
             if self.is_sel(self.mesh_slot) && self.visible(self.mesh_slot) {
                 if let Some(s) = pr.pt(self.obj_wpos(self.mesh_slot)) {
-                    d.ring(s, 5.0, 1.2, c(0xff9a8a));
-                    d.circle(s, 1.5, c(0xffffff));
+                    let oc = c(self.sel_color(self.mesh_slot));
+                    d.ring(s, 5.0, 1.2, oc);
+                    d.circle(s, 1.5, oc);
                 }
             }
         }
@@ -147,7 +148,7 @@ impl Blender {
             // mesh: the depth fill + silhouette search after every stamp). View setting `sculpt_outline` = 1 brings it back.
             if sel && (!self.sculpt || self.gv("sculpt_outline", 0.0) > 0.5) && !self.gpu_outline_drawn() {
                 let (segs, paths) = self.outline_segments(pr);
-                d.lines_cached(&segs, 2.0, c(0xffa028), &paths);
+                d.lines_cached(&segs, 2.0, c(self.sel_color(self.mesh_slot)), &paths);
             }
             return;
         }
