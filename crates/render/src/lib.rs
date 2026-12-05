@@ -334,19 +334,25 @@ fn build_parts<'a, P: Point, I: Index + 'a>(
 /// The vertices of a part again, from moved points and the same faces. Split over threads when there are many.
 fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[Source]) -> Vec<Vertex> {
     let mut out = vec![Vertex { pos: [0.0; 3], normal: [0.0; 3] }; sources.len()];
+    refresh_vertices_into(&mut out, pos, faces, sources);
+    out
+}
+
+/// [`refresh_vertices`] written into `out` (same length as `sources`), so the caller can reuse one buffer
+/// across calls instead of allocating a new Vec each time. Every entry is fully overwritten.
+fn refresh_vertices_into<P: Point, I: Index>(out: &mut [Vertex], pos: &[P], faces: &[Vec<I>], sources: &[Source]) {
+    debug_assert_eq!(out.len(), sources.len());
     let fill = |out: &mut [Vertex], src: &[Source]| {
         for (v, &(p, f)) in out.iter_mut().zip(src) {
             v.pos = pos[p as usize].xyz();
-            if f != NONE {
-                v.normal = face_normal(pos, &faces[f as usize]).to_array();
-            }
+            v.normal = if f != NONE { face_normal(pos, &faces[f as usize]).to_array() } else { [0.0; 3] };
         }
     };
     const PER_THREAD: usize = 50_000;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(sources.len() / PER_THREAD).max(1);
     if threads == 1 {
-        fill(&mut out, sources);
-        return out;
+        fill(out, sources);
+        return;
     }
     let per = sources.len().div_ceil(threads);
     std::thread::scope(|scope| {
@@ -355,7 +361,6 @@ fn refresh_vertices<P: Point, I: Index>(pos: &[P], faces: &[Vec<I>], sources: &[
             scope.spawn(move || fill(o, s));
         }
     });
-    out
 }
 
 struct Part {
@@ -398,6 +403,8 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     samples: u32,
     info: String,
+    /// Vertex scratch reused by `update_points`, so a sculpt stroke does not allocate and zero tens of MB each time.
+    scratch: std::sync::Mutex<Vec<Vertex>>,
 }
 
 impl Renderer {
@@ -511,7 +518,7 @@ impl Renderer {
         let opaque = make("mesh_opaque", false);
         let translucent = make("mesh_translucent", true);
 
-        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples, info })
+        Ok(Self { device, queue, opaque, translucent, globals, bind_group, samples, info, scratch: std::sync::Mutex::new(Vec::new()) })
     }
 
     /// Render with the simple orbit camera and default look. Returns tightly packed
@@ -551,8 +558,10 @@ impl Renderer {
             return false;
         }
         for part in &mesh.parts {
-            let verts = refresh_vertices(pos, faces, &part.sources);
-            self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&verts));
+            let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+            scratch.resize(part.sources.len(), Vertex { pos: [0.0; 3], normal: [0.0; 3] });
+            refresh_vertices_into(&mut scratch, pos, faces, &part.sources);
+            self.queue.write_buffer(&part.verts, 0, bytemuck::cast_slice(&scratch));
         }
         true
     }
