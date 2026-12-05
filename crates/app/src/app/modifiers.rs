@@ -21,6 +21,11 @@ const WELD_MAX: u8 = 40;
 const WELD_UNIT: f32 = 0.005;
 /// Join: the live readout is worked out only up to this many faces (Apply has its own limit, `BAKE_MAX_FACES`).
 const JOIN_LIVE_FACES: usize = 50_000;
+/// Union / Difference: the Bevel Width slider runs 0..=`BEVEL_MAX` steps of `BEVEL_UNIT` world units (0 = no bevel, 0.5 at the far end).
+const BEVEL_MAX: u8 = 50;
+const BEVEL_UNIT: f32 = 0.01;
+/// Bevel rows along the seam: 1..=`BEVEL_SEGS_MAX`.
+const BEVEL_SEGS_MAX: u8 = 6;
 /// Union / Difference: the live readout only up to this many faces in all (the cut is much more work than the weld).
 const BOOL_LIVE_FACES: usize = 1_500;
 /// Union / Difference: most (triangles of one mesh) x (triangles of the other) the cut will take on.
@@ -54,17 +59,22 @@ pub(crate) struct Modifier {
     pub(crate) weld: u8,
     /// Join only: 0 = join and weld, 1 = Union, 2 = Difference (the targets are carved out of the active mesh).
     pub(crate) mode: u8,
+    /// Union / Difference: bevel width along the seam in `BEVEL_UNIT` steps (0 = none).
+    pub(crate) bevel: u8,
+    /// Union / Difference: rows of the seam bevel (more than one = a round profile).
+    pub(crate) segs: u8,
 }
 
 impl Modifier {
     fn new(kind: usize, name: String) -> Self {
-        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1, targets: vec![], weld: if kind == 2 { 4 } else { 0 }, mode: 0 }
+        Modifier { name, kind, show: true, preview: 0, levels: 0, creases: kind == 1, targets: vec![], weld: if kind == 2 { 4 } else { 0 }, mode: 0, bevel: 0, segs: 3 }
     }
 
     /// The deepest level the slider of this row reaches.
     fn max_level(&self) -> u8 {
         match self.kind {
             0 => self.levels,
+            2 if self.mode != 0 => BEVEL_MAX,
             2 => WELD_MAX,
             _ => MAX_LEVEL,
         }
@@ -72,12 +82,20 @@ impl Modifier {
 
     /// What the row's slider holds: the shown level, or for Join the weld steps.
     pub(crate) fn slider(&self) -> u8 {
-        if self.kind == 2 { self.weld } else { self.preview }
+        match (self.kind, self.mode) {
+            (2, 0) => self.weld,
+            (2, _) => self.bevel,
+            _ => self.preview,
+        }
     }
 
     fn set_slider(&mut self, v: u8) {
         if self.kind == 2 {
-            self.weld = v;
+            if self.mode == 0 {
+                self.weld = v;
+            } else {
+                self.bevel = v;
+            }
         } else {
             self.preview = v;
         }
@@ -246,7 +264,8 @@ impl Blender {
         *y += 26.0;
         let max = self.mods[i].max_level();
         if kind == 2 && self.mods[i].mode != 0 {
-            // Union / Difference have no weld.
+            let shown = if slider == 0 { "off".to_string() } else { format!("{:.2}", slider as f32 * BEVEL_UNIT) };
+            self.m_slide(d, x, w, y, "Bevel", slider, &shown, max, i, "Rounds the seam where the meshes meet, in world units (0 = off). Drag; right-click cancels");
         } else if kind == 2 {
             let shown = format!("{:.3}", slider as f32 * WELD_UNIT);
             self.m_slide(d, x, w, y, KINDS[kind].1, slider, &shown, max, i, "Points of a target closer than this to the base are shared. Drag; right-click cancels");
@@ -471,6 +490,21 @@ impl Blender {
             d.tip(r, tip);
         }
         *y += 24.0;
+        if mode != 0 && self.mods[i].bevel > 0 {
+            // Segments: one button per row count; the round profile starts at two rows.
+            let segs = self.mods[i].segs;
+            d.text(x, *y + 9.0, "Segments", 9.5, c(0xb0b0b0), 0);
+            let n = BEVEL_SEGS_MAX as usize;
+            let (x0, sw) = (x + 56.0, (w - 56.0 - (n as f32 - 1.0) * 2.0) / n as f32);
+            for k in 1..=n {
+                let r = [x0 + (k - 1) as f32 * (sw + 2.0), *y, sw, 18.0];
+                d.rect(r, 3.0, if segs as usize == k { c(0x3d6fe0) } else if self.hov(r) { c(0x4a4a4a) } else { c(0x333333) });
+                d.text(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, &k.to_string(), 10.0, c(0xe8e8e8), 1);
+                d.hit(r, Act::ModBevelSegs(i, k as u8));
+                d.tip(r, "Rows of the bevel along the seam (2 or more: round)");
+            }
+            *y += 24.0;
+        }
         d.text(x, *y + 6.0, "Targets", 9.5, c(0xb0b0b0), 0);
         *y += 16.0;
         if targets.is_empty() {
@@ -496,7 +530,8 @@ impl Blender {
             } else {
                 match self.join_eval(i) {
                     Ok(j) if mode == 0 => format!("{} points, {} faces, {} welded", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64), j.welded),
-                    Ok(j) => format!("{} points, {} faces", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64)),
+                    Ok(j) if j.note.is_empty() => format!("{} points, {} faces", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64)),
+                    Ok(j) => format!("{} points, {} faces, {}", short_count(j.pos.len() as f64), short_count(j.faces.len() as f64), j.note),
                     Err(e) => e,
                 }
             };
@@ -549,6 +584,12 @@ impl Blender {
         }
     }
 
+    pub(crate) fn mod_bevel_segs(&mut self, i: usize, k: u8) {
+        if let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 2) {
+            m.segs = k.clamp(1, BEVEL_SEGS_MAX);
+        }
+    }
+
     pub(crate) fn mod_target_del(&mut self, i: usize, k: usize) {
         if let Some(m) = self.mods.get_mut(i).filter(|m| m.kind == 2 && k < m.targets.len()) {
             m.targets.remove(k);
@@ -579,6 +620,7 @@ impl Blender {
         // The weld is set in world units; the join works in the base's space.
         let mean_scale = (lin.x_axis.length() + lin.y_axis.length() + lin.z_axis.length()) / 3.0;
         let weld = m.weld as f32 * WELD_UNIT / mean_scale.max(1e-6);
+        let bevel_w = m.bevel as f32 * BEVEL_UNIT / mean_scale.max(1e-6);
 
         struct Owned {
             pos: Vec<V3>,
@@ -617,10 +659,19 @@ impl Blender {
         // Union / Difference: one target after the other, each cut against what is there so far. Creases and loose edges are not carried.
         let op = if m.mode == 1 { forge_geometry::BoolOp::Union } else { forge_geometry::BoolOp::Difference };
         let (mut pos, mut faces) = (base.pos.clone(), base.faces.clone());
+        let mut note = String::new();
         for o in &owned {
-            (pos, faces) = forge_geometry::boolean(&pos, &faces, &o.pos, &o.faces, op, BOOL_MAX_WORK)?;
+            let (p, f, seam) = forge_geometry::boolean_seam(&pos, &faces, &o.pos, &o.faces, op, BOOL_MAX_WORK)?;
+            (pos, faces) = (p, f);
+            // The seam bevel: a failed bevel leaves the cut as it is and says why (shown in the readout).
+            if bevel_w > 0.0 && !seam.is_empty() {
+                match forge_geometry::bevel_edges(&pos, &faces, &seam, bevel_w, m.segs.clamp(1, BEVEL_SEGS_MAX) as usize, m.segs > 1) {
+                    Ok((p, f)) => (pos, faces) = (p, f),
+                    Err(e) => note = format!("no bevel: {e}"),
+                }
+            }
         }
-        Ok(forge_geometry::Joined { pos, faces, ..Default::default() })
+        Ok(forge_geometry::Joined { pos, faces, note, ..Default::default() })
     }
 
     /// Apply of a Join row: the joined mesh becomes the active mesh (one undo step), the targets are deleted (one undo step
@@ -657,10 +708,11 @@ impl Blender {
         self.mods.remove(i);
         self.mod_sel = self.mod_sel.min(self.mods.len().saturating_sub(1));
         self.multires_changed();
+        let tail = if j.note.is_empty() { String::new() } else { format!(" ({})", j.note) };
         self.say(match mode {
             0 => format!("Joined {n} object(s), {} points welded", j.welded),
-            1 => format!("Union of {n} object(s)"),
-            _ => format!("Carved {n} object(s) out"),
+            1 => format!("Union of {n} object(s){tail}"),
+            _ => format!("Carved {n} object(s) out{tail}"),
         });
     }
 }

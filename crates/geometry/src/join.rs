@@ -35,6 +35,8 @@ pub struct Joined {
     pub welded: usize,
     /// Faces dropped because they collapsed or repeated another face.
     pub dropped: usize,
+    /// Why part of the request was left out (for example a bevel that could not be made); empty when all went through.
+    pub note: String,
 }
 
 fn dist2(a: V3, b: V3) -> f32 {

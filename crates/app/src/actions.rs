@@ -49,6 +49,8 @@ pub(crate) enum Act {
     ModTargetDel(usize, usize),
     /// Join modifier row, mode: 0 Join (weld), 1 Union, 2 Difference.
     ModJoinMode(usize, u8),
+    /// Join Union / Difference: number of bevel rows along the seam.
+    ModBevelSegs(usize, u8),
     Sec(&'static str),
     Toggle(&'static str),
     Set(&'static str, usize),
