@@ -49,7 +49,10 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 // Wire: the mesh's edges as lines over its points, one flat colour.
 @vertex
 fn vs_wire(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
-    return g.view_proj * vec4<f32>(pos, 1.0);
+    var c = g.view_proj * vec4<f32>(pos, 1.0);
+    // Pull toward the camera (clip z / w shrinks by 1e-5) so an edge on a face wins the depth test against it.
+    c.z = c.z - 1e-5 * c.w;
+    return c;
 }
 
 @fragment

@@ -700,7 +700,7 @@ impl Renderer {
         let translucent = make("mesh_translucent", true);
 
         // The wire: line list over plain points, drawn after the solid in the same pass, blended, never written to
-        // depth. The negative bias pulls it toward the camera so edges on a face are not lost to z-fighting.
+        // depth. wgpu allows no depth bias on lines, so `vs_wire` pulls the line toward the camera itself (z-fighting).
         let wire = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh_wire"),
             layout: Some(&layout),
@@ -730,7 +730,7 @@ impl Renderer {
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: -16, slope_scale: 0.0, clamp: 0.0 },
+                bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
             multiview_mask: None,
