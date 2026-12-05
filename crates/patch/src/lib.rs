@@ -9,10 +9,13 @@
 //!
 //! The parts that need no GPU to be tested:
 //! * [`displacement`]: the sparse height-tile store for multires sculpting (`DispStore`);
+//! * [`brush`]: dabs that continue into neighbouring patches (`PatchGraph`, `stamp_across`);
+//! * [`pick`]: a ray against the limit patches, giving patch id and uv (`pick_ray`);
 //! * [`cage`]: building the quad cage from a [`forge_geometry::Mesh`] (Catmull-Clark), and the
 //!   exact buffer layout the shaders read;
 //! * [`shaders`]: the WGSL sources, assembled the way the pipeline will compile them.
 
+pub mod brush;
 pub mod cage;
 pub mod displacement;
 pub mod limit;
@@ -22,6 +25,7 @@ pub mod renderer;
 pub mod shaders;
 pub mod stats;
 
+pub use brush::{stamp_across, Link, PatchGraph};
 pub use cage::{Cage, CageError};
 pub use displacement::{DispStore, TileError};
 pub use pick::{pick_ray, PatchHit};
