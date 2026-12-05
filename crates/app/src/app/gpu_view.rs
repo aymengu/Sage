@@ -9,7 +9,7 @@
 use crate::prelude::*;
 use forge_geometry::glam::Vec3;
 use forge_geometry::{parse_crease_json, parse_obj, place_on_ground, Mesh};
-use sage_patch::{exact_fit, short_count, Cage, DispStore, GpuCage, PatchCtrl, PatchParams, PatchPick, PatchProjection, PatchRenderer};
+use sage_patch::{exact_fit, short_count, Cage, DispStore, GpuCage, TileDelta, PatchCtrl, PatchParams, PatchPick, PatchProjection, PatchRenderer};
 use forge_render::{GpuMesh, GpuWire, RenderParams, Renderer, ScreenView, WireStyle};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -94,6 +94,12 @@ pub(crate) struct GpuView {
     pub(crate) disp: DispStore,
     disp_topo: u64,
     disp_gen: u64,
+    /// Undo of height-tile strokes: (the `Timeline` length when the stroke ended, what it changed). Strokes are not
+    /// in the `Timeline` (the store is not a document), so the marker orders them against its steps.
+    pub(crate) disp_undo: Vec<(usize, TileDelta)>,
+    pub(crate) disp_redo: Vec<(usize, TileDelta)>,
+    /// A stroke is being recorded by `disp` (from its first dab to the mouse release).
+    disp_recording: bool,
     disp_applied: Option<(Vec<u32>, u64, bool)>,
     /// The last frame was drawn by the patch surface (a stroke can be picked on it).
     patch_drawn: bool,
@@ -149,6 +155,9 @@ impl GpuView {
             patch_gpu: None,
             pick: None,
             disp: DispStore::new(),
+            disp_undo: Vec::new(),
+            disp_redo: Vec::new(),
+            disp_recording: false,
             disp_topo: 0,
             disp_gen: 0,
             disp_applied: None,
@@ -272,6 +281,11 @@ impl Blender {
         let k = (self.gv("brush_str", 0.5) * 4.0 * 0.03).min(0.4);
         let sign = if self.gv("dir", 0.0) > 0.5 { -1.0_f32 } else { 1.0 };
         let (ortho, dist, fp) = (pr.ortho, pr.dist, pr.fp);
+        if !self.gpu.disp_recording {
+            self.gpu.disp_recording = true;
+            self.gpu.disp.begin_stroke();
+            self.gpu.disp_redo.clear();
+        }
         let Some((_, pick)) = self.gpu.pick.as_ref() else { return true };
         let hit = pick.dab_with(&mut self.gpu.disp, Vec3::from(o), Vec3::from(d), |h| {
             // `d` has a forward component of 1, so `t` is the distance along the view direction.
@@ -283,6 +297,36 @@ impl Blender {
             self.gpu.disp_gen += 1;
             self.gpu.drop_frame();
         }
+        true
+    }
+
+    /// The mouse was released after a sculpt stroke: what the stroke put into the height tiles becomes one undo step.
+    /// Call it AFTER the stroke's `commit_edit`, so the marker counts the steps that stroke made itself.
+    pub(crate) fn multires_stroke_end(&mut self) {
+        if !std::mem::take(&mut self.gpu.disp_recording) {
+            return;
+        }
+        if let Some(d) = self.gpu.disp.end_stroke() {
+            self.gpu.disp_undo.push((self.tl.len(), d));
+            if self.gpu.disp_undo.len() > 20 {
+                self.gpu.disp_undo.remove(0);
+            }
+        }
+    }
+
+    /// Ctrl+Z / Ctrl+Shift+Z for height-tile strokes: when the newest thing done was a stroke (no `Timeline` step
+    /// since), it is undone / redone here and `true` is returned; otherwise the caller undoes a `Timeline` step.
+    pub(crate) fn multires_undo_redo(&mut self, redo: bool) -> bool {
+        let g = &mut self.gpu;
+        let (from, to) = if redo { (&mut g.disp_redo, &mut g.disp_undo) } else { (&mut g.disp_undo, &mut g.disp_redo) };
+        if !from.last().is_some_and(|(n, _)| *n == self.tl.len()) {
+            return false;
+        }
+        let Some((n, d)) = from.pop() else { return false };
+        to.push((n, g.disp.swap(d)));
+        g.disp_gen += 1;
+        self.gpu.drop_frame();
+        self.say(if redo { "Redo sculpt stroke" } else { "Undo sculpt stroke" });
         true
     }
 
@@ -786,6 +830,8 @@ impl Blender {
             // GPU cage was rebuilt or the store changed.
             if faces_key != self.gpu.disp_topo {
                 self.gpu.disp.clear();
+                self.gpu.disp_undo.clear();
+                self.gpu.disp_redo.clear();
                 self.gpu.disp_topo = faces_key;
                 self.gpu.disp_gen += 1;
             }

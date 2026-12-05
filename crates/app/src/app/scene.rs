@@ -385,6 +385,9 @@ impl Blender {
     }
 
     pub(crate) fn undo_step(&mut self) {
+        if self.multires_undo_redo(false) {
+            return;
+        }
         let now = self.snapshot();
         match self.tl.undo(&mut self.proj, &mut self.ed, move || now) {
             Some(m) => {
@@ -399,6 +402,9 @@ impl Blender {
     }
 
     pub(crate) fn redo_step(&mut self) {
+        if self.multires_undo_redo(true) {
+            return;
+        }
         let now = self.snapshot();
         match self.tl.redo(&mut self.proj, &mut self.ed, move || now) {
             Some(m) => {
@@ -416,6 +422,9 @@ impl Blender {
         self.ann.clear();
         self.meas.clear();
         self.tl.clear();
+        self.gpu.disp.clear();
+        self.gpu.disp_undo.clear();
+        self.gpu.disp_redo.clear();
         (self.proj, self.ed, self.objs) = cube_project();
         self.sculpt = false;
         self.edit = false;

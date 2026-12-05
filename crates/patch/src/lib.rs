@@ -27,7 +27,7 @@ pub mod stats;
 
 pub use brush::{patch_scale, stamp_across, stamp_across_with, Link, PatchGraph, PatchPick};
 pub use cage::{Cage, CageError};
-pub use displacement::{DispStore, TileError};
+pub use displacement::{DispStore, TileDelta, TileError};
 pub use pick::{pick_ray, PatchHit};
 pub use limit::{build as exact_fit, limit_positions, PatchCtrl};
 pub use stats::short_count;
