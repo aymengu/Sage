@@ -8,11 +8,13 @@
 //! * [`renderer`]: the wgpu 30 pipeline (cull, indirect draws, Hi-Z) that renders a cage offscreen.
 //!
 //! The parts that need no GPU to be tested:
+//! * [`displacement`]: the sparse height-tile store for multires sculpting (`DispStore`);
 //! * [`cage`]: building the quad cage from a [`forge_geometry::Mesh`] (Catmull-Clark), and the
 //!   exact buffer layout the shaders read;
 //! * [`shaders`]: the WGSL sources, assembled the way the pipeline will compile them.
 
 pub mod cage;
+pub mod displacement;
 pub mod limit;
 pub mod multires;
 pub mod renderer;
@@ -20,6 +22,7 @@ pub mod shaders;
 pub mod stats;
 
 pub use cage::{Cage, CageError};
+pub use displacement::{DispStore, TileError};
 pub use limit::{build as exact_fit, limit_positions, PatchCtrl};
 pub use stats::short_count;
 pub use renderer::{auto_subdiv_level, FrameStats, GpuCage, PatchParams, PatchProjection, PatchRenderer, PatchView, RenderError};

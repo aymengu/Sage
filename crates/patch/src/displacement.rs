@@ -1,0 +1,277 @@
+//! The CPU side of sparse displacement (multires sculpting): one height tile per touched cage patch.
+//!
+//! A tile is `TILE_EDGE x TILE_EDGE` samples (row-major, x fastest) over the patch's uv square, heights as a
+//! fraction of the patch's size (`patch_s` in the shaders), moved along the surface normal. Only patches that were
+//! sculpted have a tile, so an untouched cage costs nothing. `uploads` hands the tiles to
+//! `PatchRenderer::set_displacement`.
+//!
+//! Brushes work in a patch's own uv, one patch at a time: a stamp near a patch edge does not continue into the
+//! neighbouring patch (that needs the cage's adjacency and the neighbour's uv frame, a later step), so tiles can
+//! disagree along shared edges until the app applies a stamp to both sides.
+
+use crate::renderer::DISP_TILE_SAMPLES;
+use std::collections::BTreeMap;
+
+/// Samples along one side of a tile (`DISP_RES + 1`).
+pub const TILE_EDGE: usize = 257;
+const _: () = assert!(TILE_EDGE * TILE_EDGE == DISP_TILE_SAMPLES);
+
+/// What `DispStore::set_tile` refuses.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TileError {
+    /// The tile does not hold `TILE_EDGE * TILE_EDGE` samples.
+    WrongLength(usize),
+    /// A sample is NaN or infinite.
+    NotFinite,
+}
+
+/// Height tiles by patch id; patches without an entry are flat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DispStore {
+    tiles: BTreeMap<u32, Box<[f32]>>,
+}
+
+impl DispStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty()
+    }
+
+    /// How many patches have a tile.
+    pub fn len(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// Memory the tiles take on the CPU (and, as f16, half of it on the GPU).
+    pub fn bytes(&self) -> usize {
+        self.tiles.len() * DISP_TILE_SAMPLES * 4
+    }
+
+    pub fn clear(&mut self) {
+        self.tiles.clear();
+    }
+
+    pub fn remove(&mut self, patch: u32) -> bool {
+        self.tiles.remove(&patch).is_some()
+    }
+
+    pub fn tile(&self, patch: u32) -> Option<&[f32]> {
+        self.tiles.get(&patch).map(|t| &t[..])
+    }
+
+    /// Replaces a patch's tile (for example a baked or loaded one).
+    pub fn set_tile(&mut self, patch: u32, heights: Vec<f32>) -> Result<(), TileError> {
+        if heights.len() != DISP_TILE_SAMPLES {
+            return Err(TileError::WrongLength(heights.len()));
+        }
+        if heights.iter().any(|h| !h.is_finite()) {
+            return Err(TileError::NotFinite);
+        }
+        self.tiles.insert(patch, heights.into_boxed_slice());
+        Ok(())
+    }
+
+    /// The height at `uv` (clamped to the patch), bilinear between samples; 0 for a patch without a tile.
+    pub fn sample(&self, patch: u32, uv: [f32; 2]) -> f32 {
+        let Some(t) = self.tiles.get(&patch) else { return 0.0 };
+        let last = (TILE_EDGE - 1) as f32;
+        let (fx, fy) = (uv[0].clamp(0.0, 1.0) * last, uv[1].clamp(0.0, 1.0) * last);
+        let (x0, y0) = ((fx as usize).min(TILE_EDGE - 2), (fy as usize).min(TILE_EDGE - 2));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let at = |x: usize, y: usize| t[y * TILE_EDGE + x];
+        let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
+        let bot = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
+        top * (1.0 - ty) + bot * ty
+    }
+
+    /// Adds a round brush dab to a patch: `amount` at `centre` (patch uv) falling smoothly to 0 at `radius` (uv units;
+    /// the patch is 1 wide). Returns how many samples changed. A tile is only made when a sample is touched, so a dab
+    /// outside the patch, with no radius or no amount leaves the store as it was.
+    pub fn stamp(&mut self, patch: u32, centre: [f32; 2], radius: f32, amount: f32) -> usize {
+        if !(radius > 0.0) || !radius.is_finite() || amount == 0.0 || !amount.is_finite() || !centre[0].is_finite() || !centre[1].is_finite() {
+            return 0;
+        }
+        let last = (TILE_EDGE - 1) as f32;
+        let range = |c: f32| {
+            let lo = ((c - radius) * last).ceil().max(0.0) as usize;
+            let hi = (((c + radius) * last).floor().min(last)).max(-1.0);
+            (lo, if hi < 0.0 { None } else { Some(hi as usize) })
+        };
+        let ((xl, xh), (yl, yh)) = (range(centre[0]), range(centre[1]));
+        let (Some(xh), Some(yh)) = (xh, yh) else { return 0 };
+        let weight = |x: usize, y: usize| {
+            let d = ((x as f32 / last - centre[0]).powi(2) + (y as f32 / last - centre[1]).powi(2)).sqrt();
+            let t = 1.0 - d / radius;
+            if t > 0.0 { t * t * (3.0 - 2.0 * t) } else { 0.0 }
+        };
+        let touched = (yl..=yh).flat_map(|y| (xl..=xh).map(move |x| (x, y))).filter(|&(x, y)| weight(x, y) > 0.0).count();
+        if touched == 0 {
+            return 0;
+        }
+        let tile = self.tiles.entry(patch).or_insert_with(|| vec![0.0; DISP_TILE_SAMPLES].into_boxed_slice());
+        for y in yl..=yh {
+            for x in xl..=xh {
+                let w = weight(x, y);
+                if w > 0.0 {
+                    tile[y * TILE_EDGE + x] += amount * w;
+                }
+            }
+        }
+        touched
+    }
+
+    /// Drops tiles whose largest height is below `eps` (a sculpt that was undone by hand); returns how many.
+    pub fn prune(&mut self, eps: f32) -> usize {
+        let before = self.tiles.len();
+        self.tiles.retain(|_, t| t.iter().fold(0.0_f32, |m, h| m.max(h.abs())) >= eps);
+        before - self.tiles.len()
+    }
+
+    /// The tiles in patch order, the shape `PatchRenderer::set_displacement` takes.
+    pub fn uploads(&self) -> Vec<(u32, &[f32])> {
+        self.tiles.iter().map(|(p, t)| (*p, &t[..])).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &DispStore, p: u32, x: usize, y: usize) -> f32 {
+        s.tile(p).map_or(0.0, |t| t[y * TILE_EDGE + x])
+    }
+
+    #[test]
+    fn a_stamp_peaks_at_the_centre_and_stops_at_the_radius() {
+        let mut s = DispStore::new();
+        let n = s.stamp(3, [0.5, 0.5], 0.25, 0.4);
+        assert!(n > 0);
+        assert_eq!(s.len(), 1);
+        assert!((at(&s, 3, 128, 128) - 0.4).abs() < 1e-6, "full amount at the centre");
+        // 0.25 of the patch = 64 samples: the rim and beyond are untouched.
+        assert_eq!(at(&s, 3, 128 + 64, 128), 0.0);
+        assert_eq!(at(&s, 3, 128, 128 - 70), 0.0);
+        // Round and symmetric.
+        assert_eq!(at(&s, 3, 128 + 30, 128), at(&s, 3, 128 - 30, 128));
+        assert_eq!(at(&s, 3, 128, 128 + 30), at(&s, 3, 128 + 30, 128));
+        // Falls off monotonically along a row.
+        assert!(at(&s, 3, 128, 128) > at(&s, 3, 140, 128) && at(&s, 3, 140, 128) > at(&s, 3, 170, 128) && at(&s, 3, 170, 128) > 0.0);
+    }
+
+    #[test]
+    fn stamps_add_and_a_negative_amount_digs() {
+        let mut s = DispStore::new();
+        s.stamp(0, [0.5, 0.5], 0.2, 0.3);
+        s.stamp(0, [0.5, 0.5], 0.2, 0.3);
+        assert!((at(&s, 0, 128, 128) - 0.6).abs() < 1e-6);
+        s.stamp(0, [0.5, 0.5], 0.2, -0.6);
+        assert!(at(&s, 0, 128, 128).abs() < 1e-6);
+        assert_eq!(s.prune(1e-4), 1, "a dug-out tile is dropped");
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_stamp_that_touches_nothing_makes_no_tile() {
+        let mut s = DispStore::new();
+        assert_eq!(s.stamp(1, [2.0, 0.5], 0.2, 0.3), 0, "wholly outside the patch");
+        assert_eq!(s.stamp(1, [-0.5, 0.5], 0.2, 0.3), 0);
+        assert_eq!(s.stamp(1, [0.5, 0.5], 0.0, 0.3), 0, "no radius");
+        assert_eq!(s.stamp(1, [0.5, 0.5], 0.2, 0.0), 0, "no amount");
+        assert_eq!(s.stamp(1, [0.5, 0.5], f32::NAN, 0.3), 0);
+        assert_eq!(s.stamp(1, [f32::NAN, 0.5], 0.2, 0.3), 0);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_stamp_on_the_corner_is_clipped_to_the_patch() {
+        let mut s = DispStore::new();
+        let corner = s.stamp(0, [0.0, 0.0], 0.1, 0.5);
+        let inside = DispStore::new().stamp(1, [0.5, 0.5], 0.1, 0.5);
+        assert!(corner > 0 && corner < inside, "a quarter of the dab: {corner} vs {inside}");
+        assert!((at(&s, 0, 0, 0) - 0.5).abs() < 1e-6);
+        // A dab reaching over an edge still marks the samples on it.
+        let mut e = DispStore::new();
+        assert!(e.stamp(0, [1.0, 0.5], 0.05, 0.2) > 0);
+        assert!((at(&e, 0, 256, 128) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sample_is_bilinear_and_flat_without_a_tile() {
+        let mut s = DispStore::new();
+        assert_eq!(s.sample(9, [0.3, 0.3]), 0.0);
+        let mut t = vec![0.0_f32; DISP_TILE_SAMPLES];
+        t[10 * TILE_EDGE + 10] = 1.0;
+        s.set_tile(9, t).unwrap();
+        let px = 1.0 / 256.0;
+        assert!((s.sample(9, [10.0 * px, 10.0 * px]) - 1.0).abs() < 1e-5);
+        assert!((s.sample(9, [10.5 * px, 10.0 * px]) - 0.5).abs() < 1e-5, "halfway to the next sample");
+        assert!((s.sample(9, [10.5 * px, 10.5 * px]) - 0.25).abs() < 1e-5);
+        assert_eq!(s.sample(9, [5.0, -3.0]), 0.0, "clamped to the corner sample, which is 0 here");
+    }
+
+    #[test]
+    fn set_tile_checks_length_and_values() {
+        let mut s = DispStore::new();
+        assert_eq!(s.set_tile(0, vec![0.0; 10]), Err(TileError::WrongLength(10)));
+        let mut t = vec![0.0; DISP_TILE_SAMPLES];
+        t[7] = f32::INFINITY;
+        assert_eq!(s.set_tile(0, t), Err(TileError::NotFinite));
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn uploads_come_in_patch_order_and_bytes_count_tiles() {
+        let mut s = DispStore::new();
+        for p in [7, 2, 5] {
+            s.stamp(p, [0.5, 0.5], 0.1, 0.1);
+        }
+        let ids: Vec<u32> = s.uploads().iter().map(|u| u.0).collect();
+        assert_eq!(ids, vec![2, 5, 7]);
+        assert_eq!(s.bytes(), 3 * 257 * 257 * 4);
+        assert!(s.remove(5) && !s.remove(5));
+        s.clear();
+        assert!(s.uploads().is_empty());
+    }
+
+    #[test]
+    fn stamped_tiles_go_to_the_renderer_and_move_the_surface() {
+        use crate::{Cage, PatchParams, PatchRenderer, PatchView};
+        use glam::{vec3, Vec3};
+        let Ok(mut r) = PatchRenderer::new() else {
+            eprintln!("skipping GPU test: no adapter");
+            return;
+        };
+        let pos = vec![
+            vec3(-1.0, -1.0, -1.0),
+            vec3(1.0, -1.0, -1.0),
+            vec3(1.0, 1.0, -1.0),
+            vec3(-1.0, 1.0, -1.0),
+            vec3(-1.0, -1.0, 1.0),
+            vec3(1.0, -1.0, 1.0),
+            vec3(1.0, 1.0, 1.0),
+            vec3(-1.0, 1.0, 1.0),
+        ];
+        let quads = vec![[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 4, 7, 3]];
+        let cage = Cage::from_quads(pos, quads).unwrap().refine_to(24).unwrap();
+        let mut gc = r.upload(&cage).unwrap();
+        let view = PatchView::looking_at(vec3(3.0, 2.5, 4.0), Vec3::ZERO);
+        let params = PatchParams { occlusion: false, ..Default::default() };
+        let covered = |f: &crate::renderer::Frame| {
+            let bg = params.background;
+            (0..(f.width * f.height) as usize)
+                .filter(|&i| (0..3).any(|k| (f.rgba[i * 4 + k] as f32 - bg[k] * 255.0).abs() > 2.0))
+                .count() as i64
+        };
+        let base = covered(&r.render(&gc, &view, &params, 128, 128));
+        let mut store = DispStore::new();
+        for p in 0..gc.patch_count() {
+            store.stamp(p, [0.5, 0.5], 0.7, 0.5);
+        }
+        r.set_displacement(&mut gc, &store.uploads()).unwrap();
+        let bumped = covered(&r.render(&gc, &view, &params, 128, 128));
+        assert!(bumped > base + base / 50, "a bump on every patch must grow the silhouette: {bumped} vs {base}");
+    }
+}
