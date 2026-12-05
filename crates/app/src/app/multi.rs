@@ -323,11 +323,11 @@ impl Blender {
                 // With GPU Edit Wire the outline is in the GPU image (`gpu_outline_wanted`); only the origin mark is CPU.
                 if !self.gpu_outline_drawn() {
                     let occ = self.occluder_scene(pr);
-                    d.lines(&super::occlude::silhouette_segments(pr, &wm.verts, &wm.faces, None, occ.as_deref()), 2.0, c(0xffa028));
+                    d.lines(&super::occlude::silhouette_segments(pr, &wm.verts, &wm.faces, None, occ.as_deref()), 2.0, c(self.sel_color(i)));
                 }
                 if let Some(s) = pr.pt(self.obj_wpos(i)) {
-                    d.ring(s, 5.0, 1.2, c(0xff9a8a));
-                    d.circle(s, 1.5, c(0xffffff));
+                    d.ring(s, 5.0, 1.2, c(self.sel_color(i)));
+                    d.circle(s, 1.5, c(self.sel_color(i)));
                 }
             }
             return;

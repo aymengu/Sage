@@ -43,6 +43,11 @@ impl Blender {
         }
     }
 
+    /// Blender's selection colours: the ACTIVE object is light orange, the other selected ones a darker orange (outline and origin).
+    pub(crate) fn sel_color(&self, i: usize) -> u32 {
+        if self.sel == Some(i) { 0xffaa40 } else { 0xed5700 }
+    }
+
     /// Is object slot `i` selected (the active one, or one of the others)?
     pub(crate) fn is_sel(&self, i: usize) -> bool {
         self.sel == Some(i) || (self.sel_more.contains(&i) && self.visible(i))
